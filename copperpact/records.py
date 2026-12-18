@@ -32,7 +32,10 @@ def save(report: dict) -> Path:
     # 模型和用户文本均不参与路径拼接。每次新建目录，用临时文件避免暴露半份结果。
     root = Path("runs")
     root.mkdir(exist_ok=True)
-    if root.resolve() != Path.cwd() / "runs" or root.is_symlink():
+    # Windows 临时目录可能使用 8.3 短路径。只展开预期父目录，避免把
+    # runs 自身的重定向也并入预期值，导致两边同时指向错误位置。
+    expected = Path.cwd().resolve(strict=True) / "runs"
+    if root.is_symlink() or root.resolve(strict=True) != expected:
         raise OSError("unexpected output root")
     folder = root / (kind + "-" + uuid.uuid4().hex)
     folder.mkdir()

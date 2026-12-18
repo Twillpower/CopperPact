@@ -62,3 +62,14 @@ git add -- docs/windows-archive.md
 git diff --cached --check
 git commit -m 'docs: reproduce Windows archive failures with a short temporary path' -- docs/windows-archive.md
 ```
+
+## 本机结果
+
+修复前新增的父目录别名测试失败，重定向测试通过。修复后在 Windows、Python 3.14.6 下，短路径实验返回相对文件名，原两个用例和新增两个用例均通过。全套 81 项通过，离线演示退出 0。保留原始失败记录，托管环境结果按新提交的 Actions 记录核对。
+
+开发提交记录，暂存后执行 P0 的差异检查，复跑不需要重复提交。
+
+```powershell
+git add -- copperpact/records.py tests/test_records.py docs/windows-archive.md
+git commit -m 'fix: normalize the archive parent while rejecting redirected output' -- copperpact/records.py tests/test_records.py docs/windows-archive.md
+```
