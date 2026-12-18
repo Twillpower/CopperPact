@@ -1,0 +1,22 @@
+{
+  "schema": "copperpact.requirements.v1",
+  "turns": [
+    "保持原 30W 功率级，要求电子负载在 24V 持续吸收 2A。"
+  ],
+  "proposal": {
+    "mode": "continuous",
+    "must": [
+      "保持 30W 功率级",
+      "24V 持续吸收 2A"
+    ],
+    "preferences": [],
+    "questions": [],
+    "points": [
+      {
+        "voltage": "24V",
+        "current": "2A",
+        "max_voltage": null
+      }
+    ]
+  }
+}

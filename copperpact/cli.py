@@ -2,8 +2,10 @@
 
 import argparse
 import json
+import sys
 
-from . import __version__
+from . import __version__, wish
+from .codex import HostError
 from .power import check_power
 
 
@@ -36,7 +38,36 @@ def main(argv: list[str] | None = None) -> int:
     power.add_argument("--max-voltage", action=_Once, metavar="V", help="可选最高端电压，如 26.4V")
     power.add_argument("--json", action="store_true", help="标准输出只写一份 JSON 报告")
 
+    request = commands.add_parser(
+        "wish", allow_abbrev=False, help="通过 Codex 澄清许愿，或离线回放",
+        description="--codex 会向现有 Codex 发送原话及回答。不要输入凭据或私有工程。")
+    mode = request.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--codex", action="store_true", help="使用本机已登录的 Codex，可能消耗额度")
+    mode.add_argument("--replay", action=_Once, metavar="FILE", help="离线重算 requirements.json")
+    request.add_argument("text", nargs="?", help="许愿原话")
+    request.add_argument("--reply", action="append", default=[], help="补充回答，可按顺序重复")
+    request.add_argument("--save", action="store_true", help="将含原话的记录保存至 runs 新目录")
+    request.add_argument("--json", action="store_true", help="标准输出只写需求 JSON")
+
     args = parser.parse_args(argv)
+    if args.command == "wish":
+        if args.codex and not args.text:
+            request.error("请提供许愿原话")
+        if not args.codex and (args.text is not None or args.reply):
+            request.error("离线回放不能附带新原话或回答")
+        try:
+            status, body = wish.run(args)
+        except HostError as exc:
+            print(exc, file=sys.stderr)
+            return 4
+        except OSError:
+            print("无法读取需求或写入本地记录，请检查目录权限。", file=sys.stderr)
+            return 4
+        except ValueError as exc:
+            print(f"无效需求 · {exc}", file=sys.stderr)
+            return 2
+        print(body)
+        return _EXIT[status]
     if args.command == "power":
         report = check_power(args.voltage, args.current, args.max_voltage)
         # 语法正确的请求即使被拒绝也有完整报告，宿主可按退出码分流。
