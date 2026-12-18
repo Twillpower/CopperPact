@@ -1,0 +1,247 @@
+{
+  "license": "CERN-OHL-W-2.0",
+  "copyright": "Copyright 2026 Twillpower",
+  "source_location": "https://github.com/Twillpower/CopperPact",
+  "stage": "power",
+  "status": "review_required",
+  "release_allowed": false,
+  "input_sha256": "39b57678f7aff5d448215ed328e2f4dee1a49ac09b2ec28e76305e7a6c4a6d19",
+  "page_sha256": "0e000752713ffea60f763d0cd2b8a070c344ec2af07bd89029a160b21755d0c8",
+  "preview_sha256": "1375449c456f0a1a58e0840c11923806004a980e53999375e23c3c07daae1f62",
+  "parts": [
+    {
+      "ref": "C1",
+      "part": "C1591",
+      "value": "100nF",
+      "mpn": "CL10B104KB8NNNC",
+      "package": "0603",
+      "pins": {
+        "1": "AUX_12V",
+        "2": "AGND"
+      }
+    },
+    {
+      "ref": "C2",
+      "part": "C1591",
+      "value": "100nF",
+      "mpn": "CL10B104KB8NNNC",
+      "package": "0603",
+      "pins": {
+        "1": "FB_NEG",
+        "2": "GATE_DRIVE"
+      }
+    },
+    {
+      "ref": "D1",
+      "part": "C19229",
+      "mpn": "SS510C",
+      "package": "SMC(DO-214AB)",
+      "pins": {
+        "1": "DUT_POS",
+        "2": "REV_OK"
+      }
+    },
+    {
+      "ref": "D2",
+      "part": "C2099",
+      "mpn": "1N4148W",
+      "package": "SOD-123",
+      "pins": {
+        "1": "AUX_12V",
+        "2": "COIL_LOW"
+      }
+    },
+    {
+      "ref": "F1",
+      "part": "C27515",
+      "mpn": "0451004.MRL",
+      "package": "2410",
+      "pins": {
+        "1": "INPUT_POS",
+        "2": "DUT_POS"
+      }
+    },
+    {
+      "ref": "J1",
+      "part": "C124379",
+      "mpn": "B-2100S05P-A110",
+      "package": "插件,P=2.54mm",
+      "pins": {
+        "1": "DAC_BUF",
+        "2": "I_SET",
+        "3": "AGND",
+        "4": "V_DIV",
+        "5": "DUT_POS"
+      }
+    },
+    {
+      "ref": "J2",
+      "part": "C124376",
+      "mpn": "B-2100S03P-A110",
+      "package": "插件,P=2.54mm",
+      "pins": {
+        "1": "AUX_12V",
+        "2": "AGND",
+        "3": "DAC_RAW"
+      }
+    },
+    {
+      "ref": "J3",
+      "part": "C8465",
+      "mpn": "WJ500V-5.08-2P",
+      "package": "插件,P=5.08mm",
+      "pins": {
+        "1": "INPUT_POS",
+        "2": "AGND"
+      }
+    },
+    {
+      "ref": "J4",
+      "part": "C8465",
+      "mpn": "WJ500V-5.08-2P",
+      "package": "插件,P=5.08mm",
+      "pins": {
+        "1": "COIL_LOW",
+        "2": "AGND"
+      }
+    },
+    {
+      "ref": "K1",
+      "part": "C53562",
+      "mpn": "HF32F-G/012-HS",
+      "package": "插件,18.4x10.2mm",
+      "pins": {
+        "1": "AUX_12V",
+        "2": "COIL_LOW",
+        "3": "LOAD_D",
+        "4": "REV_OK"
+      }
+    },
+    {
+      "ref": "Q1",
+      "part": "C3290688",
+      "mpn": "IXTH75N10L2",
+      "package": "TO-247",
+      "pins": {
+        "1": "GATE",
+        "2": "LOAD_D",
+        "3": "SH_HI"
+      }
+    },
+    {
+      "ref": "R1",
+      "part": "C25810",
+      "value": "18kΩ",
+      "mpn": "0603WAF1802T5E",
+      "package": "0603",
+      "pins": {
+        "1": "DAC_BUF",
+        "2": "SET_MID"
+      }
+    },
+    {
+      "ref": "R2",
+      "part": "C21190",
+      "value": "1kΩ",
+      "mpn": "0603WAF1001T5E",
+      "package": "0603",
+      "pins": {
+        "1": "SET_MID",
+        "2": "I_SET"
+      }
+    },
+    {
+      "ref": "R3",
+      "part": "C21190",
+      "value": "1kΩ",
+      "mpn": "0603WAF1001T5E",
+      "package": "0603",
+      "pins": {
+        "1": "I_SET",
+        "2": "AGND"
+      }
+    },
+    {
+      "ref": "R4",
+      "part": "C25805",
+      "value": "110kΩ",
+      "mpn": "0603WAF1103T5E",
+      "package": "0603",
+      "pins": {
+        "1": "DUT_POS",
+        "2": "V_DIV"
+      }
+    },
+    {
+      "ref": "R5",
+      "part": "C25804",
+      "value": "10kΩ",
+      "mpn": "0603WAF1002T5E",
+      "package": "0603",
+      "pins": {
+        "1": "V_DIV",
+        "2": "AGND"
+      }
+    },
+    {
+      "ref": "R6",
+      "part": "C21190",
+      "value": "1kΩ",
+      "mpn": "0603WAF1001T5E",
+      "package": "0603",
+      "pins": {
+        "1": "SH_HI",
+        "2": "FB_NEG"
+      }
+    },
+    {
+      "ref": "R7",
+      "part": "C22775",
+      "value": "100Ω",
+      "mpn": "0603WAF1000T5E",
+      "package": "0603",
+      "pins": {
+        "1": "GATE_DRIVE",
+        "2": "GATE"
+      }
+    },
+    {
+      "ref": "R8",
+      "part": "C17900",
+      "value": "100kΩ",
+      "mpn": "1206W4F1003T5E",
+      "package": "1206",
+      "pins": {
+        "1": "GATE",
+        "2": "SH_HI"
+      }
+    },
+    {
+      "ref": "R9",
+      "part": "C2994645",
+      "value": "50mΩ",
+      "mpn": "HoLLR2512-3W-50mR-1%",
+      "package": "2512",
+      "pins": {
+        "1": "SH_HI",
+        "2": "AGND"
+      }
+    },
+    {
+      "ref": "U1",
+      "part": "C5118858",
+      "mpn": "TPA1882-SR",
+      "package": "SOIC-8",
+      "pins": {
+        "1": "DAC_BUF",
+        "2": "DAC_BUF",
+        "3": "DAC_RAW",
+        "4": "AGND",
+        "5": "I_SET",
+        "6": "FB_NEG",
+        "7": "GATE_DRIVE",
+        "8": "AUX_12V"
+      }
+    }
+  ]
+}

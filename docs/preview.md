@@ -51,3 +51,30 @@ foreach ($id in 'Apache-2.0','CERN-OHL-W-2.0','CC-BY-4.0') {
 git add -- LICENSE LICENSES/CERN-OHL-W-2.0.txt LICENSES/CC-BY-4.0.txt NOTICE LICENSING.md pyproject.toml README.md docs/preview.md
 git commit -m 'docs: define software hardware and documentation licenses' -- LICENSE LICENSES/CERN-OHL-W-2.0.txt LICENSES/CC-BY-4.0.txt NOTICE LICENSING.md pyproject.toml README.md docs/preview.md
 ```
+
+## 02 · 固定 P4 样本
+
+公开的是 c732b26 对应的一个已复核实例。原始工程与验证日志留在生成端。连接源见 [connections.json](../hardware/loadlab30/connections.json)，预览见 [power.png](assets/power.png)。由嘉立创 EDA 专业版 4.1.128.eafc08c8 重开导出。原图 2400 × 1711，目检图框、器件、路径与署名，保留厂商标识。以后排版变化不自动替换该快照。
+
+```powershell
+python -B -X utf8 -S -m tools.preview
+if ($LASTEXITCODE) { throw 'offline replay' }
+Get-FileHash examples/p2/bench.json,hardware/loadlab30/connections.json,docs/assets/power.png
+```
+
+实测退出 0。输入和图片的 SHA-256 见连接表，表本身为 95e16e9ff6e999ae4d94b475a3ff52b7016cec7827c02dc9a4d2b15cae86f2a8。独立预期匹配 21 件、55 脚、16 网，对调 U1.5 与 U1.6 后拒绝。离线占位字段只供连接检查，不复验库身份或执行 DRC。两个独立 CLI 子进程分别验证待审的 bench 与超功率冲突，预期退出 5 和 1。
+
+仅原维护机可按下列命令重取同一快照。工具先验证原回读报告、输入、图页与图片摘要，再选择位号、料号、值、型号、封装名和引脚。原样复制 PNG，拒绝覆盖不同内容。新机器请按 [P4](p4.md) 独立生成并比对连接关系。不同运行的页面 ID、原始文件摘要和路径可能变化，不能绕开审核直接覆盖基准。
+
+```powershell
+Get-FileHash runs/schematic-dt4s9zf3/verification.json,runs/schematic-dt4s9zf3/LoadLab/sch/Schematic1/P1.esch2,runs/schematic-dt4s9zf3/preview.png
+python -B -X utf8 -S -m tools.preview --export runs/schematic-dt4s9zf3
+if ($LASTEXITCODE) { throw 'inspect original snapshot' }
+```
+
+开发提交记录，暂存后执行 P0 的差异检查，复跑不需要重复提交。
+
+```powershell
+git add -- .gitattributes tools/preview.py docs/assets/power.png hardware/loadlab30/connections.json docs/preview.md
+git commit -m 'feat: publish verified P4 connection source and offline fault replay' -- .gitattributes tools/preview.py docs/assets/power.png hardware/loadlab30/connections.json docs/preview.md
+```
