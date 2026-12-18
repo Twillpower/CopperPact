@@ -2,7 +2,20 @@
 
 面向嘉立创 EDA 专业版的许愿式硬件设计与改版助手。首个案例 **LoadLab 30** 用一块可编程直流电子负载验证从需求生成、手工调整到增量改版的全过程。
 
-**已通过 AI Agent 赛道立项审核。** 当前可用 Codex 澄清中文需求，调用 T15 核算功率，离线生成设流与保护提案，并在真实 EDA 新建双分压原理图片段。5 次真实模型请求使用合成输入，当前 67 项离线测试通过。整机原理图、PCB、器件定版与硬件额定值均待验证。
+**已通过 AI Agent 赛道立项审核。** 当前可用 Codex 澄清中文需求，调用 T15 核算功率，离线生成设流与保护提案，并在真实 EDA 新建恒流反馈及功率输入原理图。5 次真实模型请求使用合成输入，当前 76 项离线测试通过。整机原理图、PCB、器件定版与硬件额定值均待验证。
+
+## 生成恒流反馈与功率输入
+
+正式仓库根目录、Python 3.11+、已启动的半离线嘉立创 EDA 专业版，需能查询系统器件库。两个命令独立新建工程，保留原有图纸。详见 [P4 端点、换料与实测](docs/p4.md)。
+
+```powershell
+python -B -X utf8 -S -m copperpact schematic examples/p2/bench.json --stage feedback
+if ($LASTEXITCODE -ne 5) { throw 'inspect feedback' }
+python -B -X utf8 -S -m copperpact schematic examples/p2/bench.json --stage power
+if ($LASTEXITCODE -ne 5) { throw 'inspect power' }
+```
+
+feedback 含 TPA1882-SR 跟随、设流、反馈、补偿与栅极网络。power 增加输入端子、保险、主路防反接、常开继电器、IXTH75N10L2 和 50 mΩ 分流。实测重开 21 件、55 脚、16 网。J4 只预留独立关断驱动接口，尚无故障锁存与主动关栅。补偿、低压余量、保护和热态性能均未实测。退出 5 表示图页连接符合预期、设计待审，禁止投板或上电。
 
 ## 生成最小原理图
 
