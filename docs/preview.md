@@ -125,7 +125,7 @@ print(len(docs),'documents, local links OK')
 if ($LASTEXITCODE -ne 0) { throw 'links' }
 Get-ChildItem -Path *.md,docs/*.md | ForEach-Object {
     $doc = Get-Content -LiteralPath $_.FullName -Raw -Encoding utf8
-    foreach ($block in [regex]::Matches($doc,'(?s)```powershell\r?\n(.*?)\r?\n```')) {
+    foreach ($block in [regex]::Matches($doc,'(?s)\x60{3}powershell\r?\n(.*?)\r?\n\x60{3}')) {
         $parseErrors=$null
         [void][System.Management.Automation.Language.Parser]::ParseInput($block.Groups[1].Value,[ref]$null,[ref]$parseErrors)
         if ($parseErrors) { throw $parseErrors }
@@ -142,4 +142,30 @@ git status --short --branch
 ```powershell
 git add -- README.md docs/preview.md
 git commit -m 'docs: lead the project homepage with reproducible engineering checks' -- README.md docs/preview.md
+```
+
+## 05 · 自动回归
+
+[工作流](../.github/workflows/offline.yml)在 push、pull_request 或手动触发时检查 Ubuntu 和 Windows，Python 3.11 与 3.14 共四组。只读仓库，不持久化检出凭据。无需配置机密。托管环境须能获取 Actions 和 Python，不访问模型或 EDA。先用维护机的 PyYAML 可选检查矩阵，后两条为 CI 实际运行的命令。
+
+```powershell
+python -B -X utf8 -c "import yaml; w=yaml.load(open('.github/workflows/offline.yml'), Loader=yaml.BaseLoader); print(w['on'],w['permissions'],w['jobs']['replay']['strategy'])"
+python -B -X utf8 -S -m unittest discover -s tests -v
+if ($LASTEXITCODE) { throw 'tests' }
+python -B -X utf8 -S -m tools.preview
+if ($LASTEXITCODE) { throw 'preview' }
+```
+
+实测 Windows、Python 3.14.6，76 项通过，快照和 CLI 复测退出 0。未在 GitHub 上触发。首推后按同一提交核对四组日志，重跑失败组合并记录差异。动作固定到提交，更新时先核对上游标签。
+
+```powershell
+git ls-remote https://github.com/actions/checkout.git 'refs/tags/v6.0.3*'
+git ls-remote https://github.com/actions/setup-python.git 'refs/tags/v6.3.0*'
+```
+
+开发提交记录，暂存后执行 P0 的差异检查，复跑不需要重复提交。
+
+```powershell
+git add -- .github/workflows/offline.yml docs/preview.md
+git commit -m 'ci: check offline tests and P4 evidence on Windows and Linux' -- .github/workflows/offline.yml docs/preview.md
 ```

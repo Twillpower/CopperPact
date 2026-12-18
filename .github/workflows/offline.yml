@@ -1,0 +1,26 @@
+name: Offline verification
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ['3.11', '3.14']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: ${{ matrix.python }}
+      # Run only standard-library tests and deterministic examples on hosted runners.
+      - name: Unit and CLI tests
+        run: python -B -X utf8 -S -m unittest discover -s tests -v
+      - name: Check reviewed P4 snapshot, feedback swap and T15
+        run: python -B -X utf8 -S -m tools.preview
