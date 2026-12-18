@@ -1,0 +1,64 @@
+# Windows 临时目录中的存档回归
+
+[首推工作流](https://github.com/Twillpower/CopperPact/actions/runs/50338015121) 对应 fdd64f7，Ubuntu 两组通过。Windows 的 Python 3.11 和 3.14 均在 test_real_cli_roundtrip 和 test_reply_and_archive 返回 4，分别应返回 0 和 3。二者均会在临时目录执行 wish --save。公开仓库重新克隆后，常规本机路径下 79 项通过。
+
+## 复现首版失败
+
+用 PowerShell 7 从首版仓库根目录执行。需要 Windows 文件系统提供 8.3 短路径。可从单独的 git clone 检出 fdd64f7。以下命令只改测试子进程的临时目录，自动回收新建目录，无需修改系统设置或登录模型。
+
+```powershell
+@'
+import contextlib, ctypes, os, tempfile
+from pathlib import Path
+from copperpact.records import save
+with tempfile.TemporaryDirectory(prefix="CopperPact archive ") as work:
+    buf = ctypes.create_unicode_buffer(32768)
+    count = ctypes.windll.kernel32.GetShortPathNameW(work, buf, len(buf))
+    if not 0 < count < len(buf):
+        raise OSError("short path unavailable")
+    with contextlib.chdir(buf.value):
+        print("alias", Path.cwd() != Path.cwd().resolve(strict=True))
+        print(save({"schema": "copperpact.requirements.v1"}))
+'@ | python -B -X utf8 -S -
+$LASTEXITCODE
+```
+
+实测 alias True 后抛出 unexpected output root，退出 1。若系统未提供不同的短路径，alias 为 False，这一实验无法触发差异。继续用相同条件复跑两个原测试。
+
+```powershell
+@'
+import ctypes, os, subprocess, sys, tempfile
+with tempfile.TemporaryDirectory(prefix="CopperPact archive ") as work:
+    buf = ctypes.create_unicode_buffer(32768)
+    count = ctypes.windll.kernel32.GetShortPathNameW(work, buf, len(buf))
+    if not 0 < count < len(buf):
+        raise OSError("short path unavailable")
+    env = dict(os.environ, TMP=buf.value, TEMP=buf.value, TMPDIR=buf.value)
+    cases = ["tests.test_design.DesignTests.test_real_cli_roundtrip",
+             "tests.test_wish.WishTests.test_reply_and_archive"]
+    result = subprocess.run([sys.executable, "-B", "-X", "utf8", "-S",
+                             "-m", "unittest", "-v", *cases], env=env)
+    sys.exit(result.returncode)
+'@ | python -B -X utf8 -S -
+$LASTEXITCODE
+```
+
+在 Python 3.14.6 复现相同两项失败，退出 1。首版将解析后的 runs 路径与未经解析的工作目录拼接结果比较，父目录有路径别名时会误报。CI 失败日志未输出其临时目录全名，短路径是本机可验证的触发条件。
+
+## 修复要求
+
+比较时独立解析工作目录和实际输出目录，再核对 runs 位于前者的直接子目录。保留符号链接和重定向检查，继续返回原有相对路径。每次存档必须新建目录，不覆盖历史文件。追加两个跨平台回归，分别覆盖等价父路径和 runs 解析到别处。首版两条实验应改为退出 0，两项原测试保持原判据。
+
+```powershell
+python -B -X utf8 -S -m unittest tests.test_records -v
+python -B -X utf8 -S -m unittest discover -s tests
+python -B -X utf8 -S -m tools.preview
+```
+
+开发记录分两步，本地提交前执行差异检查，读者仅需复跑上面的实验。
+
+```powershell
+git add -- docs/windows-archive.md
+git diff --cached --check
+git commit -m 'docs: reproduce Windows archive failures with a short temporary path' -- docs/windows-archive.md
+```
