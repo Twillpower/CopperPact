@@ -60,8 +60,8 @@ def main(argv: list[str] | None = None) -> int:
         "schematic", allow_abbrev=False, help="新建并回读 LoadLab 原理图",
         description="使用本机半离线 EDA 系统库，生成独立待审工程。不会修改已有工程。")
     fragment.add_argument("file", metavar="FILE", help="P1 需求记录")
-    fragment.add_argument("--stage", choices=("divider", "feedback"), default="divider",
-                          help="默认双分压，feedback 增加运放和反馈")
+    fragment.add_argument("--stage", choices=("divider", "feedback", "power"), default="divider",
+                          help="默认双分压，feedback 增加运放和反馈，power 再接入主功率通路")
     fragment.add_argument("--json", action="store_true", help="输出检查记录")
     args = parser.parse_args(argv)
     if args.command == "schematic":

@@ -11,7 +11,7 @@ class PartsTests(unittest.TestCase):
     def test_parts_and_quantities(self):
         parts = candidates()
         refs = [ref for part in parts for ref in part["refs"]]
-        self.assertCountEqual(refs, ["U1", "U2", "U3", "Q1", "RSH"])
+        self.assertCountEqual(refs, ["U1", "U2", "U3", "Q1", "R9"])
         for part in parts:
             self.assertTrue(part["source"].startswith("https://"))
             if part["unit_usd"] is not None:
@@ -19,9 +19,11 @@ class PartsTests(unittest.TestCase):
 
     def test_cost_not_final(self):
         report = cost(candidates())
-        self.assertEqual(report["known_board_cny"], "46.6704")
-        self.assertEqual(report["known_first_order_cny"], "50.1543")
-        self.assertEqual(report["remaining_after_reserves_cny"], "34.84")
+        # 新分流器不复用旧料报价，只保留主控和两片运放。
+        self.assertEqual(report["known_board_cny"], "46.2833")
+        self.assertEqual(report["known_first_order_cny"], "46.2833")
+        self.assertEqual(report["remaining_after_reserves_cny"], "38.71")
+        self.assertIn("R9", report["unquoted"])
         self.assertIn("Q1", report["unquoted"])
         self.assertIn("protection", report["unquoted"])
         self.assertIsNone(report["total_cny"])
@@ -46,7 +48,7 @@ class PartsTests(unittest.TestCase):
     def test_ratios_and_resources(self):
         plan = topology()
         ohms = {(a, b): r for a, b, r in plan["resistors_ohm"]}
-        for a, b, name in [("DAC_BUF", "I_SET", "set_divisor"), ("DUT+", "V_DIV", "voltage_divisor"),
+        for a, b, name in [("DAC_BUF", "I_SET", "set_divisor"), ("DUT_POS", "V_DIV", "voltage_divisor"),
                            ("I_BUF", "I_FB", "current_gain")]:
             ratio = 1 + Fraction(ohms[a, b], ohms[b, "AGND"])
             self.assertEqual(ratio, assumptions()[name])

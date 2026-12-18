@@ -31,8 +31,31 @@ FEEDBACK = {
     "R7": ("C22775", "100Ω", "GATE_DRIVE GATE"),
     "R8": ("C17900", "100kΩ", "GATE SH_HI"),
 }
-STAGES = {"divider": EXPECTED, "feedback": EXPECTED | FEEDBACK}
-SCOPES = {"divider": "双分压片段", "feedback": "恒流反馈片段，未接功率管及分流器"}
+POWER = {
+    "J3": ("C8465", None, "INPUT_POS AGND"),
+    "F1": ("C27515", None, "INPUT_POS DUT_POS"),
+    "D1": ("C19229", None, "DUT_POS REV_OK"),
+    "K1": ("C53562", None, "AUX_12V COIL_LOW LOAD_D REV_OK"),
+    "D2": ("C2099", None, "AUX_12V COIL_LOW"),
+    "J4": ("C8465", None, "COIL_LOW AGND"),
+    "Q1": ("C3290688", None, "GATE LOAD_D SH_HI"),
+    "R9": ("C2994645", "50mΩ", "SH_HI AGND"),
+}
+STAGES = {"divider": EXPECTED, "feedback": EXPECTED | FEEDBACK, "power": EXPECTED | FEEDBACK | POWER}
+# 原生网表的供应商封装名称只用于识别换料，焊盘和热设计另行验收。
+DEVICES = {
+    "U1": ("TPA1882-SR", "SOIC-8"),
+    "Q1": ("IXTH75N10L2", "TO-247"),
+    "R9": ("HoLLR2512-3W-50mR-1%", "2512"),
+    "F1": ("0451004.MRL", "2410"),
+    "K1": ("HF32F-G/012-HS", "插件,18.4x10.2mm"),
+    "D1": ("SS510C", "SMC(DO-214AB)"),
+    "D2": ("1N4148W", "SOD-123"),
+    "J3": ("WJ500V-5.08-2P", "插件,P=5.08mm"),
+    "J4": ("WJ500V-5.08-2P", "插件,P=5.08mm"),
+}
+SCOPES = {"divider": "双分压片段", "feedback": "恒流反馈片段，未接功率管及分流器",
+          "power": "恒流与功率输入，独立保护与锁存尚未接入"}
 
 
 def verify(observed: dict, stage="divider"):
@@ -50,9 +73,9 @@ def verify(observed: dict, stage="divider"):
         require(uid and uid not in uids and part.get("footprint"), f"{ref} 身份或封装缺失或重复")
         uids.add(uid)
         code, value, pins = expected[ref]
-        if ref == "U1":
-            require(part.get("mpn") == "TPA1882-SR" and part.get("package") == "SOIC-8",
-                    "U1 型号或封装不符")
+        if ref in DEVICES:
+            device = (part.get("mpn"), part.get("package"))
+            require(device == DEVICES[ref], f"{ref} 预期型号和封装 {DEVICES[ref]}，实际 {device}")
         require(part.get("part") == code and part.get("value") == value, f"{ref} 料号或阻值不符")
         gold = {str(n): net for n, net in enumerate(pins.split(), 1)}
         actual = part.get("pins")
@@ -72,12 +95,12 @@ def generate(filename, stage="divider"):
     for group in groups:
         if group["status"] == "blocked":
             return dict(status="rejected", release_allowed=False, reason=group["reason"])
-    # 当前只实现这两条固定信号链，配置漂移必须停止，不能给出旧设计的通过结论。
+    # 固定图页与设计参数不一致时停止，不能给出旧设计的通过结论。
     limits = draft["assumptions"]
     require((limits["set_divisor"], limits["voltage_divisor"]) == (20, 12)
             and draft["topology"]["resistors_ohm"][:4] == [
                 ["DAC_BUF", "I_SET", 19000], ["I_SET", "AGND", 1000],
-                ["DUT+", "V_DIV", 110000], ["V_DIV", "AGND", 10000]], "分压设计已变化")
+                ["DUT_POS", "V_DIV", 110000], ["V_DIV", "AGND", 10000]], "分压设计已变化")
     if stage != "divider":
         topology = draft["topology"]
         require(topology["pin_intent"]["U1"] == dict(zip("12345678", FEEDBACK["U1"][2].split()))
@@ -85,6 +108,15 @@ def generate(filename, stage="divider"):
                     "gate_ohm": 100, "gate_source_ohm": 100000, "bypass_nf": 100}
                 and any("U1" in p["refs"] and p["lcsc"] == "C5118858" and p["mpn"] == "TPA1882-SR"
                         for p in draft["parts"]), "U1 或反馈设计已变化")
+    if stage == "power":
+        parts = {ref: p for p in draft["parts"] for ref in p["refs"]}
+        require(limits["shunt_mohm"] == 50 and parts.get("R9", {}).get("resistance_mohm") == 50
+                and all(parts.get(ref, {}).get("lcsc") == POWER[ref][0]
+                        and (parts[ref]["mpn"], parts[ref]["package"]) == DEVICES[ref]
+                        for ref in ("Q1", "R9"))
+                and parts["Q1"]["pins"] == {"1": "G", "2": "D", "3": "S", "tab": "D"}
+                and topology["power_path"] == ["J3.1", "F1", "D1", "K1.4", "K1.3", "Q1.D",
+                                               "Q1.S", "R9", "J3.2"], "功率级配置已变化")
     project = Project()
     print(project.folder, file=sys.stderr, flush=True)
     version = project.initialize()

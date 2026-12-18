@@ -23,14 +23,14 @@ def candidates() -> list[dict]:
              role="恒流环及采样", source=TPA + "#page=5",
              lcsc="C5118858", unit_usd="1.6899", order_qty=2,
              review="渠道 SOIC-8，核对尺寸、共模、低端摆幅、环路补偿和 ADC 建立"),
-        dict(refs=["RSH"], maker="FOJAN", mpn="FRM252WFR050TM", package="2512",
-             role="50 mΩ / 2 W / ±1% 两端分流",
-             source="https://www.lcsc.com/product-detail/C52175205.html",
-             lcsc="C52175205", unit_usd="0.0553", order_qty=10,
+        dict(refs=["R9"], maker="Milliohm", mpn="HoLLR2512-3W-50mR-1%", package="2512",
+             role="50 mΩ / 3 W / ±1% 两端分流", resistance_mohm=50,
+             source="https://www.lcsc.com/product-detail/C2994645.html",
+             lcsc="C2994645", unit_usd=None, order_qty=None,
              review="需验证 Kelvin 引线布局、自热漂移与降额"),
         dict(refs=["Q1"], maker="Littelfuse / IXYS", mpn="IXTH75N10L2", package="TO-247",
              role="线性耗散替代提案", source=LINEAR, pins={"1": "G", "2": "D", "3": "S", "tab": "D"},
-             lcsc=None, unit_usd=None, order_qty=None,
+             lcsc="C3290688", unit_usd=None, order_qty=None,
              review="变更待确认，核查实际壳温、背板绝缘、最低压差、栅驱稳定性与报价"),
     ]
 
@@ -67,8 +67,10 @@ def topology() -> dict:
     # 节点名描述期望连接。独立的板级封装映射和 EDA 回读仍是必需步骤。
     return {
         "stage": "单支路低侧线性恒流，外部独立 12 V 供电",
-        "power_path": ["DUT+", "保险", "反接保护", "独立常断开关", "Q1.D", "Q1.S", "RSH", "DUT-"],
-        "sense": {"SH_HI": "RSH 高端内侧 Kelvin", "AGND": "RSH 低端内侧 Kelvin 星点"},
+        "power_path": ["J3.1", "F1", "D1", "K1.4", "K1.3", "Q1.D", "Q1.S", "R9", "J3.2"],
+        "sense": {"SH_HI": "R9 高端内侧 Kelvin", "AGND": "R9 低端内侧 Kelvin 星点",
+                  "DUT_POS": "F1 后端，未补偿保险压降，反接时需保护采样输入"},
+        "permit": "外部独立关断驱动经 J4 控制 K1 线圈，失电常开，锁存及栅极关断待接入",
         "pin_intent": {
             "U1": {"1": "DAC_BUF", "2": "DAC_BUF", "3": "DAC_RAW", "4": "AGND",
                    "5": "I_SET", "6": "FB_NEG", "7": "GATE_DRIVE", "8": "AUX_12V"},
@@ -77,7 +79,7 @@ def topology() -> dict:
         },
         "resistors_ohm": [
             ["DAC_BUF", "I_SET", 19000], ["I_SET", "AGND", 1000],
-            ["DUT+", "V_DIV", 110000], ["V_DIV", "AGND", 10000],
+            ["DUT_POS", "V_DIV", 110000], ["V_DIV", "AGND", 10000],
             ["I_BUF", "I_FB", 17000], ["I_FB", "AGND", 1000],
         ],
         "feedback_trial": {"sense_ohm": 1000, "compensation_nf": 100,
