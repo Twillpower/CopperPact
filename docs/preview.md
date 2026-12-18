@@ -24,3 +24,30 @@ git diff --check
 ```
 
 预期仓库名 CopperPact，首轮起点 c732b26，main 干净。P4 已有重开与错连反例。每一步只暂存所列文件，检查暂存差异，执行独立本地提交。下文的提交命令仅供核对，复现者无需重复提交。若已有本地修改，独立导出到新目录进行验证。
+
+## 01 · 分项授权
+
+新增 [授权说明](../LICENSING.md)与软件署名。英文文本取自 [SPDX license-list-data](https://github.com/spdx/license-list-data/tree/8ef412df51e71cd92dafdf837676973375627222/text)。软件包使用 SPDX 表达式，打包后端最低版本调整为 setuptools 77.0.3。源码运行不需要安装它。以下命令先离线验证，最后一段可联网独立核对来源。
+
+```powershell
+git hash-object LICENSE LICENSES/CERN-OHL-W-2.0.txt LICENSES/CC-BY-4.0.txt
+python -B -X utf8 -S -m unittest tests.test_entry -q
+```
+
+实测依次为 137069b823873b8bcf42979bcf8e9371052d26a2、0f882860afce5f8dea62795cfcd8ee0d422d873b、13ca539f377dc705af32b8d2ce89262298ea2f06。入口 4 项通过。若不符，先核对版本、换行和原文，暂停发布。
+
+```powershell
+$rev = '8ef412df51e71cd92dafdf837676973375627222'
+foreach ($id in 'Apache-2.0','CERN-OHL-W-2.0','CC-BY-4.0') {
+    $src = Invoke-RestMethod "https://api.github.com/repos/spdx/license-list-data/contents/text/$id.txt?ref=$rev"
+    $file = if ($id -eq 'Apache-2.0') { 'LICENSE' } else { "LICENSES/$id.txt" }
+    if ((git hash-object $file) -ne $src.sha) { throw $id }
+}
+```
+
+开发提交记录，暂存后执行 P0 的差异检查，复跑不需要重复提交。
+
+```powershell
+git add -- LICENSE LICENSES/CERN-OHL-W-2.0.txt LICENSES/CC-BY-4.0.txt NOTICE LICENSING.md pyproject.toml README.md docs/preview.md
+git commit -m 'docs: define software hardware and documentation licenses' -- LICENSE LICENSES/CERN-OHL-W-2.0.txt LICENSES/CC-BY-4.0.txt NOTICE LICENSING.md pyproject.toml README.md docs/preview.md
+```
