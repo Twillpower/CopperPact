@@ -51,4 +51,6 @@ class PartsTests(unittest.TestCase):
             ratio = 1 + Fraction(ohms[a, b], ohms[b, "AGND"])
             self.assertEqual(ratio, assumptions()[name])
         self.assertEqual(plan["resources"]["raw_bytes"], 16000)
-        self.assertEqual(plan["protection_candidate"]["min_comparator_channels"], 6)
+        self.assertEqual(plan["protection_candidate"]["min_comparator_channels"], 12)
+        self.assertEqual(plan["excluded_q1"]["mpn"], "NCEA09N70A")
+        self.assertEqual(next(p["mpn"] for p in candidates() if "Q1" in p["refs"]), "IXTH75N10L2")

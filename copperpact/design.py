@@ -5,6 +5,7 @@ import sys
 
 from . import __version__
 from .circuit import analyze, assumptions
+from .coordination import envelope, propose
 from .parts import candidates, cost, topology
 from .records import read_request, save
 from .requirements import assess
@@ -36,6 +37,8 @@ def prepare(filename: str) -> dict:
             cases.append({"group": index, **analyze(point)})
 
     limits = assumptions()
+    coordination = envelope()
+    coordination["groups"] = [propose(c["points"], coordination) for c in request["checks"]]
     parts = candidates()
     review = {
         "intent": "人工核对原话、档位、接口及未量化约束，确认修改范围",
@@ -57,7 +60,7 @@ def prepare(filename: str) -> dict:
             "status": "review_required", "release_allowed": False,
             "input_sha256": digest, "requirements": request, "assumptions": limits,
             "topology": topology(), "parts": parts, "cost": cost(parts),
-            "cases": cases, "review": review}
+            "cases": cases, "review": review, "coordination": coordination}
 
 
 def render(result: dict) -> str:
@@ -66,12 +69,22 @@ def render(result: dict) -> str:
         lines.extend(c["message"] for c in result["checks"] if c["status"] != "screened")
         return "\n".join(lines)
     lines = ["LoadLab 30 · 电路草案待审查，禁止直接投板或上电"]
+    lines.append("P2 原请求与旧保护门限对照")
     for case in result["cases"]:
         point = case["input"]
         label = "标称" if point["kind"] == "nominal" else "最高"
         alerts = "，".join(FLAGS[f] for f in case["flags"]) or "无额外点位告警"
         lines.append(f"第 {case['group']} 档{label} {point['voltage_mv']} mV / {point['current_ma']} mA"
                      f" · Q1 约 {case['mosfet_nominal_nw'] / 1e9:.4f} W · {alerts}")
+    lines.append("P3 · IXTH75N10L2 与独立保护提案，需确认，未修改原请求")
+    for i, group in enumerate(result["coordination"]["groups"], 1):
+        if group["code"] is None:
+            lines.append(f"第 {i} 档停止 · {group['reason']}")
+            continue
+        action = "建议降额" if group["status"] == "derate" else "保留目标"
+        lines.append(f"第 {i} 档{action} {group['requested_ma']} → {group['proposed_ma']} mA"
+                     f" · 码 {group['code']}，理想 {group['ideal_ua']} µA"
+                     f" · +5% 最小过流余量 {group['margin_ua']} µA")
     lines.append(f"首单已知部分 {result['cost']['known_first_order_cny']} 元，完整预算未知。")
     lines.extend(f"待核 · {msg}" for key, msg in result["review"].items() if key not in FLAGS)
     return "\n".join(lines)

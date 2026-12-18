@@ -20,9 +20,9 @@ def _nearest(n: int, d: int) -> int:
     return (2 * n + d) // (2 * d)
 
 
-def bands() -> list[dict]:
+def bands(table=None) -> list[dict]:
     rows = []
-    for mv, ma in BANDS:
+    for mv, ma in BANDS if table is None else table:
         late_uv, late_ua = mv * 1020, ma * 1030
         # µV × µA = pW。用最晚角点核查三条物理上限，禁止显示取整掩盖越界。
         rows.append(dict(nominal_mv=mv, nominal_ma=ma, early_uv=mv * 980,

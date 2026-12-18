@@ -2,7 +2,7 @@
 
 from decimal import Decimal, ROUND_FLOOR
 
-from .circuit import BANDS
+from .coordination import TRIPS
 
 NCE = "https://uploadcdn.oneyac.com/attachments/files/brand_pdf/nce/D6/18/NCEA09N70A.pdf"
 TPA = "https://static.3peak.com/res/doc/ds/Datasheet_TPA1881-TPA1882.pdf"
@@ -28,10 +28,10 @@ def candidates() -> list[dict]:
              source="https://www.lcsc.com/product-detail/C52175205.html",
              lcsc="C52175205", unit_usd="0.0553", order_qty=10,
              review="需验证 Kelvin 引线布局、自热漂移与降额"),
-        dict(refs=["Q1"], maker="新洁能", mpn="NCEA09N70A", package="TO-220-3L",
-             role="线性耗散候选", source=NCE + "#page=2",
+        dict(refs=["Q1"], maker="Littelfuse / IXYS", mpn="IXTH75N10L2", package="TO-247",
+             role="线性耗散替代提案", source=LINEAR, pins={"1": "G", "2": "D", "3": "S", "tab": "D"},
              lcsc=None, unit_usd=None, order_qty=None,
-             review="单脉冲依据不足，必须逐点取得热态直流 SOA 和最小可控压差证据"),
+             review="变更待确认，核查实际壳温、背板绝缘、最低压差、栅驱稳定性与报价"),
     ]
 
 
@@ -89,9 +89,11 @@ def topology() -> dict:
                       "reserved": ["DAC", "timer", "DMA", "USB", "SWD"]},
         "protection_candidate": {
             "mpn": "LMV393TP-SR", "maker": "思瑞浦", "package": "SOIC-8", "source": LMV,
-            "min_comparator_channels": len(BANDS) + 1,
+            "min_comparator_channels": 2 * len(TRIPS),
+            "logic": "每段独立过流，首段常开监测，其余按电压使能，末端另设过压。任一故障锁断",
+            "independent_path": ["Kelvin 独立放大 ×18", "独立基准与比较器", "故障锁存", "关栅及常断开关"],
+            "fail_closed": ["失电", "检测失效", "过温", "风扇故障", "断线"],
             "review": "不采用直接比较分流毫伏信号的接法。另核独立放大、温度、断线和锁存通道",
         },
-        "linear_reference": {"mpn": "IXTH75N10L2", "source": LINEAR,
-                             "review": "仅作线性器件资料对照，封装不同，未计入价格"},
+        "excluded_q1": {"mpn": "NCEA09N70A", "source": NCE, "reason": "缺热态直流证据"},
     }
