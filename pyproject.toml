@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "copperpact"
+description = "CopperPact 铜契 · 硬件设计与改版助手"
+readme = "README.md"
+requires-python = ">=3.11"
+dynamic = ["version"]
+dependencies = []
+
+[project.scripts]
+copperpact = "copperpact.cli:main"
+
+[tool.setuptools]
+packages = ["copperpact"]
+
+[tool.setuptools.dynamic]
+version = {attr = "copperpact.__version__"}
