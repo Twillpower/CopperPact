@@ -1,4 +1,4 @@
-"""P3 双分压片段。独立按 docs/fragment.md 核对重开后的原生网表。"""
+"""按 docs/fragment.md 和 docs/p4.md 独立核对各阶段重开后的原生网表。"""
 
 import base64
 import binascii
@@ -22,28 +22,49 @@ EXPECTED = {
 }
 
 
-def verify(observed: dict):
+FEEDBACK = {
+    "U1": ("C5118858", None, "DAC_BUF DAC_BUF DAC_RAW AGND I_SET FB_NEG GATE_DRIVE AUX_12V"),
+    "J2": ("C124376", None, "AUX_12V AGND DAC_RAW"),
+    "C1": ("C1591", "100nF", "AUX_12V AGND"),
+    "R6": ("C21190", "1kΩ", "SH_HI FB_NEG"),
+    "C2": ("C1591", "100nF", "FB_NEG GATE_DRIVE"),
+    "R7": ("C22775", "100Ω", "GATE_DRIVE GATE"),
+    "R8": ("C17900", "100kΩ", "GATE SH_HI"),
+}
+STAGES = {"divider": EXPECTED, "feedback": EXPECTED | FEEDBACK}
+SCOPES = {"divider": "双分压片段", "feedback": "恒流反馈片段，未接功率管及分流器"}
+
+
+def verify(observed: dict, stage="divider"):
+    expected = STAGES[stage]
     require(isinstance(observed, dict), "未收到回读结果")
     parts = observed.get("parts")
-    require(isinstance(parts, list) and len(parts) == len(EXPECTED), "器件数量异常")
+    require(isinstance(parts, list) and len(parts) == len(expected), "器件数量异常")
     refs, uids = set(), set()
     for part in parts:
         require(isinstance(part, dict), "器件记录格式异常")
         ref = part.get("ref")
-        require(ref in EXPECTED and ref not in refs, f"位号异常 {ref}")
+        require(ref in expected and ref not in refs, f"位号异常 {ref}")
         refs.add(ref)
         uid = part.get("uid")
         require(uid and uid not in uids and part.get("footprint"), f"{ref} 身份或封装缺失或重复")
         uids.add(uid)
-        code, value, pins = EXPECTED[ref]
+        code, value, pins = expected[ref]
+        if ref == "U1":
+            require(part.get("mpn") == "TPA1882-SR" and part.get("package") == "SOIC-8",
+                    "U1 型号或封装不符")
         require(part.get("part") == code and part.get("value") == value, f"{ref} 料号或阻值不符")
         gold = {str(n): net for n, net in enumerate(pins.split(), 1)}
         actual = part.get("pins")
         require(actual == gold, f"{ref} 预期 {gold}，实际 {actual}")
-    require(observed.get("rules") == [], f"原理图规则未通过 {observed.get('rules')}")
+    require(observed.get("rules") == [],
+            f"原理图规则未通过 {observed.get('rules')} {observed.get('affected', [])}")
+    nets = [net for part in parts for net in part["pins"].values()]
+    return {"parts": len(parts), "pins": len(nets), "nets": len(set(nets))}
 
 
-def generate(filename):
+def generate(filename, stage="divider"):
+    require(stage in STAGES, "未知原理图阶段")
     draft = prepare(filename)
     if draft["schema"] != "copperpact.design.v1":
         return draft
@@ -57,14 +78,21 @@ def generate(filename):
             and draft["topology"]["resistors_ohm"][:4] == [
                 ["DAC_BUF", "I_SET", 19000], ["I_SET", "AGND", 1000],
                 ["DUT+", "V_DIV", 110000], ["V_DIV", "AGND", 10000]], "分压设计已变化")
+    if stage != "divider":
+        topology = draft["topology"]
+        require(topology["pin_intent"]["U1"] == dict(zip("12345678", FEEDBACK["U1"][2].split()))
+                and topology["feedback_trial"] == {"sense_ohm": 1000, "compensation_nf": 100,
+                    "gate_ohm": 100, "gate_source_ohm": 100000, "bypass_nf": 100}
+                and any("U1" in p["refs"] and p["lcsc"] == "C5118858" and p["mpn"] == "TPA1882-SR"
+                        for p in draft["parts"]), "U1 或反馈设计已变化")
     project = Project()
     print(project.folder, file=sys.stderr, flush=True)
     version = project.initialize()
     with project.opened():
-        project.invoke(SCRIPT, action="create")
+        project.invoke(SCRIPT, action="create", stage=stage)
     with project.opened():
-        observed = project.invoke(SCRIPT, action="read")
-    verify(observed)
+        observed = project.invoke(SCRIPT, action="read", stage=stage)
+    counts = verify(observed, stage)
     try:
         image = base64.b64decode(observed.pop("preview", ""), validate=True)
     except (binascii.Error, TypeError, ValueError) as exc:
@@ -74,7 +102,7 @@ def generate(filename):
     pages = list(project.path.parent.glob("sch/*/*.esch2"))
     require(len(pages) == 1, "落盘图页数量异常")
     report = dict(schema="copperpact.fragment.v1", status="review_required", release_allowed=False,
-                  scope="仅双分压与信号排针，禁止上电", bridge=version,
+                  scope=SCOPES[stage] + "，禁止上电", bridge=version, stage=stage, counts=counts,
                   project=str(project.path), input_sha256=draft["input_sha256"], proposals=groups,
                   page_sha256=hashlib.sha256(pages[0].read_bytes()).hexdigest(), observed=observed)
     (project.folder / "verification.json").write_text(

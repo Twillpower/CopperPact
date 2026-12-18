@@ -40,7 +40,7 @@ class PartsTests(unittest.TestCase):
             self.assertEqual(pins[ref]["8"], supply)
             self.assertEqual(pins[ref]["4"], "AGND")
             self.assertEqual(pins[ref]["1"], pins[ref]["2"])
-        self.assertEqual([pins["U1"][i] for i in "567"], ["I_SET", "SH_HI", "GATE_DRIVE"])
+        self.assertEqual([pins["U1"][i] for i in "567"], ["I_SET", "FB_NEG", "GATE_DRIVE"])
         self.assertEqual([pins["U2"][i] for i in "567"], ["SH_HI", "I_FB", "I_BUF"])
 
     def test_ratios_and_resources(self):

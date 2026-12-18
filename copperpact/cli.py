@@ -57,16 +57,18 @@ def main(argv: list[str] | None = None) -> int:
     draft.add_argument("--json", action="store_true", help="标准输出写 JSON")
 
     fragment = commands.add_parser(
-        "schematic", allow_abbrev=False, help="新建并回读 LoadLab 双分压原理图片段",
+        "schematic", allow_abbrev=False, help="新建并回读 LoadLab 原理图",
         description="使用本机半离线 EDA 系统库，生成独立待审工程。不会修改已有工程。")
     fragment.add_argument("file", metavar="FILE", help="P1 需求记录")
+    fragment.add_argument("--stage", choices=("divider", "feedback"), default="divider",
+                          help="默认双分压，feedback 增加运放和反馈")
     fragment.add_argument("--json", action="store_true", help="输出检查记录")
     args = parser.parse_args(argv)
     if args.command == "schematic":
         from .eda import EdaError
         from .schematic import generate
         try:
-            report = generate(args.file)
+            report = generate(args.file, args.stage)
         except ValueError as exc:
             print(f"无效需求 · {exc}", file=sys.stderr)
             return 2
@@ -76,7 +78,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.json:
             print(json.dumps(report, ensure_ascii=False))
         elif "project" in report:
-            print("双分压片段重开核对通过 · 6 件 / 15 脚 / 6 网 · 仅供审查，禁止上电")
+            counts = report["counts"]
+            print(f"{report['scope']} · 重开核对通过 · {counts['parts']} 件 / "
+                  f"{counts['pins']} 脚 / {counts['nets']} 网")
             for n, group in enumerate(report["proposals"], 1):
                 if group["status"] == "derate":
                     print(f"第 {n} 档降额待确认 · {group['requested_ma']} → {group['proposed_ma']} mA")
