@@ -24,7 +24,7 @@ class _Once(argparse.Action):
 def main(argv: list[str] | None = None) -> int:
     # 禁用缩写，避免添加新选项后，原先的简写被解释为其他操作。
     parser = argparse.ArgumentParser(
-        prog="copperpact", description="CopperPact 铜契 · 离线工具", allow_abbrev=False
+        prog="copperpact", description="CopperPact 铜契 · 硬件设计助手", allow_abbrev=False
     )
     parser.add_argument("--version", action="version", version=f"CopperPact {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -56,7 +56,34 @@ def main(argv: list[str] | None = None) -> int:
     draft.add_argument("--save", action="store_true", help="保存含原话的 design.json 至 runs 新目录")
     draft.add_argument("--json", action="store_true", help="标准输出写 JSON")
 
+    fragment = commands.add_parser(
+        "schematic", allow_abbrev=False, help="新建并回读 LoadLab 双分压原理图片段",
+        description="使用本机半离线 EDA 系统库，生成独立待审工程。不会修改已有工程。")
+    fragment.add_argument("file", metavar="FILE", help="P1 需求记录")
+    fragment.add_argument("--json", action="store_true", help="输出检查记录")
     args = parser.parse_args(argv)
+    if args.command == "schematic":
+        from .eda import EdaError
+        from .schematic import generate
+        try:
+            report = generate(args.file)
+        except ValueError as exc:
+            print(f"无效需求 · {exc}", file=sys.stderr)
+            return 2
+        except (EdaError, OSError) as exc:
+            print(f"原理图片段未通过 · {exc}", file=sys.stderr)
+            return 4
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False))
+        elif "project" in report:
+            print("双分压片段重开核对通过 · 6 件 / 15 脚 / 6 网 · 仅供审查，禁止上电")
+            for n, group in enumerate(report["proposals"], 1):
+                if group["status"] == "derate":
+                    print(f"第 {n} 档降额待确认 · {group['requested_ma']} → {group['proposed_ma']} mA")
+            print(report["project"])
+        else:
+            print(design.render(report) if "reason" not in report else report["reason"])
+        return _EXIT[report["status"]]
     if args.command in ("wish", "design"):
         if args.command == "wish":
             if args.codex and not args.text:
