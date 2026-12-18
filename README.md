@@ -6,11 +6,13 @@
 
 CopperPact 会算出需要 **48 W**，指出超出 **18 W**，保留原要求并停止变更。即使电路通过原生 DRC，它还会逐脚检查接线是否符合设计意图。
 
-[离线验证](#离线验证) · [真实原理图](#真实原理图) · [Codex 许愿](#先试一次许愿) · [验收进度](docs/acceptance.md) · [授权](LICENSING.md)
+[首次体验](docs/try.md) · [真实原理图](#真实原理图) · [Codex 许愿](#先试一次许愿) · [验收进度](docs/acceptance.md) · [版本记录](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md) · [授权](LICENSING.md)
 
 ![离线演示，先拒绝超功率请求，再以独立案例发现反馈脚错连](docs/assets/demo.gif)
 
 ## 离线验证
+
+第一次使用请从[下载与试跑教程](docs/try.md)开始。试过之后可以[反馈体验](https://github.com/Twillpower/CopperPact/issues/new?template=01-trial.yml)、[报告问题](https://github.com/Twillpower/CopperPact/issues/new?template=02-bug.yml)或[提出建议](https://github.com/Twillpower/CopperPact/issues/new?template=03-feature.yml)。
 
 在仓库根目录运行，使用 Python 3.11+ 和 PowerShell。无需安装依赖、登录模型或启动 EDA。
 
@@ -130,6 +132,8 @@ python -B -X utf8 -S -m unittest discover -s tests -v
 期望工具先核对最大电流、功率、散热和引脚，展示拟改动的器件、网络及费用。在副本中执行确认的变更并重开工程。若用户要求固定 30 W 功率级持续吸收 24 V / 2 A，应指出需要 48 W，停止交付并保留原件。
 
 ## 从哪里开始
+
+- [社区开发计划](docs/community.md) · 试用反馈如何进入修复与复验流程
 
 - [P0 架构与环境自检](docs/p0.md) · 入口、目录分工、测试和提交顺序
 - [T15 手算、命令与实测](docs/t15.md) · 看懂退出码，按固定提交复跑
