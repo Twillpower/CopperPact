@@ -6,12 +6,12 @@ from copperpact.schematic import SCRIPT, verify
 
 def main():
     source = SCRIPT.read_text("utf8")
-    pair = '"I_SET","FB_NEG","GATE_DRIVE"'
+    pair = '"U1.5","U1.6","U1.7"'
     require(source.count(pair) == 1, "反馈脚注入点已变化")
     project = Project()
     print(project.folder, flush=True)
     faulty = project.folder / "reversed.js"
-    faulty.write_text(source.replace(pair, '"FB_NEG","I_SET","GATE_DRIVE"'), "utf8")
+    faulty.write_text(source.replace(pair, '"U1.6","U1.5","U1.7"'), "utf8")
     project.initialize()
     with project.opened():
         project.invoke(faulty, action="create", stage="power")

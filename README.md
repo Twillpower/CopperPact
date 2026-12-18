@@ -25,7 +25,9 @@ if ($LASTEXITCODE) { throw 'inspect preview' }
 
 ## 真实原理图
 
-[![LoadLab 30 功率输入与恒流反馈原理图，P4 验证快照](docs/assets/power.png)](docs/assets/power.png)
+[![LoadLab 30 功率输入与恒流反馈原理图，六个功能分区](docs/assets/power-layout.png)](docs/assets/power-layout.png)
+
+上排从辅助输入读到恒流反馈，下排为端电压采样、输入保护与功率级。可对照[原始验证快照](docs/assets/power.png)和[分区排版验收记录](docs/layout.md)。离线回放仍使用原始快照。
 
 **为什么多做一次检查？** 在嘉立创 EDA 专业版的独立反例工程中，交换运放反馈输入后原生 DRC 仍为空。[P4 实验](docs/p4.md)用手写预期检查重开后的网络，检出了两个错接点。
 

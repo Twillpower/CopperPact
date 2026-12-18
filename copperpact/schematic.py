@@ -86,6 +86,48 @@ def verify(observed: dict, stage="divider"):
     return {"parts": len(parts), "pins": len(nets), "nets": len(set(nets))}
 
 
+def verify_layout(observed, stage):
+    """以重开后的原生矩形、文字和导线为准。线组每四个数是一段独立直线。"""
+    frames, texts, wires = (observed.get(k) for k in ("frames", "texts", "wires"))
+    count = {"divider": 3, "feedback": 5, "power": 6}[stage]
+    require(all(isinstance(v, list) and v for v in (frames, texts, wires)), "图页版面数据缺失")
+    require(len(frames) == count, "模块框数量异常")
+    require(all(isinstance(f, list) and len(f) == 4 and all(type(n) in (int, float) for n in f)
+                for f in frames), "模块框格式异常")
+    require(all(isinstance(t, list) and len(t) == 4 and isinstance(t[2], str)
+                and all(type(t[i]) in (int, float) for i in (0, 1, 3)) for t in texts),
+            "图页文字格式异常")
+
+    def inside(frame, x, y):
+        left, top, width, height = frame
+        return left < x < left + width and top - height < y < top
+
+    for i, frame in enumerate(frames):
+        x, y, w, h = frame
+        require(20 <= x < x+w <= 1150 and 200 <= y-h < y <= 800, "模块框越界")
+        for a, b, c, d in frames[:i]:
+            require(x+w <= a or a+c <= x or y <= b-d or b <= y-h, "模块框重叠")
+        require(any(inside(frame, tx, ty) and ty >= y-35 and label and size >= 12
+                    for tx, ty, label, size in texts), "模块标题缺失")
+
+    lengths, used = [], set()
+    for group in wires:
+        require(isinstance(group, list) and group and len(group) % 4 == 0
+                and all(type(n) in (int, float) for n in group), "导线段格式异常")
+        for i in range(0, len(group), 4):
+            x, y, a, b = group[i:i+4]
+            require((x == a) != (y == b), "非正交或零长线段")
+            length = abs(x-a) + abs(y-b)
+            require(length <= 100, f"导线段过长 {length}")
+            owner = [j for j, f in enumerate(frames) if inside(f, x, y) and inside(f, a, b)]
+            require(len(owner) == 1, "导线超出模块框")
+            used.add(owner[0])
+            lengths.append(length)
+    require(len(used) == count, "空模块框")
+    return {"modules": count, "segments": len(lengths), "max_segment": max(lengths),
+            "total_length": sum(lengths)}
+
+
 def generate(filename, stage="divider"):
     require(stage in STAGES, "未知原理图阶段")
     draft = prepare(filename)
@@ -125,6 +167,7 @@ def generate(filename, stage="divider"):
     with project.opened():
         observed = project.invoke(SCRIPT, action="read", stage=stage)
     counts = verify(observed, stage)
+    layout = verify_layout(observed, stage)
     try:
         image = base64.b64decode(observed.pop("preview", ""), validate=True)
     except (binascii.Error, TypeError, ValueError) as exc:
@@ -135,7 +178,7 @@ def generate(filename, stage="divider"):
     require(len(pages) == 1, "落盘图页数量异常")
     report = dict(schema="copperpact.fragment.v1", status="review_required", release_allowed=False,
                   scope=SCOPES[stage] + "，禁止上电", bridge=version, stage=stage, counts=counts,
-                  project=str(project.path), input_sha256=draft["input_sha256"], proposals=groups,
+                  layout=layout, project=str(project.path), input_sha256=draft["input_sha256"], proposals=groups,
                   page_sha256=hashlib.sha256(pages[0].read_bytes()).hexdigest(), observed=observed)
     (project.folder / "verification.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf8")
