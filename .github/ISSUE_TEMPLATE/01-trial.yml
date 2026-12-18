@@ -1,0 +1,65 @@
+name: 试用体验反馈
+description: 分享跑通的案例、卡住的步骤或真实使用场景。
+title: "[试用] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这里的内容会公开。请使用示例数据，删去令牌、个人路径和客户资料。请勿上传原始工程、会话或整份日志。
+        预览仅用于连接审查，无需接入电源或实板。
+  - type: input
+    id: revision
+    attributes:
+      label: 复现版本
+      placeholder: "粘贴 git rev-parse --short HEAD 的结果，或填写下载的提交链接"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 运行环境
+      placeholder: "操作系统、Python 版本。涉及 EDA 或模型时补充宿主与版本"
+    validations:
+      required: true
+  - type: dropdown
+    id: stage
+    attributes:
+      label: 实际运行到哪一步
+      options:
+        - "获取源码或启动"
+        - "离线示例或测试"
+        - "真实模型调用"
+        - "嘉立创 EDA 新建与重开"
+        - "其他"
+    validations:
+      required: true
+  - type: dropdown
+    id: outcome
+    attributes:
+      label: 体验结果
+      options:
+        - "符合预期，包括按预期拒绝"
+        - "部分完成"
+        - "未能完成"
+        - "不确定如何判断"
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 做了什么，看到了什么
+      placeholder: "写下案例、命令和关键输出。例如将 24 V 下的请求从 2 A 改为 1 A，余量变成多少？"
+    validations:
+      required: true
+  - type: textarea
+    id: friction
+    attributes:
+      label: 哪一步最费时间或最有用（可选）
+      placeholder: "具体到命令、提示语、图纸或你的工作流程。"
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 公开前检查
+      options:
+        - label: 我已核对内容，移除了敏感信息及无权公开的材料。
+          required: true
