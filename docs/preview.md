@@ -78,3 +78,28 @@ if ($LASTEXITCODE) { throw 'inspect original snapshot' }
 git add -- .gitattributes tools/preview.py docs/assets/power.png hardware/loadlab30/connections.json docs/preview.md
 git commit -m 'feat: publish verified P4 connection source and offline fault replay' -- .gitattributes tools/preview.py docs/assets/power.png hardware/loadlab30/connections.json docs/preview.md
 ```
+
+## 03 · 演示与图形
+
+[标识](assets/mark.svg)和[流程图](assets/flow.svg)为自包含 SVG。四幕演示把已验证的 T15 案例和独立的 P4 案例分开。DRC 结果来自 [P4 实验记录](p4.md)，动画为手工编排的讲解。生成前自动重放超限、待审、正确接线与错连。PowerShell 7 在 Windows 上调用本机 System.Drawing，需微软雅黑和 Consolas。默认只写入 runs/demo。
+
+```powershell
+foreach ($name in 'mark','flow') { ([xml](Get-Content "docs/assets/$name.svg" -Raw)).svg.viewBox }
+pwsh -NoProfile -File tools/demo.ps1
+if ($LASTEXITCODE) { throw 'demo' }
+Get-FileHash runs/demo/demo.gif,docs/assets/demo.gif
+Get-ChildItem runs/demo/frame-*.png
+```
+
+初次目检后用 `Copy-Item -LiteralPath runs/demo/demo.gif -Destination docs/assets/demo.gif` 纳入发布。更新前请先检查四帧版面和验收结果。实测画布 1024 × 356，每幕 4 秒，循环，共 16 秒。字体或渲染器变化可能改变摘要。初版 SHA-256 为 b207f62a8b34ff8fe474e908706b8ad9e7036444d96f09e1ec52feff2ac4c981。以下为本地另用 Pillow 只读检查时长的可选命令，CI 不依赖它。
+
+```powershell
+python -B -X utf8 -c "from PIL import Image,ImageSequence;im=Image.open('docs/assets/demo.gif');print(im.size,im.info.get('loop'),[f.info.get('duration') for f in ImageSequence.Iterator(im)])"
+```
+
+开发提交记录，暂存后执行 P0 的差异检查，复跑不需要重复提交。
+
+```powershell
+git add -- docs/assets/mark.svg docs/assets/flow.svg docs/assets/demo.gif tools/demo.ps1 docs/preview.md
+git commit -m 'docs: illustrate power rejection and feedback mismatch with a replayable demo' -- docs/assets/mark.svg docs/assets/flow.svg docs/assets/demo.gif tools/demo.ps1 docs/preview.md
+```

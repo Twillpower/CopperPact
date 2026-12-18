@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="title">
+  <title id="title">CopperPact 铜契</title>
+  <rect x="1" y="1" width="126" height="126" rx="28" fill="#0c1b2b"/>
+  <g fill="none" stroke="#ffab72" stroke-width="10" stroke-linejoin="round">
+    <path d="M87 29H49L25 53V78L49 102H87"/>
+    <circle cx="90" cy="29" r="8" stroke-width="7"/>
+    <circle cx="90" cy="102" r="8" stroke-width="7"/>
+    <path d="M48 62L64 78L103 47" stroke="#68e0bd" stroke-linecap="round"/>
+  </g>
+</svg>

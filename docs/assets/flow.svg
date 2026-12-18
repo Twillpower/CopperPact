@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 256" width="1000" height="256" role="img" aria-labelledby="title desc">
+  <title id="title">CopperPact 验证流程</title>
+  <desc id="desc">模型澄清需求，确定性工具检查功率，嘉立创 EDA 在新工程生成片段，重开后按引脚独立核验。冲突时停止，匹配仍需人工审查。</desc>
+  <rect width="1000" height="256" rx="20" fill="#0c1b2b"/>
+  <g fill="none" stroke-width="3">
+    <path stroke="#68e0bd" d="M130 59H870M241 51l9 8-9 8M491 51l9 8-9 8M741 51l9 8-9 8"/>
+    <path stroke="#ffab72" d="M375 156V178H250V193M870 156V178H748V193"/>
+    <g fill="#0c1b2b" stroke="#68e0bd">
+      <circle cx="130" cy="59" r="23"/><circle cx="375" cy="59" r="23"/>
+      <circle cx="625" cy="59" r="23"/><circle cx="870" cy="59" r="23"/>
+    </g>
+  </g>
+  <g font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif" text-anchor="middle">
+    <g font-size="20" fill="#68e0bd" font-weight="bold">
+      <text x="130" y="66">1</text><text x="375" y="66">2</text><text x="625" y="66">3</text><text x="870" y="66">4</text>
+    </g>
+    <g font-size="23" fill="#fff" font-weight="bold">
+      <text x="130" y="114">澄清愿望</text><text x="375" y="114">核算功率</text>
+      <text x="625" y="114">生成原理图片段</text><text x="870" y="114">重开与逐脚核对</text>
+    </g>
+    <g font-size="18" fill="#c3d5e7">
+      <text x="130" y="144">Codex 或离线重放</text><text x="375" y="144">T15 · 逐点比较</text>
+      <text x="625" y="144">嘉立创 EDA · 新工程</text><text x="870" y="144">DRC 与独立预期</text>
+    </g>
+    <g font-size="20" fill="#ffab72">
+      <text x="250" y="222">超限即拒绝，保留原始要求</text><text x="748" y="222">错连即停止，匹配仍须人工审查</text>
+    </g>
+  </g>
+</svg>
