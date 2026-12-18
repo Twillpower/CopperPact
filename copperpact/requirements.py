@@ -85,6 +85,25 @@ def _validate(turns: list[str], proposal: dict) -> set[str]:
     return observed - used
 
 
+def _pair_conflict(last: str, points: list[dict]) -> bool:
+    """只比对最后一轮的明确对应关系。早期档位可被用户后续完整改写。"""
+    text = _normalize(last)
+    quantities = list(_QUANTITY.finditer(text))
+    explicit = set()
+    for left, right in zip(quantities, quantities[1:]):
+        if not left[2].endswith("V") or not right[2].endswith("A"):
+            continue
+        # 限定电压和电流之间的连接词，不跨过其他条件、否定词或句子推断。
+        link = text[left.end():right.start()].replace(" ", "")
+        if re.fullmatch(r"(?:时|下|/|对应|@|为|持续|连续|恒流|吸收|拉载|电流|负载)*", link):
+            explicit.add(("".join(left.groups()), "".join(right.groups())))
+    proposed = {(p["voltage"].replace(" ", ""), p["current"].replace(" ", "")) for p in points}
+    if explicit - proposed:
+        return True
+    # 用户已明确重列整组时，不接受夹带旧档位。一般补充回答仍允许沿用其余档位。
+    return bool(explicit and "以此为准" in last and proposed != explicit)
+
+
 def assess(turns: list[str], proposal: dict) -> dict:
     """返回可回放的需求记录。未决时不计算，绝不复用模型或旧文件中的功率。"""
     validate_turns(turns)
@@ -98,6 +117,8 @@ def assess(turns: list[str], proposal: dict) -> dict:
             questions.append("请说明各档端电压和同时持续吸收的电流，区分铭牌、峰值和实际负载。")
         elif any(not p["voltage"] or not p["current"] for p in points):
             questions.append("请补全每档持续工作点的端电压和吸收电流，注明 V 和 A。")
+        elif _pair_conflict(turns[-1], points):
+            questions.append("提案与最新回答中的电压、电流配对不一致，请逐档确认持续工作点。")
         elif omitted:
             # 未说明归属的最高电压尤其不能静默丢弃。允许后续明确重列整组条件。
             last = turns[-1]

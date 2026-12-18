@@ -63,6 +63,20 @@ class RequirementsTests(unittest.TestCase):
         self.assertEqual(result["status"], "screened")
         self.assertEqual(result["turns"][0], "24V 持续 2A")
 
+    def test_swapped_currents_require_latest_pairs(self):
+        turns = ["5V 持续 2A，24V 持续 1A", "改为 5V 持续 1A，24V 持续 2A，以此为准"]
+        old = draft(point("5V", "2A"), point("24V", "1A"))
+        new = draft(point("5V", "1A"), point("24V", "2A"))
+        for proposal in (old, draft(*old["points"], *new["points"])):
+            with patch("copperpact.requirements.check_power") as check:
+                result = assess(turns, proposal)
+                self.assertEqual(result["status"], "clarify")
+                self.assertIn("配对", result["questions"][0])
+                check.assert_not_called()
+        actual = assess(turns, new)
+        self.assertEqual(actual["status"], "rejected")
+        self.assertEqual(actual["checks"][1]["points"][0]["margin_uw"], -18_000_000)
+
     def test_invalid_quantity(self):
         result = assess(["24V 持续 1.0001A"], draft(point("24V", "1.0001A")))
         self.assertEqual(result["status"], "invalid")
