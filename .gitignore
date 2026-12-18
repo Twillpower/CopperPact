@@ -1,0 +1,31 @@
+# 本机配置、模型凭据与临时输出
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+*.p12
+*.local.*
+.local/
+private/
+runs/
+*.log
+*.bak
+*.tmp
+*.lockfile
+*.eprj3.lock
+*.zip
+# 归档须人工审核并放到指定示例发布目录
+!/examples/release/*.zip
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+node_modules/
+dist/
+build/
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
