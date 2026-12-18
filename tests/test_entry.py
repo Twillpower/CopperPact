@@ -11,10 +11,10 @@ import copperpact
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run_cli(*args: str) -> subprocess.CompletedProcess[str]:
+def run_cli(*args: str, cwd: Path = ROOT) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-B", "-X", "utf8", "-S", "-m", "copperpact", *args],
-        cwd=ROOT, capture_output=True, encoding="utf-8", timeout=15,
+        cwd=cwd, capture_output=True, encoding="utf-8", timeout=15,
     )
 
 
