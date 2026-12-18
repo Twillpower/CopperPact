@@ -2,7 +2,28 @@
 
 面向嘉立创 EDA 专业版的许愿式硬件设计与改版助手。首个案例 **LoadLab 30** 用一块可编程直流电子负载验证从需求生成、手工调整到增量改版的全过程。
 
-**已通过 AI Agent 赛道立项审核。** 当前可以离线运行 T15 持续功率冲突检查。P0 入口、计算规则与 CLI 共 17 项测试通过。完整 Agent、真实 EDA 工程交付与硬件额定值均待验证。
+**已通过 AI Agent 赛道立项审核。** 当前支持用 Codex 理解中文需求、追问缺项，再由 T15 逐档核算持续功率。已用现有 ChatGPT 登录完成 5 次合成请求实测，36 项离线测试通过。自动生成电路、真实 EDA 工程交付与硬件额定值均待验证。
+
+## 先试一次许愿
+
+在正式仓库根目录使用 PowerShell 和 Python 3.11 以上版本（含 3.11）。先用手写提案离线演练，看到“超出 18 W”并退出 1 即符合预期。
+
+```powershell
+python -B -X utf8 -S -m copperpact wish --replay examples/p1/conflict.json
+```
+
+下面两条 `--codex` 命令会分别发送原话和所列回答，使用已登录的 Codex CLI，可能消耗账号额度。请只输入可发送的内容。不需要另配 API Key。每条命令独立运行，第一条会追问每档持续电流。读完问题后再按实际需求补充第二条回答。
+
+```powershell
+$wish = '我想做一块电子负载，平时测 5V、12V、24V 电源，最大电流 3A，希望预算 180 元，要求电脑控制。'
+python -B -X utf8 -S -m copperpact wish --codex $wish --save
+$LASTEXITCODE
+$reply = '确认各档分别持续吸收，5V 时 3A，12V 时 2A，24V 时 1A，使用 LoadLab 30 的 30W 功率级。'
+python -B -X utf8 -S -m copperpact wish --codex $wish --reply $reply --save
+$LASTEXITCODE
+```
+
+样例预期先退出 3，随后算出 15、24、24 W 并退出 0。请对照用户原话核对档位。初筛不验证预算、控制接口和热设计。`--save` 将包含原话的 requirements.json 保存在全新的 runs 子目录，路径显示在标准错误流。用 `--json` 获取结构化输出。复核时将上面的离线文件名换为保存的路径。详见 [P1 操作和实测](docs/p1.md)。
 
 ## 两分钟复现 T15
 
