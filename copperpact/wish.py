@@ -1,29 +1,11 @@
 """用原话和回答生成需求记录，或离线复核历史提案。"""
 
 import json
-from pathlib import Path
 import sys
-import uuid
 
 from . import __version__, codex
-from .requirements import assess, decode
-
-
-def _save(report: dict) -> Path:
-    # 模型和用户文本均不参与路径拼接。每次新建目录，用临时文件避免暴露半份结果。
-    root = Path("runs")
-    root.mkdir(exist_ok=True)
-    if root.resolve().parent != Path.cwd() or root.is_symlink():
-        raise OSError("unexpected output root")
-    folder = root / ("wish-" + uuid.uuid4().hex)
-    folder.mkdir()
-    target = folder / "requirements.json"
-    stage = folder / "pending.json"
-    with stage.open("x", encoding="utf-8") as file:
-        json.dump(report, file, ensure_ascii=False, indent=2)
-        file.write("\n")
-    stage.rename(target)
-    return target
+from .records import read_request, save
+from .requirements import assess
 
 
 def _render(report: dict) -> str:
@@ -43,17 +25,12 @@ def run(args) -> tuple[str, str]:
         turns = [args.text, *args.reply]
         proposal, source = codex.propose(turns)
     else:
-        path = Path(args.replay)
-        if not path.is_file() or path.stat().st_size > 512_000:
-            raise ValueError("回放需要不超过 512000 字节的需求文件")
-        record = decode(path.read_text(encoding="utf-8-sig"))
-        if record.get("schema") != "copperpact.requirements.v1":
-            raise ValueError("不支持的需求记录版本")
+        record, _ = read_request(args.replay)
         turns, proposal = record.get("turns"), record.get("proposal")
         source = {"kind": "replay"}
 
     report = assess(turns, proposal)
     report.update(source=source, version=__version__)
     if args.save:
-        print(_save(report).as_posix(), file=sys.stderr)
+        print(save(report).as_posix(), file=sys.stderr)
     return report["status"], json.dumps(report, ensure_ascii=False) if args.json else _render(report)

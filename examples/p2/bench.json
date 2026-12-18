@@ -1,0 +1,45 @@
+{
+  "schema": "copperpact.requirements.v1",
+  "turns": [
+    "按 LoadLab 30 的 30W 功率级，持续测试 5V 100mA、5V 500mA、5V 3A、12V 2A、24V 1A，最后一档最高 26.4V。要求电脑控制，希望预算 180 元。"
+  ],
+  "proposal": {
+    "mode": "continuous",
+    "must": [
+      "电脑控制",
+      "分档持续测试",
+      "保留 30W 功率级"
+    ],
+    "preferences": [
+      "预算 180 元"
+    ],
+    "questions": [],
+    "points": [
+      {
+        "voltage": "5V",
+        "current": "100mA",
+        "max_voltage": null
+      },
+      {
+        "voltage": "5V",
+        "current": "500mA",
+        "max_voltage": null
+      },
+      {
+        "voltage": "5V",
+        "current": "3A",
+        "max_voltage": null
+      },
+      {
+        "voltage": "12V",
+        "current": "2A",
+        "max_voltage": null
+      },
+      {
+        "voltage": "24V",
+        "current": "1A",
+        "max_voltage": "26.4V"
+      }
+    ]
+  }
+}

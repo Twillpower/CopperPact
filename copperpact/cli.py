@@ -4,12 +4,12 @@ import argparse
 import json
 import sys
 
-from . import __version__, wish
+from . import __version__, design, wish
 from .codex import HostError
 from .power import check_power
 
 
-_EXIT = {"screened": 0, "rejected": 1, "invalid": 2, "clarify": 3}
+_EXIT = {"screened": 0, "rejected": 1, "invalid": 2, "clarify": 3, "review_required": 5}
 
 
 class _Once(argparse.Action):
@@ -49,14 +49,22 @@ def main(argv: list[str] | None = None) -> int:
     request.add_argument("--save", action="store_true", help="将含原话的记录保存至 runs 新目录")
     request.add_argument("--json", action="store_true", help="标准输出只写需求 JSON")
 
+    draft = commands.add_parser(
+        "design", allow_abbrev=False, help="复核需求并生成 LoadLab 30 电路草案",
+        description="离线计算。退出 5 表示草案仍需审核，不能制造或上电。")
+    draft.add_argument("file", metavar="FILE", help="P1 需求文件或手写示例")
+    draft.add_argument("--save", action="store_true", help="保存含原话的 design.json 至 runs 新目录")
+    draft.add_argument("--json", action="store_true", help="标准输出写 JSON")
+
     args = parser.parse_args(argv)
-    if args.command == "wish":
-        if args.codex and not args.text:
-            request.error("请提供许愿原话")
-        if not args.codex and (args.text is not None or args.reply):
-            request.error("离线回放不能附带新原话或回答")
+    if args.command in ("wish", "design"):
+        if args.command == "wish":
+            if args.codex and not args.text:
+                request.error("请提供许愿原话")
+            if not args.codex and (args.text is not None or args.reply):
+                request.error("离线回放不能附带新原话或回答")
         try:
-            status, body = wish.run(args)
+            status, body = wish.run(args) if args.command == "wish" else design.run(args)
         except HostError as exc:
             print(exc, file=sys.stderr)
             return 4
