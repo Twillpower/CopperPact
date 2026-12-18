@@ -103,3 +103,43 @@ python -B -X utf8 -c "from PIL import Image,ImageSequence;im=Image.open('docs/as
 git add -- docs/assets/mark.svg docs/assets/flow.svg docs/assets/demo.gif tools/demo.ps1 docs/preview.md
 git commit -m 'docs: illustrate power rejection and feedback mismatch with a replayable demo' -- docs/assets/mark.svg docs/assets/flow.svg docs/assets/demo.gif tools/demo.ps1 docs/preview.md
 ```
+
+## 04 · 首页与阅读顺序
+
+[首页](../README.md)先展示超功率与错连，再说明实验前提、尚未完成的验证和真实 Codex 调用。保留原有的详细操作及赛事话题。首页离线两条命令已复跑，分别退出 1 与 0。用下列命令检查本地链接、PowerShell 语法和工作区。跳过代码块中的伪链接，例如 PowerShell 的类型转换紧跟圆括号。手工核对页内标题和外链。
+
+```powershell
+@'
+from pathlib import Path
+import re
+docs=[*Path('.').glob('*.md'),*Path('docs').glob('*.md')]
+for f in docs:
+ s=f.read_text(encoding="utf8")
+ assert s.count(chr(96)*3)%2==0, f
+ s=re.sub(r"(?s)\x60{3}.*?\x60{3}","",s)
+ for link in re.findall(r'\]\(([^)]+)\)',s):
+  if '://' not in link:
+   assert (f.parent/link.split('#')[0]).exists(), (f,link)
+print(len(docs),'documents, local links OK')
+'@ | python -B -X utf8 -
+if ($LASTEXITCODE -ne 0) { throw 'links' }
+Get-ChildItem -Path *.md,docs/*.md | ForEach-Object {
+    $doc = Get-Content -LiteralPath $_.FullName -Raw -Encoding utf8
+    foreach ($block in [regex]::Matches($doc,'(?s)```powershell\r?\n(.*?)\r?\n```')) {
+        $parseErrors=$null
+        [void][System.Management.Automation.Language.Parser]::ParseInput($block.Groups[1].Value,[ref]$null,[ref]$parseErrors)
+        if ($parseErrors) { throw $parseErrors }
+    }
+}
+git diff --check
+git status --short --branch
+```
+
+实测 15 份 Markdown 文档的本地链接存在。另有并行排版开发，只暂存本步的两个文件。
+
+开发提交记录，暂存后执行 P0 的差异检查，复跑不需要重复提交。
+
+```powershell
+git add -- README.md docs/preview.md
+git commit -m 'docs: lead the project homepage with reproducible engineering checks' -- README.md docs/preview.md
+```

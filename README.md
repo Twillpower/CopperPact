@@ -1,8 +1,46 @@
+<img src="docs/assets/mark.svg" width="76" alt="CopperPact 标识">
+
 # CopperPact 铜契 · 许愿式硬件设计与改版助手
 
-面向嘉立创 EDA 专业版的许愿式硬件设计与改版助手。首个案例 **LoadLab 30** 用一块可编程直流电子负载验证从需求生成、手工调整到增量改版的全过程。
+> “保留我的 30 W 功率级，让电子负载在 24 V 下持续吸收 2 A。”
 
-**已通过 AI Agent 赛道立项审核。** 当前可用 Codex 澄清中文需求，调用 T15 核算功率，离线生成设流与保护提案，并在真实 EDA 新建恒流反馈及功率输入原理图。5 次真实模型请求使用合成输入，当前 76 项离线测试通过。整机原理图、PCB、器件定版与硬件额定值均待验证。
+CopperPact 会算出需要 **48 W**，指出超出 **18 W**，保留原要求并停止变更。即使电路通过原生 DRC，它还会逐脚检查接线是否符合设计意图。
+
+[离线验证](#离线验证) · [真实原理图](#真实原理图) · [Codex 许愿](#先试一次许愿) · [验收进度](docs/acceptance.md) · [授权](LICENSING.md)
+
+![离线演示，先拒绝超功率请求，再以独立案例发现反馈脚错连](docs/assets/demo.gif)
+
+## 离线验证
+
+在仓库根目录运行，使用 Python 3.11+ 和 PowerShell。无需安装依赖、登录模型或启动 EDA。
+
+```powershell
+python -B -X utf8 -S -m copperpact wish --replay examples/p1/conflict.json
+if ($LASTEXITCODE -ne 1) { throw 'expected power conflict' }
+python -B -X utf8 -S -m tools.preview
+if ($LASTEXITCODE) { throw 'inspect preview' }
+```
+
+第一条命令重放固定提案，退出 1 表示拒绝超限。第二条用[已公开的连接表](hardware/loadlab30/connections.json)复查 21 个器件、55 个引脚和 16 个网络，在内存中交换 U1 的两脚并确认程序拒绝，还会检查两份 CLI 示例的状态。全部符合预期时退出 0。详见[快照与演示复现](docs/preview.md)。
+
+## 真实原理图
+
+[![LoadLab 30 功率输入与恒流反馈原理图，P4 验证快照](docs/assets/power.png)](docs/assets/power.png)
+
+**为什么多做一次检查？** 在嘉立创 EDA 专业版的独立反例工程中，交换运放反馈输入后原生 DRC 仍为空。[P4 实验](docs/p4.md)用手写预期检查重开后的网络，检出了两个错接点。
+
+| 引脚 | 设计预期 | 故障工程回读 |
+|---|---|---|
+| U1.5 | I_SET | FB_NEG |
+| U1.6 | FB_NEG | I_SET |
+
+**开发预览 · 禁止投板或上电。** 上图为单次验证快照，图纸排版可能随版本变化。独立关断和故障锁存尚未接入。整机、PCB、增量改版、热态性能和额定值待验证。
+
+## 工作流程
+
+![从澄清愿望、核对功率、新建工程到重开后按预期核对引脚](docs/assets/flow.svg)
+
+已通过 AI Agent 赛道立项审核。首个案例为可编程直流电子负载 **LoadLab 30**。当前可用 Codex 澄清中文需求、执行 T15、离线生成设流与保护提案，另可用已确认的示例输入在 EDA 新建原理图片段。已记录 [5 次真实模型请求](docs/p1.md)，使用合成输入。模型提案与设计输入仍需人工衔接。
 
 ## 生成恒流反馈与功率输入
 
