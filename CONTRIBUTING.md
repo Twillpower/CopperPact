@@ -23,7 +23,8 @@
 git status --short --branch
 git switch -c codex/power-boundary
 python -B -X utf8 -S -m unittest discover -s tests
-python -B -X utf8 -S -m tools.preview
+python -B -X utf8 -S -m unittest regression.test_drawings
+node regression/move_adapter.mjs
 ```
 
 3. 先补一个能在旧版本上触发问题的测试，再做最小修改。例如检验功率上限，要独立手算限值、刚好达到限值和略超限的结果。不要用生成器输出作为它自己的期望值。文档修改请按文字实际执行示例。

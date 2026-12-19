@@ -10,6 +10,19 @@
 .local/
 private/
 runs/
+# 个人协作记录、原始测量和本地客户端工程
+/docs/internal/
+/.codex/
+/.agents/
+/sessions/
+/artifacts/
+*.eprj3
+*.esch2
+*.epcb2
+*.epro
+*.epro2
+*.epro3
+*.kicad_prl
 *.log
 *.bak
 *.tmp

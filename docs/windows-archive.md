@@ -1,5 +1,7 @@
 # Windows 临时目录中的存档回归
 
+> 历史版本记录。复跑下文请使用 [b41940b 源码](https://github.com/Twillpower/CopperPact/tree/b41940b)或文中指定的提交。当前用法见[首次体验](try.md)。
+
 [首推工作流](https://github.com/Twillpower/CopperPact/actions/runs/50338015121) 对应 fdd64f7，Ubuntu 两组通过。Windows 的 Python 3.11 和 3.14 均在 test_real_cli_roundtrip 和 test_reply_and_archive 返回 4，分别应返回 0 和 3。二者均会在临时目录执行 wish --save。公开仓库重新克隆后，常规本机路径下 79 项通过。
 
 ## 复现首版失败

@@ -8,6 +8,7 @@ Copyright 2026 Twillpower · [项目源地址](https://github.com/Twillpower/Cop
 |---|---|---|
 | copperpact 软件、EDA 脚本、工具、测试、示例输入、工作流和配置，含文档中的可执行代码片段 | [Apache-2.0](LICENSE) | 随附协议，保留相关归属声明和 [NOTICE](NOTICE)，显著标注已改动的文件。允许商业使用，包含有条件的专利授权。 |
 | hardware/loadlab30 下的原创电路连接设计及可编辑源数据 | [CERN-OHL-W-2.0](LICENSES/CERN-OHL-W-2.0.txt) | 传播受许可的修改版或分发产品时，遵守相应的通知、修改记录、源文件提供与来源位置要求。独立部分的范围见条款定义。 |
+| examples/r3 中沿用 LoadLab 30 的电路连接设计 | [CERN-OHL-W-2.0](LICENSES/CERN-OHL-W-2.0.txt) | 连接源自 [P4 子电路](hardware/loadlab30/connections.json)。测试断言和通用软件沿用上方的软件许可。 |
 | README、AGENTS、docs 中的原创说明、架构图、演示动画和标识图形 | [CC BY 4.0](LICENSES/CC-BY-4.0.txt) | 可合理注明作者、来源、许可链接与改动。电路图所表达的原创硬件设计适用上一行。 |
 
 例如引用演示，可写「CopperPact 铜契，Twillpower，[原作](https://github.com/Twillpower/CopperPact)，[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)，已翻译并调整排版」，并按实际改动修改末句。建议链接至具体版本。

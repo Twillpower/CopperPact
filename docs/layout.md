@@ -1,5 +1,7 @@
 # LoadLab 30 原理图排版验收
 
+> 历史版本记录。复跑下文请使用 [b41940b 源码](https://github.com/Twillpower/CopperPact/tree/b41940b)或文中指定的提交。当前用法见[首次体验](try.md)。
+
 输入为 c732b26 的 examples/p2/bench.json 和 P3、P4 逐脚预期。只在 runs 新建图页，保留原图和人工存档。排版不调整器件、网络、设计值或放行条件。独立保护仍缺失，禁止上电。
 
 参考 [开源电子负载图 1](https://oshwhub.com/666asdfas/project_kcmqhdzf) 的功能分区、局部连线和标题栏留位，以及 [立创开发板数字电压电流表](https://wiki.lckfb.com/zh-hans/dwx-cw32f030c8t6/training/voltammeter-bootcamp/voltammeter.html) 的分区和电源方向。下面的数值是本项目的版面预算。
