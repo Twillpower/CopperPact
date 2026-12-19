@@ -78,6 +78,9 @@ def parser():
     command("pcb-rules", "核对 PCB 制造约束与隔离带").add_argument("file")
     command("pcb-fanout", "规划焊盘至内层分区的接入").add_argument("file")
     command("pcb-batch", "分网络规划外层增量走线和过孔").add_argument("file")
+    command("pcb-reroute", "预留密集出口并重布明确允许的自动铜线").add_argument("file")
+    command("pcb-coupled", "规划受约束的时钟与成对走线").add_argument("file")
+    command("pcb-widen", "预览已授权铜线的局部加宽").add_argument("file")
     command("pcb-stack", "预检内层供电分区、铜颈和参考面").add_argument("file")
     sync = command("pcb-check", "核对原理图物理引脚、PCB 网表和实际焊盘")
     sync.add_argument("source")
@@ -323,6 +326,15 @@ def main(argv=None):
         elif args.command == "pcb-batch":
             from .pcb_batch import batch
             result = batch(read_request(args.file)[0])
+        elif args.command == "pcb-reroute":
+            from .pcb_reroute import reroute
+            result = reroute(read_request(args.file)[0])
+        elif args.command == "pcb-coupled":
+            from .pcb_coupled import coupled
+            result = coupled(read_request(args.file)[0])
+        elif args.command == "pcb-widen":
+            from .pcb_widen import widen
+            result = widen(read_request(args.file)[0])
         elif args.command == "pcb-stack":
             from .pcb_stack import check_stack
             result = check_stack(read_request(args.file)[0])
