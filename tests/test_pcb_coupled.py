@@ -149,6 +149,62 @@ class Coupled(TestCase):
         with self.assertRaises(ValueError):
             coupled(s)
 
+    def test_segment_widths_preserve_full_path_matching_and_names(self):
+        for p, n in (("sky", "snow"), ("field", "sand")):
+            s = pair(p, n)
+            for i, (net, y) in enumerate(((p, 5000), (n, 4400))):
+                mid = "tap" + str(i)
+                s["pads"].append(pad(mid, net, 5879, y))
+                path = s["paths"][i]
+                path[1].insert(1, mid)
+                path[2].append(1)
+                path[3] = [140, 320]
+            original = deepcopy(s)
+            report = coupled(s)
+            self.assertEqual(s, original)
+            self.assertEqual(report["status"], "review_required")
+            self.assertEqual(report["pairs"][0]["matched_um"], 9000)
+            self.assertEqual(report["pairs"][0]["total_skew_um"], 0)
+            self.assertEqual(report["paths"], [dict(length_um=9000)]*2)
+            for net in (p, n):
+                self.assertEqual([(w, x, u) for name, _, w, x, _, u, _ in report["lines"]
+                                  if name == net], [(140, 3000, 5879), (320, 5879, 12000)])
+            s["paths"][0][4] = 8999
+            failed = coupled(s)
+            self.assertEqual(failed["violations"], [dict(kind="length", path=0)])
+            self.assertFalse(failed["lines"] or failed["vias"])
+
+    def test_segment_widths_at_transition_and_obstacle(self):
+        s = transfer()
+        s["paths"][0][3] = [140, 340]
+        r = coupled(s)
+        self.assertEqual([(q[1], q[2]) for q in r["lines"]], [(1, 140), (2, 340)])
+        self.assertEqual(len(r["vias"]), 1)
+        s["pads"].append(pad("foreign", "other", 9000, 5370, 2))
+        # Only the widened second leg needs to leave the straight corridor.
+        wide = coupled(s)
+        self.assertFalse(wide["violations"])
+        self.assertGreater(wide["paths"][0]["length_um"], 9000)
+        s["paths"][0][3][1] = 140
+        self.assertEqual(coupled(s)["paths"][0]["length_um"], 9000)
+
+    def test_invalid_width_profile(self):
+        for width in ([140], [140, 170, 140], [True, 180], [140, 129], [140, 160.0], []):
+            s = transfer()
+            s["paths"][0][3] = width
+            with self.subTest(width=width), self.assertRaises(ValueError):
+                coupled(s)
+        s = pair()
+        s["paths"][0][3] = [140]
+        self.assertFalse(coupled(s)["violations"])
+        s["paths"][0][3] = [145]
+        with self.assertRaises(ValueError):
+            coupled(s)
+        for path in s["paths"]:
+            path[3] = [471]
+        with self.assertRaises(ValueError):
+            coupled(s)
+
     def test_reverse_section_cannot_count_as_length(self):
         s = pair()
         for row, y, net, middle in zip(s["paths"], (5000, 4400),

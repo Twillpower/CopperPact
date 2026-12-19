@@ -151,3 +151,46 @@ class CopperRules(TestCase):
         spec["pads"].extend([dict(spec["pads"][0], id="n1", net=None, box=[0, 2500, 300, 2700]),
                              dict(spec["pads"][0], id="n2", net=None, box=[450, 2500, 630, 2700])])
         self.assertEqual(self.violations(spec), {"smd_gap", "smd_size"})
+
+    def test_opening_expansion_and_same_net_web(self):
+        s = board()
+        s["pads"].append(dict(s["pads"][0], id="next", box=[750, 100, 950, 400]))
+        s["mask"] = dict(source="mask trial", expansion=25, min_web=100, min_track=90)
+        self.assertNotIn("mask_web", self.violations(s))
+        self.assertEqual(check_rules(s)["mask"]["at_or_below_limit"]["mask_web"]["actual"], 100)
+        s["mask"]["expansion"] = 26
+        self.assertIn("mask_web", self.violations(s))
+        s["pads"][-1]["layer"] = "back"
+        self.assertNotIn("mask_web", self.violations(s))
+        s["mask"]["expansion"] = -1
+        with self.assertRaises(ValueError):
+            check_rules(s)
+
+    def test_mask_to_adjacent_trace(self):
+        s = board()
+        s.update(mask=dict(source="process", expansion=40, min_web=110, min_track=100),
+                 lines=[line([100, 630], [600, 630], net="B")])
+        self.assertEqual(self.violations(s), {"mask_track"})
+        s["mask"]["expansion"] = 0
+        self.assertFalse(self.violations(s))
+        s["mask"]["expansion"] = 40
+        s["lines"][0]["net"] = "A"
+        self.assertFalse(self.violations(s))
+        s["layers"].insert(1, "core")
+        s["pads"][0]["layer"] = "core"
+        with self.assertRaises(ValueError):
+            check_rules(s)
+
+    def test_local_mask_overrides(self):
+        s = board()
+        s["pads"][1]["box"] = [2000, 100, 3000, 1100]
+        s["pads"].append(dict(s["pads"][0], id="other", box=[750, 100, 950, 400]))
+        s["mask"] = dict(source="custom", expansion=40, overrides={"P": 10},
+                         min_web=100, min_track=90)
+        self.assertFalse(self.violations(s))
+        s["mask"]["overrides"]["P"] = 11
+        self.assertEqual(self.violations(s), {"mask_web"})
+        for value in ({"unknown": 10}, {"Q": 10}, {"P": True}, [], None):
+            s["mask"]["overrides"] = value
+            with self.assertRaises(ValueError):
+                check_rules(s)

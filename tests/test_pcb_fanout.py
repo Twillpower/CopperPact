@@ -2,6 +2,7 @@
 from copy import deepcopy
 from unittest import TestCase
 
+from copperpact.contract import digest
 from copperpact.pcb_fanout import fanout, verify_fanout
 
 
@@ -140,3 +141,77 @@ class Fanout(TestCase):
         s["zones"][0]["points"][0][0] = 2200
         s["zones"][0]["points"][-1][0] = 2200
         self.assertEqual(verify_fanout(s, [])["access"], ["terminal"])
+
+    def test_local_requires_short_physical_return_preserves_old_copper(self):
+        s = board()
+        s.update(lines=[trace([2500, 2000], [2500, 3700]), trace([2500, 3700], [3500, 3700]),
+                        trace([3500, 3700], [3500, 2000])], vias=[old_hole("bus", 3500, 2000)])
+        self.assertFalse(fanout(s)["additions"])
+        s["requests"][0]["local"] = True
+        before = deepcopy(s)
+        self.assertEqual(verify_fanout(s, [])["blocked"], ["terminal"])
+        out = fanout(s)
+        self.assertEqual(out["additions"][0]["points"], [[2500, 2000], [3500, 2000]])
+        self.assertEqual(verify_fanout(s, out["additions"]), out)
+        self.assertEqual(s, before)
+        s["requests"][0]["share"] = 400
+        row, = fanout(s)["additions"]
+        self.assertEqual(row["via"]["diameter"], 400)
+        with self.assertRaises(ValueError):
+            verify_fanout(s, out["additions"])
+        s["lines"].append(trace([2500, 2000], [3500, 2000]))
+        self.assertEqual(fanout(s)["additions"], [])
+        with self.assertRaises(ValueError):
+            verify_fanout(s, [row])
+        s["requests"][0]["local"] = 1
+        with self.assertRaises(ValueError):
+            fanout(s)
+
+    def test_local_cannot_use_a_remote_tap_or_cross_keepout(self):
+        s = board("supply", "device")
+        s["requests"][0]["local"] = True
+        s.update(lines=[trace([2500, 2000], [6000, 2000], net="supply")],
+                 vias=[old_hole("supply", 6000, 2000)], keepouts=[[800, 500, 4200, 3600]])
+        self.assertEqual(fanout(s)["blocked"], ["device"])
+
+    def test_authorized_inline_tap(self):
+        s = board()
+        s["lines"] = [trace([6000, 2000], [2500, 2000])]
+        s["vias"] = [old_hole("bus", 6000, 2000)]
+        key = digest(s["lines"][0])
+        job = s["requests"][0]
+        job.update(local=True, tap_lines=[key])
+        before = deepcopy(s)
+        out = fanout(s)
+        row, = out["additions"]
+        self.assertEqual(row["points"], [[2500, 2000], [3000, 2000]])
+        self.assertEqual(row["on_line"], key)
+        self.assertEqual(verify_fanout(s, [row]), out)
+        self.assertEqual(s, before)
+        for end in ([2999, 2000], [3000, 2500], [4200, 2000]):
+            with self.assertRaises(ValueError):
+                verify_fanout(s, [dict(row, points=[[2500, 2000], end])])
+        job.pop("tap_lines")
+        self.assertNotIn("on_line", fanout(s)["additions"][0])
+        with self.assertRaises(ValueError):
+            verify_fanout(s, [row])
+        job["tap_lines"] = [key]
+        s["lines"][0]["width"] += 1
+        with self.assertRaises(ValueError):
+            fanout(s)
+
+    def test_inline_limit_includes_prior_bend_and_forbids_disconnected_taps(self):
+        s = board()
+        s["lines"] = [trace([2500, 2000], [2500, 2500]), trace([2500, 2500], [5500, 2500])]
+        job = s["requests"][0]
+        job.update(local=True, tap_lines=[digest(s["lines"][1])])
+        row, = fanout(s)["additions"]
+        self.assertEqual(row["points"], [[2500, 2500], [3000, 2500]])
+        job["limit"] = job["share"] = 999
+        with self.assertRaises(ValueError):
+            verify_fanout(s, [row])
+        job["limit"] = 1500
+        s["lines"].pop(0)
+        with self.assertRaises(ValueError):
+            verify_fanout(s, [row])
+        self.assertNotIn("on_line", fanout(s)["additions"][0])

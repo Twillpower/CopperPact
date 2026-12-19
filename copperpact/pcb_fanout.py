@@ -1,6 +1,7 @@
 """Incremental top-layer breakouts to proposed inner copper regions."""
 
 from collections import defaultdict
+from heapq import heappop, heappush
 from itertools import islice
 from math import dist
 
@@ -87,27 +88,49 @@ def _validate(spec):
         _require(_inside(board, _coords(row["center"], 2)) and _number(row["drill"]) and
                  _number(row["diameter"]) and row["diameter"] > row["drill"], "原始过孔无效")
     jobs = {}
+    by_digest = {}
+    claimed = set()
     for job in spec["requests"]:
-        fields(job, ("pad", "width", "limit", "share"))
+        keys = ("pad", "width", "limit", "share")
+        _require(type(job) is dict)
+        fields(job, keys + tuple(x for x in ("local", "tap_lines") if x in job))
+        _require(type(job.get("local", False)) is bool, "local 需要布尔值")
         k = job["pad"]
         string(k)
         _require(k in pads and k not in jobs and pads[k]["net"] in zones and
                  all(_number(job[x]) for x in ("width", "limit", "share")) and
                  job["share"] <= job["limit"] and job["width"] >= spec["min_width"],
                  "扇出目标、线宽或长度限制无效")
+        if "tap_lines" in job:
+            taps = job["tap_lines"]
+            _require(job.get("local") and type(taps) is list and 1 <= len(taps) <= 32,
+                     "需要局部扇出的原线授权")
+            if not by_digest:
+                for line in spec["lines"]:
+                    key = digest(line)
+                    by_digest[key] = line if key not in by_digest else None
+            for key in taps:
+                string(key, 64)
+                line = by_digest.get(key)
+                _require(line and key not in claimed and line["layer"] == 1
+                         and line["net"] == pads[k]["net"]
+                         and job["width"] <= line["width"] <= via["diameter"], "原线不匹配或重复授权")
+                _length([line["start"], line["end"]])
+                claimed.add(key)
         jobs[k] = job
-    return pads, zones, jobs
+    return pads, zones, jobs, by_digest
 
 
 class _Board:
     """Reachability is through observed endpoints, never through a hypothetical plane."""
     def __init__(self, spec):
-        self.pads, self.zones, self.jobs = _validate(spec)
+        self.pads, self.zones, self.jobs, self.originals = _validate(spec)
         self.spec = spec
         self.lines = spec["lines"].copy()
         self.vias = spec["vias"].copy()
         self.graph = defaultdict(set)
         self.reached = set()
+        self.taps = set()
         self.radius = (spec["via"]["diameter"] + 1) // 2
         self.clearance = max(spec["via"]["clearance"], spec["gap"])
         for pad in self.pads.values():
@@ -146,21 +169,55 @@ class _Board:
         if pad_box and any(_near(bounds, _bounds(u, v), self.clearance) for u, v in edges):
             return
         if _covers(edges, p, radius + self.clearance):
+            self.taps.add(a)
             self._reach(a)
 
     def access(self, k):
         pad = self.pads[k]
-        return (pad["net"], 1, *pad["at"]) in self.reached
+        start = (pad["net"], 1, *pad["at"])
+        if start not in self.reached or not self.jobs[k].get("local"):
+            return start in self.reached
+        return any(node in self.taps for _, node in self.nearby(k))
+
+    def nearby(self, k):
+        pad = self.pads[k]
+        start = (pad["net"], 1, *pad["at"])
+        # Count the entire return, not just the added stub. A nearby node
+        # might lead to a distant tap via a long detour or the other side.
+        limit = self.jobs[k]["limit"]
+        queue, best = [(0, start)], {start: 0}
+        while queue:
+            length, node = heappop(queue)
+            if length > best[node]:
+                continue
+            yield length, node
+            for nb in self.graph[node]:
+                if nb[1] != 1:
+                    continue
+                cost = length + dist(node[2:], nb[2:])
+                if cost <= limit and cost < best.get(nb, float("inf")):
+                    best[nb] = cost
+                    heappush(queue, (cost, nb))
 
     def commit(self, row):
         net, points = row["net"], row["points"]
         if row["via"]:
             self.vias.append(dict(row["via"], net=net, center=points[-1]))
             self._via(net, points[-1], self.radius)
+        if "on_line" in row:
+            # Add a graph junction while keeping the full original obstacle.
+            line = self.originals[row["on_line"]]
+            for key in ("start", "end"):
+                self._join(net, 1, line[key], points[-1])
+        else:
+            self._append(row)
+        _require(self.access(row["pad"]), "缺少可达的分区接入点")
+
+    def _append(self, row):
+        net, points = row["net"], row["points"]
         for p, q in zip(points, points[1:]):
             self.lines.append(dict(net=net, start=p, end=q, layer=1, width=row["width"]))
             self._join(net, 1, p, q)
-        _require(self.access(row["pad"]), "缺少可达的分区接入点")
 
 
 class _Search:
@@ -183,10 +240,10 @@ class _Search:
         for line in board.lines:
             p, q, r = line["start"], line["end"], (line["width"] + 1) // 2
             if _near(touch, _bounds(p, q), reach + r):
-                self.lines.append((p, q, r, line["layer"], line["net"]))
+                self.lines.append((p, q, r, line["layer"], line["net"], line))
         self.vias = [(v["center"], (v["diameter"] + 1) // 2, v["net"]) for v in board.vias]
 
-    def site(self, p):
+    def site(self, p, along=None):
         if (self.job["width"] > self.via["diameter"] or
                 not _inside(self.spec["board"], p, self.spec["edge"] + self.radius) or
                 not _covers(self.board.zones[self.net], p, self.margin)):
@@ -197,7 +254,9 @@ class _Search:
         for box in self.spec["keepouts"]:
             if not _separate(p, p, box, self.margin):
                 return False
-        for u, v, r, _, _ in self.lines:
+        for u, v, r, _, _, source in self.lines:
+            if source is along:
+                continue
             if _point_line(p, u, v) < self.margin + r:
                 return False
         pitch = self.spec["via"]["pitch"]
@@ -216,7 +275,7 @@ class _Search:
             for box in self.spec["keepouts"]:
                 if not _separate(a, b, box, self.track_gap):
                     return False
-            for u, v, r, layer, net in self.lines:
+            for u, v, r, layer, net, _ in self.lines:
                 if layer != 1:
                     continue
                 if net == self.net and (a in (u, v) or b in (u, v)):
@@ -236,8 +295,27 @@ class _Search:
                         return False
         return True
 
+    def _targets(self):
+        return self.board.taps if self.job.get("local") else self.board.reached
+
     def check(self, row):
-        fields(row, ("pad", "net", "points", "width", "via"))
+        keys = ("pad", "net", "points", "width", "via")
+        if "on_line" in row:
+            fields(row, keys + ("on_line",))
+            key = row["on_line"]
+            _require(key in self.job.get("tap_lines", ()), "未授权的原线")
+            pts = row["points"]
+            _require(type(pts) is list and len(pts) == 2)
+            start = _coords(pts[0], 2)
+            end = _coords(pts[1], 2)
+            line = self.board.originals[key]
+            _require(start in (line["start"], line["end"]) and self._on_line(key, end))
+            length = _length(pts)
+            _require(any(node[2:] == tuple(start) and cost + length <= self.job["limit"]
+                         for cost, node in self.board.nearby(self.job["pad"]))
+                     and digest(row) == digest(self._tap(key, start, end)), "原线补孔不满足约束")
+            return
+        fields(row, keys)
         pts = row["points"]
         _require(row["net"] == self.net and _number(row["width"]) and
                  row["width"] == self.job["width"] and type(pts) is list and 2 <= len(pts) <= 4
@@ -249,14 +327,15 @@ class _Search:
             _require(digest(row["via"]) == digest(self.via) and self.site(pts[-1]),
                      "过孔位置、接入区或尺寸无效")
         else:
-            _require((self.net, 1, *pts[-1]) in self.board.reached and length <= self.job["share"],
+            _require((self.net, 1, *pts[-1]) in self._targets() and length <= self.job["share"],
                      "复用节点未接入或距离过远")
         _require(length <= self.job["limit"] and self.path(pts), "扇出超长或间隙不足")
 
     def _choices(self):
         share, step = self.job["share"], self.spec["step"]
         nearby = sorted((dist(self.start, (x, y)), [x, y])
-                        for net, layer, x, y in self.board.reached if net == self.net and layer == 1)
+                        for net, layer, x, y in self._targets()
+                        if net == self.net and layer == 1 and [x, y] != self.start)
         for length, target in nearby:
             if length > share:
                 break
@@ -295,7 +374,41 @@ class _Search:
                         if len(path) <= 4 and _length(path) <= limit:
                             yield path, self.via
 
+    def _on_line(self, key, end):
+        line = self.board.originals[key]
+        a, b = line["start"], line["end"]
+        return (list(end) not in (a, b) and _point_line(end, a, b) == 0
+                and self.site(end, line))
+
+    def _tap(self, key, start, end):
+        return dict(pad=self.job["pad"], net=self.net, points=[start.copy(), end],
+                    width=self.board.originals[key]["width"], via=self.via, on_line=key)
+
+    def _along(self):
+        if not self.job.get("tap_lines"):
+            return
+        distance = {node[2:]: cost for cost, node in self.board.nearby(self.job["pad"])}
+        for key in self.job["tap_lines"]:
+            line = self.board.originals[key]
+            p, q = line["start"], line["end"]
+            size = max(abs(x-y) for x, y in zip(p, q))
+            step = max(self.spec["step"], (size+255)//256)
+            for a, b in ((p, q), (q, p)):
+                if tuple(a) not in distance:
+                    continue
+                for i in range(step, size, step):
+                    end = [x+(y-x)*i//size for x, y in zip(a, b)]
+                    length = distance[tuple(a)] + _length([a, end])
+                    if length > self.job["limit"]:
+                        break
+                    if self._on_line(key, end):
+                        yield length, key, a, end
+                        break
+
     def search(self):
+        found = min(self._along(), default=None)
+        if found:
+            return self._tap(*found[1:])
         for points, via in self._choices():
             if self.path(points):
                 return dict(pad=self.job["pad"], net=self.net, width=self.job["width"],

@@ -240,9 +240,10 @@ def _plan(board, spec):
     _check(_list(spec["paths"]))
     for row in spec["paths"]:
         mode, pins, layers, width, limit = _list(row, 5)
-        _check(mode in ("surface", "path") and _size(width)
-               and width >= spec["min_width"] and _size(limit))
+        _check(mode in ("surface", "path") and _size(limit))
         _check(2 <= len(_list(pins)) <= 128 and _list(layers, len(pins)-1))
+        widths = [width]*len(layers) if _size(width) else _list(width, len(layers))
+        _check(all(_size(w) and w >= spec["min_width"] for w in widths))
         _check(all(type(p) is str and p in board.pads for p in pins))
         name = board.pads[pins[0]][0]
         _check(name and all(board.pads[k][0] == name for k in pins), "路径端点异网")
@@ -259,7 +260,7 @@ def _plan(board, spec):
                     faces[k].add(layer)
             _check(board.root(a) != board.root(b), "路径重复或闭环")
             board.join(a, b)
-        paths.append((pins, layers, width, limit))
+        paths.append((pins, layers, widths, limit))
     _check(all(len(v) == 2 for v in faces.values()), "换层位置未使用或只接一面")
     _check(all(len({board.root(k) for k, p in board.pads.items() if p[0] == n}) == 1
                for n in selected), "有遗漏的焊盘")
@@ -279,7 +280,7 @@ def _plan(board, spec):
                and [k in faces for k in pa] == [k in faces for k in pb], "配对层次或换层不一致")
         _check(_size(pitch) and all(type(z) is int and 0 <= z <= 10**7
                                    for z in (tol, overlap, skew)))
-        _check(pitch >= wa+spec["gap"] and tol < pitch and overlap > 0, "配对间隔或长度不足")
+        _check(pitch >= max(wa)+spec["gap"] and tol < pitch and overlap > 0, "配对间隔或长度不足")
         pairs[j] = i, pitch, tol, overlap, skew, total
         taken.update((i, j))
     return vias, paths, pairs, taken
@@ -314,16 +315,16 @@ def coupled(spec):
                   release_allowed=False, input_sha256=digest(spec), lines=[], vias=[],
                   paths=[], pairs=[], violations=[])
     legs = []
-    for j, (pins, layers, width, limit) in enumerate(paths):
+    for j, (pins, layers, widths, limit) in enumerate(paths):
         parts = []
         for k, (a, b, face) in enumerate(zip(pins, pins[1:], layers)):
             info = None
             if j in pairs:
                 i, pitch, tol, _, _, _ = pairs[j]
                 info = legs[i][k], pitch, tol
-            elif j in taken:
+            elif j in taken or type(spec["paths"][j][3]) is list:
                 info = [], 0, 0
-            part = board.leg(a, b, face, width, info, parts[-1] if parts else [])
+            part = board.leg(a, b, face, widths[k], info, parts[-1] if parts else [])
             if not part:
                 report["violations"].append(dict(kind="blocked", path=j, leg=k))
                 report.update(status="rejected")

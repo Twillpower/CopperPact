@@ -25,4 +25,4 @@ version = {attr = "copperpact.__version__"}
 testpaths = ["tests"]
 
 [tool.setuptools.package-data]
-copperpact = ["sheet.js", "folio.js", "maze.js"]
+copperpact = ["sheet.js", "folio.js", "maze.js", "section.js"]
