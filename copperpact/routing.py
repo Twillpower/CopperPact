@@ -1,9 +1,19 @@
-"""Route compact, named two-point connections using the host's actual pin geometry."""
+"""Route measured circuits and support older inputs without symbol geometry."""
 from .layout import require
+
+
+def preview_routes(job):
+    from .placement import pins_at
+    shapes = job["page"]["shapes"]
+    return route(job, {p["ref"]:list(pins_at(p,shapes[p["code"]]))
+                       for p in job["parts"].values()})
 
 
 def route(job, pins):
     parts, page = job["parts"], job["page"]
+    if page.get("style") in ("functional.v2", "functional.v3"):
+        from .tracks import measured
+        return measured(job, pins)
     result, ends = [], []
     for key, part in parts.items():
         geom = pins.get(part["ref"], [])

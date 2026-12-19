@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import time
 
-from .contract import digest
+from .contract import digest, fields, string
 
 
 class EdaError(OSError):
@@ -54,11 +54,11 @@ class Project:
         require(self.call("mode", "query")["mode"] == "HALF_OFFLINE", "需本机半离线模式")
         return info["bridgeVersion"]
 
-    def initialize(self):
+    def initialize(self, *, display_name=None):
         version = self.check_host()
         self.path.parent.mkdir()
         # 只在首次打开前写空索引。图页、库及图元完全交给客户端管理。
-        self.path.write_text(json.dumps({"name": self.path.stem, "format": "folder", "profile": {
+        self.path.write_text(json.dumps({"name": display_name or self.path.stem, "format": "folder", "profile": {
             k: {} for k in ("boards", "schematics", "sheets", "pcbs", "panels", "blockSymbols",
                             "simSchematics", "simulations")}, "config": {}}), encoding="utf8")
         return version
@@ -119,7 +119,7 @@ for (const code of __CLI__.args.codes) {
   const fp = f?.uuid && await eda.lib_Footprint.getGeometry(f.uuid,f.libraryUuid);
   rows.push({code, name:d?.name, device:d?.uuid, symbol:s?.uuid, footprint:f?.uuid,
     package:f?.name, supplier:d?.attributes?.["Supplier Part"],
-    pins:sym?.pins?.map(p=>[p.pinNumber,p.pinName]),
+    pins:sym?.pins?.map(p=>[p.pinNumber,p.pinName]), geometry:sym,
     pads:fp?.pads?.map(p=>p.padNumber ?? p.number)});
 }
 return rows;
@@ -155,6 +155,82 @@ def complete(row):
     return (all(isinstance(n, str) and n.strip() for n in pads)
             and sorted(p[0] for p in pins) == sorted(pads)
             and len(pads) == len(set(pads)))
+
+
+def _symbol_shape(row, binding):
+    code = row["code"]
+    geometry = row.get("geometry")
+    if (not complete(row) or type(binding) is not dict or type(geometry) is not dict
+            or any(not re.fullmatch("[a-f0-9]{32}", row[k]) for k in ("device", "symbol", "footprint"))
+            or any(row[k] != binding.get(k) for k in ("device", "name", "footprint"))
+            or geometry.get("uuid") != row["symbol"] or row.get("supplier", code) != code):
+        raise ValueError("符号与器件库身份不一致 " + code)
+
+    roles, pins = binding.get("roles"), geometry.get("pins")
+    names = dict(row["pins"])
+    if (type(roles) is not list or type(pins) is not list or len(pins) != len(roles)
+            or names != {str(i): role for i, role in enumerate(roles, 1)}):
+        raise ValueError("符号引脚与器件库不一致 " + code)
+
+    def dimension(value):
+        if type(value) not in (int, float) or not -10000 <= value <= 10000:
+            raise ValueError("符号坐标无效 " + code)
+        return value
+
+    box = geometry.get("bodyBBox")
+    keys = ("minX", "minY", "maxX", "maxY")
+    fields(box, keys)
+    body = [dimension(box[k]) for k in keys]
+    left, bottom, right, top = body
+    if left >= right or bottom >= top:
+        raise ValueError("符号本体边界无效 " + code)
+
+    # Preserve physical numbering even when the symbol stores pins out of order.
+    numbered, points = {}, set()
+    for pin in pins:
+        number = pin.get("pinNumber") if type(pin) is dict else None
+        if (type(number) is not str or number in numbered or number not in names
+                or names[number] != pin.get("pinName")):
+            raise ValueError("符号脚号或名称不匹配 " + code)
+        x, y, side = dimension(pin.get("x")), dimension(pin.get("y")), pin.get("side")
+        # Some symbols terminate a pin exactly on the body boundary.
+        on_edge = (bottom <= y <= top and (side == "left" and x <= left or side == "right" and x >= right)
+                   or left <= x <= right and (side == "top" and y >= top or side == "bottom" and y <= bottom))
+        if (x, y) in points or not on_edge:
+            raise ValueError("符号引脚方向或位置无效 " + code)
+        numbered[number] = [x, y, side]
+        points.add((x, y))
+    return dict(pins=[numbered[str(i)] for i in range(1, len(pins)+1)], body=body)
+
+
+def symbol_shapes(reports, library):
+    """Verify lookup reports offline and expose only relative geometry to layout."""
+    if (type(library) is not dict or library.get("schema") != "copperpact.bindings.v1"
+            or type(library.get("parts")) is not dict):
+        raise ValueError("缺器件库绑定")
+    shapes, symbols = {}, {}
+    for report in reports:
+        fields(report, ("schema", "bridge", "retrieved", "rows", "sha256"))
+        if (report["schema"] != "copperpact.library.v1"
+                or report["sha256"] != digest({k:v for k,v in report.items() if k != "sha256"})):
+            raise ValueError("查库报告版本或摘要不符")
+        string(report["bridge"])
+        string(report["retrieved"])
+        if type(report["rows"]) is not list or not report["rows"]:
+            raise ValueError("查库报告无器件")
+        seen = set()
+        for row in report["rows"]:
+            code = row.get("code") if type(row) is dict else None
+            if type(code) is not str or not re.fullmatch(r"C[1-9][0-9]{0,11}", code) or code in seen:
+                raise ValueError("查库报告编号无效或重复")
+            seen.add(code)
+            if code not in library["parts"]:
+                continue
+            shape = _symbol_shape(row, library["parts"][code])
+            if code in shapes and (symbols[code] != row["symbol"] or shapes[code] != shape):
+                raise ValueError("多份查库报告的符号冲突 " + code)
+            shapes[code], symbols[code] = shape, row["symbol"]
+    return shapes
 
 
 def main():

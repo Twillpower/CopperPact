@@ -55,7 +55,7 @@ def layout(data):
                 source=result["revision"], parts=parts, nets=nets, nc=ir["nc"])
 
 
-def prepare(data, expected, library):
+def prepare(data, expected, library, *, shapes=None):
     data = dict(data)
     style = data.pop("layout", {})
     modules = {}
@@ -128,7 +128,11 @@ def prepare(data, expected, library):
         ensure(type(row) is list and len(row) >= 2 and match(r"C[1-9][0-9]*", row[0]), "预期缺编号")
         ensure(all(v is None or match(r"[\w.+-]+", v) for v in row[1:]), "预期网络无效")
         oracle[ref] = dict(code=row[0], pins=[v.upper() if v else None for v in row[1:]])
-    page = compose(parts, style, modules)
+    page = compose(parts, style, modules, shapes=shapes)
+    if shapes:
+        base = data["name"].split("·")[0].strip()
+        if match(r"[\w -]{1,12}",base) and match(r"[\w-]{1,15}",data["project_id"]):
+            page["titles"] = dict(sheet="SCH_"+base, board="BD_"+data["project_id"])
     return dict(page=page, schema="copperpact.drawing.v2", project_id=data["project_id"], name=data["name"],
                 design=digest(data), expected=digest(expected), library=digest(library),
                 parts=parts, oracle=oracle)
@@ -154,66 +158,107 @@ def design_check(job):
     return endpoint_errors(job["oracle"], {p["ref"]: p for p in job["parts"].values()})
 
 
-def leads(readback, rails=None):
-    """Map leads to their owners. Supply the design rails to verify unnamed flag wires."""
-    wires, assigned, tips, claimed = {}, {}, {}, set()
-    for w in readback.get("wires", []):
-        ensure(type(w) is dict and type(w.get("line")) is list and
-               len(w["line"]) in (4,8,12), "缺失或不支持的引线")
-        string(w.get("id"))
-        ensure(w["id"] not in wires, "重复导线")
-        ensure(type(w.get("net")) is str, "缺少引线网络回读")
-        line = w["line"]
-        links = {}
-        for i in range(0,len(line),4):
-            x,y,u,v = line[i:i+4]
-            ensure(all(type(n) is int or (type(n) is float and isfinite(n)) for n in (x,y,u,v))
-                   and ((x==u) != (y==v)),
-                   "引线坐标无效")
-            links.setdefault((x,y), []).append((u,v))
-            links.setdefault((u,v), []).append((x,y))
-        # Native segment pairs can arrive reversed or out of order. Follow the
-        # path from a tip so an isolated loop cannot hide behind two valid tips.
-        ends = {p for p, adjacent in links.items() if len(adjacent) == 1}
-        ensure(len(ends) == 2, "不连续引线")
-        prev, point = None, next(iter(ends))
-        while point in links:
-            adjacent = links.pop(point)
-            if prev is not None:
-                adjacent.remove(prev)
-            if not adjacent:
-                break
-            ensure(len(adjacent) == 1, "引线存在分支")
-            nxt = adjacent[0]
-            if prev is not None:
-                ensure((point[0]-prev[0])*(nxt[0]-point[0]) +
-                       (point[1]-prev[1])*(nxt[1]-point[1]) >= 0, "引线折返重叠")
-            prev, point = point, nxt
-        ensure(not links and point in ends, "不连续引线")
-        tips[w["id"]] = ends
-        wires[w["id"]] = w
+def _connected(graph, start):
+    reached, pending = set(), [start]
+    while pending:
+        point = pending.pop()
+        if point not in reached:
+            reached.add(point)
+            pending.extend(graph[point])
+    return reached
+
+
+def _point(value):
+    ensure(type(value) is list and len(value) == 2
+           and all(type(n) is int or (type(n) is float and isfinite(n)) for n in value),
+           "引线坐标无效")
+    return tuple(value)
+
+
+class _UnsplitContact(ValueError):
+    """An explicit endpoint falls in the interior of an unsplit segment."""
+
+
+def leads(readback, rails=None, *, components=None):
+    """Check the native graph and identify only independently movable pin leads."""
+    graph, names, pins = {}, {}, {}
+    ensure(type(readback.get("wires")) is list, "缺少引线回读")
+    for wire in readback["wires"]:
+        ensure(type(wire) is dict and type(wire.get("line")) is list, "缺少引线坐标")
+        line, ident = wire["line"], wire.get("id")
+        string(ident)
+        ensure(ident not in names, "重复导线")
+        ensure(type(wire.get("net")) is str, "缺少引线网络回读")
+        names[ident] = wire["net"]
+        # Each native primitive contains independent segment pairs, possibly
+        # reversed or unordered. It must be connected without borrowing edges.
+        local = {}
+        ensure(line and len(line) % 4 == 0, "引线缺少完整线段")
+        for i in range(0, len(line), 4):
+            a, b = _point(line[i:i+2]), _point(line[i+2:i+4])
+            ensure((a[0] == b[0]) != (a[1] == b[1]), "引线坐标无效")
+            ensure(b not in graph.get(a, {}), "引线重复或折返")
+            graph.setdefault(a, {})[b] = ident
+            graph.setdefault(b, {})[a] = ident
+            local.setdefault(a, set()).add(b)
+            local.setdefault(b, set()).add(a)
+        ensure(_connected(local, a) == local.keys(), "不连续引线 " + ident)
+
     for part in readback["parts"]:
         ensure(type(part.get("points")) is list and len(part["points"]) == len(part["pins"]),
                "缺物理引脚坐标")
         for n, (point, net) in enumerate(zip(part["points"], part["pins"]), 1):
-            matches = [w for w in wires.values() if tuple(point) in tips[w["id"]]]
-            ensure(len(matches) == int(net is not None), f"端点引线不唯一 {part['ref']}.{n}")
+            p = _point(point)
+            pin = f"{part['ref']}.{n}"
+            ensure(p not in pins, "多个引脚占用同一引线端点")
+            ensure((p in graph) == (net is not None), "端点连接异常 " + pin)
             if net is not None:
-                wire = matches[0]
-                ident = wire["id"]
                 string(net)
-                # A power flag can supply the net name at the far end of a
-                # single lead. Shared wires must name both pins' common net.
-                if wire["net"] == "":
-                    ensure(ident not in assigned and (rails is None or net in rails),
-                           f"引线网名缺失 {part['ref']}.{n}")
-                else:
-                    ensure(wire["net"] == net, f"引线网络异常 {part['ref']}.{n}")
-                ensure(tuple(point) not in claimed, "多个引脚占用同一引线端点")
-                claimed.add(tuple(point))
-                assigned[ident] = None if ident in assigned else part["ref"]
-    ensure(wires.keys() == assigned.keys(), "存在多余导线")
-    return assigned
+            pins[p] = (pin, net, part["ref"])
+
+    # Junctions require explicit vertices on every path. A plain crossing
+    # between two segment interiors is not a vertex and cannot join nets.
+    for axis in (0, 1):
+        tracks = {}
+        for p in graph.keys() | pins.keys():
+            tracks.setdefault(p[axis], []).append(p)
+        for track in tracks.values():
+            track.sort()
+            for i, p in enumerate(track):
+                for q, ident in graph.get(p, {}).items():
+                    if p[axis] == q[axis] and p < q and track[i+1] != q:
+                        contact = track[i+1]
+                        ensure(ident not in graph.get(contact, {}).values(), "引线折返重叠")
+                        raise _UnsplitContact(f"引线 {ident} 未在接点处分段或重叠 {contact}")
+
+    owners, visited = {}, set()
+    for start in graph:
+        if start in visited:
+            continue
+        nodes = _connected(graph, start)
+        visited.update(nodes)
+        ids = {ident for p in nodes for ident in graph[p].values()}
+        attached = nodes & pins.keys()
+        ensure(attached, "存在多余导线")
+        if components is not None:
+            for point in attached:
+                components[point] = start
+        ensure(sum(len(graph[p]) for p in nodes) == 2*(len(nodes)-1), "引线存在多余回路")
+        ends = {p for p in nodes if len(graph[p]) == 1}
+        # A single independent stub may terminate in a label or a power flag.
+        # Every leaf of a shared tree must terminate in an actual pin.
+        stub = len(attached) == 1 and len(ends) == 2 and attached <= ends
+        ensure(stub or ends <= attached, "引线分支悬空")
+        pin, net, ref = pins[min(attached)]
+        ensure(all(pins[p][1] == net for p in attached), "异网引脚短接 " + pin)
+        nets = {names[ident] for ident in ids}
+        ensure(nets <= {net, ""}, "引线网络异常 " + pin)
+        if "" in nets:
+            flag = stub and (rails is None or net in rails)
+            branch = len(ends) > 2 and net in nets
+            ensure(flag or branch, "引线网名缺失 " + pin)
+        owners.update(dict.fromkeys(ids, ref if stub and len(ids) == 1 else None))
+    return owners
 
 
 def verify(job, readback):
@@ -238,9 +283,39 @@ def verify(job, readback):
                             ("pads", [str(i+1) for i in range(len(part["pins"]))])):
             if row.get(key) != wanted:
                 issues.append(dict(ref=ref, field=key, expected=wanted, actual=row.get(key)))
-    leads(readback, job.get("page", {}).get("rails", {}))
+    components = {}
+    try:
+        leads(readback, job.get("page", {}).get("rails", {}), components=components)
+    except _UnsplitContact as exc:
+        # Report inter-object contact alongside frame and independent pin errors.
+        issues.append(dict(field="unsplit_contact", detail=str(exc)))
     if "page" in job:
         frames = job["page"]["frames"]
+        if job["page"].get("style") in ("functional.v2", "functional.v3"):
+            titles = job["page"].get("titles")
+            if titles and readback.get("titles") != titles:
+                issues.append(dict(field="titles",expected=titles,actual=readback.get("titles")))
+            # Endpoint names alone cannot distinguish a continuous circuit
+            # from several disconnected stubs carrying identical labels.
+            from .placement import pins_at
+            local = {}
+            for ref, part in parts.items():
+                shape = job["page"]["shapes"][part["code"]]
+                if "mirror" in part and observed.get(ref, {}).get("mirror") is not part["mirror"]:
+                    issues.append(dict(ref=ref, field="mirror"))
+                points = [pin[:2] for pin in pins_at(part, shape)]
+                if observed.get(ref, {}).get("points") != points:
+                    issues.append(dict(ref=ref, field="pin_geometry"))
+                for point, net in zip(points,part["pins"]):
+                    if net and net not in job["page"]["rails"]:
+                        local.setdefault((part["group"],net),set()).add(components.get(tuple(point)))
+            for (group, net), paths in local.items():
+                if len(paths)!=1 or None in paths:
+                    issues.append(dict(field="split_local_net", group=group, net=net))
+            for i,(net,refs) in enumerate(job["page"]["index"]):
+                if any([x,130-16*i,value] not in readback.get("notes", [])
+                       for x,value in ((40,net),(165,refs))):
+                    issues.append(dict(field="signal_index",net=net))
         # Reopened lines are segment pairs. Every segment must stay inside
         # the same functional frame, including branches with a shared owner.
         for wire in readback["wires"]:
@@ -249,7 +324,12 @@ def verify(job, readback):
                            for a,b in zip(line[::2],line[1::2]))
                        for x,y,w,h in (f["box"] for f in frames)):
                 issues.append(dict(field="wire_outside_frame", wire=wire["id"]))
-        if (sorted(readback.get("frames", [])) != sorted(f["box"] for f in frames)
+        panels = job["page"].get("panels", [])
+        for panel in panels:
+            if any([x,y,value] not in readback.get("notes", [])
+                   for x,y,value,_ in panel["texts"]):
+                issues.append(dict(field="panel_text", box=panel["box"]))
+        if (sorted(readback.get("frames", [])) != sorted(f["box"] for f in frames+panels)
                 or any([f["box"][0]+12,f["box"][1]-17,f["title"]] not in readback.get("notes", [])
                        for f in frames)):
             issues.append(dict(field="module_frames"))

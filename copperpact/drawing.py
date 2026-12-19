@@ -5,10 +5,11 @@ from importlib.resources import as_file, files
 import json
 
 from .contract import digest
-from .routing import route
+from .routing import preview_routes, route
 from .workspace import fingerprint
 from .library import Project, require
 from .sheet import design_check, ensure, verify
+from .placement import attributes, text_width
 
 
 def invoke(project, action, **args):
@@ -28,9 +29,23 @@ def store(folder, filename, data):
         json.dump(data, target, ensure_ascii=False, indent=2)
 
 
+def right_edges(job):
+    """The native value may be shorter than its model. Align on the symbol side."""
+    edges = {}
+    for part in job["parts"].values():
+        if part.get("label_side") == "left":
+            shape = job["page"]["shapes"][part["code"]]
+            (x,_), _ = attributes(part, shape)
+            edges[part["ref"]] = x + text_width(part["ref"])
+    return edges
+
+
 def reopen(project, job, receipt, version, *, expected=None, capture=False, sources=()):
     with project.opened():
-        observed = invoke(project, "read")
+        page = job.get("page", {})
+        observed = invoke(project, "read", titles=bool(page.get("titles")),
+                          rightAligned=list(right_edges(job)),
+                          orientation=page.get("style") == "functional.v3")
     observed["reopened"] = True
     png = b64decode(observed.pop("preview", ""), validate=True)
     require(png.startswith(b"\x89PNG\r\n\x1a\n"), "预览导出失败")
@@ -58,14 +73,25 @@ def reopen(project, job, receipt, version, *, expected=None, capture=False, sour
 def draw(job, approval):
     ensure(not design_check(job), "独立预期与电路不一致")
     ensure(approval == digest(job), "确认摘要不符")
+    shapes = job["page"].get("shapes")
+    parts = list(job["parts"].values())
+    title = job["page"].get("titles")
+    if shapes:
+        parts = [dict(p, anchors=attributes(p,shapes[p["code"]])) for p in parts]
+        plan = preview_routes(job)
     project = Project(drawing=True)
     store(project.folder, "drawing.json", job)
-    version = project.initialize()
+    version = project.initialize(display_name=job["project_id"] if title else None)
     with project.opened():
-        placement = invoke(project, "place", parts=list(job["parts"].values()))
+        placement = invoke(project, "place", parts=parts, title=title)
         routes = route(job, placement["pins"])
+        if shapes:
+            ensure(routes == plan, "实际引脚与离线布线不符")
         store(project.folder, "routes.json", routes)
         receipt = invoke(project, "connect", routes=routes, name=job["name"],
+                         rightEdges=right_edges(job),
+                         panels=job["page"].get("panels", []),
+                         index=job["page"].get("index", []), title=title,
                          ids=placement["ids"], frames=job["page"]["frames"])
     store(project.folder, "receipt.json", receipt)
     return reopen(project, job, receipt, version)

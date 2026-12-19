@@ -66,7 +66,7 @@ def translate(obs, updates):
         ensure(len(move["wires"]) == sum(n is not None for n in part["pins"]), "共享导线需重新布线")
         moves.append(move)
     ensure(len({tuple(p["at"]) for p in result["parts"]}) == len(result["parts"]), "目标位置重复")
-    leads(result)
+    ensure(leads(result) == owners, "移动会改变导线连接归属")
     return result, moves
 
 

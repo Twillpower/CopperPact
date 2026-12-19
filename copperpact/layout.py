@@ -32,7 +32,7 @@ def auto_groups(parts, modules, rails):
             for i,(k,members) in enumerate(groups.items(),1)]
 
 
-def compose(parts, spec, modules):
+def compose(parts, spec, modules, *, shapes=None):
     require(type(spec) is dict and spec.keys() <= {"sections","rails","rotation"}, "未知排版字段")
     rails, angles = spec.get("rails", {}), spec.get("rotation", {})
     require(type(rails) is dict and type(angles) is dict, "需要电源域和方向映射")
@@ -43,6 +43,9 @@ def compose(parts, spec, modules):
             "未确认的电源或参考地")
     require(all(k in parts and type(v) is int and v in (0,90,180,270) for k,v in angles.items()),
             "不支持的器件朝向")
+    if shapes is not None:
+        from .placement import arrange
+        return arrange(parts, groups, rails, angles, shapes)
     seen, sections = set(), []
     for group in groups:
         require(type(group) is list and len(group)==2, "功能区需要标题与成员")

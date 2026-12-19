@@ -54,6 +54,8 @@ def parser():
     draw.add_argument("file")
     draw.add_argument("--expected", required=True, action=Once)
     draw.add_argument("--library", required=True, action=Once)
+    draw.add_argument("--symbols", action="append", metavar="PATH",
+                      help="读取含符号几何的查库报告，可重复指定")
     mode = draw.add_mutually_exclusive_group()
     mode.add_argument("--approve", action=Once, help="按本次预览摘要新建独立工程")
     mode.add_argument("--observed", action=Once, help="仅离线比较已有回读")
@@ -135,7 +137,12 @@ def watts(uw):
 def _draw(args):
     from .contract import digest
     from .sheet import prepare, design_check, verify
-    job = prepare(*(read_request(path)[0] for path in (args.file, args.expected, args.library)))
+    data, expected, library = (read_request(path)[0] for path in (args.file, args.expected, args.library))
+    shapes = None
+    if args.symbols:
+        from .library import symbol_shapes
+        shapes = symbol_shapes((read_request(path)[0] for path in args.symbols), library)
+    job = prepare(data, expected, library, shapes=shapes)
     if args.observed is not None:
         result = verify(job, read_request(args.observed)[0])
         result["mode"] = "offline"
@@ -145,8 +152,11 @@ def _draw(args):
         result["mode"] = "eda"
     else:
         errors = design_check(job)
+        from .routing import preview_routes
+        planned = preview_routes(job) if shapes and not errors else None
         return dict(mode="preview", status="rejected" if errors else "review_required",
-                    input_sha256=digest(job), page=job["page"], changes=job["parts"], checks={"design_reference":errors},
+                    input_sha256=digest(job), page=job["page"], changes=job["parts"],
+                    routes=planned, checks={"design_reference":errors},
                     release_allowed=False)
     result["status"] = "review_required" if result["consistent"] else "rejected"
     return result

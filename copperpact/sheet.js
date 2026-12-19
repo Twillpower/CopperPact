@@ -46,6 +46,10 @@ async function library(code) {
 }
 function equal(a,b) {return JSON.stringify(a) === JSON.stringify(b);}
 async function create() {
+  // Submit the asynchronous board rename before placing components.
+  if (args.title) {
+    assert(await eda.dmt_Board.modifyBoardName(boards[0].name,args.title.board),"board title");
+  }
   for (const p of args.parts) {
     const {d,roles} = await library(p.code);
     assert(d.uuid === p.binding.device && d.name === p.binding.name &&
@@ -55,10 +59,16 @@ async function create() {
   for (const p of args.parts) {
     const {d} = await library(p.code);
     const {primitiveId} = checked(await eda.sch_SourcePrimitiveComponent.add({
-      ...key, designator:p.ref, name:d.name, libraryUuid:d.libraryUuid, x:p.at[0], y:p.at[1], rotation:p.rotation
+      ...key, designator:p.ref, name:d.name, libraryUuid:d.libraryUuid, x:p.at[0], y:p.at[1],
+      rotation:p.rotation, mirror:p.mirror ?? false
     }));
     const geometry = checked(await eda.sch_SourcePin.getGeometry({...key,primitiveId}));
     assert(geometry.length === p.pins.length, "pin count " + p.ref);
+    for (const [i,[x,y]] of (p.anchors ?? []).entries()) {
+      checked(await eda.sch_SourcePrimitiveComponent.updateAttribute({
+        ...key, primitiveId, key:i ? "Name" : "Designator", keyVisible:false, valueVisible:true, x, y, rotation:0
+      }));
+    }
     ids[p.ref] = primitiveId;
     pins[p.ref] = [];
     for (const pin of geometry) {
@@ -73,9 +83,17 @@ async function create() {
   await persist();
   return {ids,pins};
 }
+async function visibleFields(id) {
+  const attrs = await eda.sch_PrimitiveAttribute.getAll(id);
+  return ["Designator","Name"].map(key => {
+    const found = attrs.filter(a=>a.getState_Key()===key);
+    assert(found.length===1, "missing or ambiguous attribute "+key);
+    return found[0];
+  });
+}
 async function connect() {
-  for (const {line,net,label,flag} of args.routes) {
-    checked(await eda.sch_SourcePrimitiveWire.add({...key,line,...(flag||label ? {} : {net})}));
+  for (const {line,net,label,flag,branches=[]} of args.routes) {
+    checked(await eda.sch_SourcePrimitiveWire.add({...key,line:[line,...branches],...(flag||label ? {} : {net})}));
     if (flag) {
       checked(await eda.sch_SourcePrimitiveComponent.addNetFlag({...key,
         type:flag,net,x:line.at(-2),y:line.at(-1)}));
@@ -86,6 +104,15 @@ async function connect() {
   }
   await persist();
   await activate();
+  for (const [ref,x] of Object.entries(args.rightEdges ?? {})) {
+    const fields = await visibleFields(args.ids[ref]);
+    for (const attr of fields) {
+      // ESCH_PrimitiveTextAlignMode.RIGHT_BOTTOM preserves a fixed right
+      // edge for dynamically evaluated component values.
+      await eda.sch_PrimitiveAttribute.modify(attr.getState_PrimitiveId(), {x,alignMode:9});
+    }
+    await syncSheet();
+  }
   for (const frame of args.frames) {
     const [x,y,w,h] = frame.box;
     await eda.sch_PrimitiveRectangle.create(x,y,w,h,0,0,"#629883","none",1);
@@ -93,6 +120,25 @@ async function connect() {
   }
   await eda.sch_PrimitiveText.create(35,790,args.name,0,"#154662",null,16,true);
   await eda.sch_PrimitiveText.create(945,790,"原理图审查  /  禁止上电",0,"#993621",null,11,true);
+  for (const panel of args.panels ?? []) {
+    const [x,y,w,h] = panel.box;
+    await eda.sch_PrimitiveRectangle.create(x,y,w,h,0,0,"#98ADBC","none",1);
+    for (const [a,b,value,heading] of panel.texts) {
+      await eda.sch_PrimitiveText.create(a,b,value,0,heading ? "#154662" : "#263841",
+                                         null,heading ? 13 : 11,heading);
+    }
+  }
+  if (args.index?.length) {
+    const text = (x,y,s,color,size,bold=false) =>
+      eda.sch_PrimitiveText.create(x,y,s,0,color,null,size,bold);
+    await text(40,153,"跨区信号", "#174A41",13,true);
+    await text(165,153,"分区    位号.脚号", "#174A41",12,true);
+    for (const [i,[net,refs]] of args.index.entries()) {
+      const y=130-16*i;
+      await text(40,y,net,"#154662",10);
+      await text(165,y,refs,"#263841",10);
+    }
+  }
   return args.ids;
 }
 function sameSegment(actual, line) {
@@ -157,8 +203,14 @@ async function read() {
       return item;
     });
     assert(entries.length === Object.keys(row.pinInfoMap).length, "missing pins "+ref);
+    if (args.rightAligned?.includes(ref)) {
+      const fields = await visibleFields(c.getState_PrimitiveId());
+      assert(fields.every(a=>a.getState_AlignMode()===9 && a.getState_ValueVisible()),
+             "attribute alignment "+ref);
+    }
     parts.push({ref,code,uid:prop["Unique ID"],primitive:c.getState_PrimitiveId(),
       at:[c.getState_X(),c.getState_Y()],rotation:c.getState_Rotation(),
+      ...(args.orientation ? {mirror:c.getState_Mirror()} : {}),
       pins:entries.map(p=>p.net || null),roles:entries.map(p=>p.name),nc:pins.map(p=>p.noConnected),
       points:pins.map(p=>[p.x,p.y]),footprint:valid ? lib.d.footprint.uuid : null,
       local_footprint:fp.uuid,package:fp.name,pads:actual.map(p=>p[0]),geometry:actual});
@@ -174,7 +226,8 @@ async function read() {
   for (let i=0;i<data.length;i+=8192) binary+=String.fromCharCode(...data.subarray(i,i+8192));
   const frames = (await eda.sch_PrimitiveRectangle.getAll()).map(r=>
     [r.getState_TopLeftX(),r.getState_TopLeftY(),r.getState_Width(),r.getState_Height()]);
-  return {parts,wires,notes,frames,drc,pages:sch.page.length,page:page.uuid,preview:btoa(binary)};
+  return {parts,wires,notes,frames,drc,pages:sch.page.length,page:page.uuid,preview:btoa(binary),
+          ...(args.titles ? {titles:{sheet:sch.name,board:boards[0].name}} : {})};
 }
 try {
   if (args.action === "read") return await read();
@@ -183,6 +236,11 @@ try {
   const ids = args.action === "connect" ? await connect() : await revise();
   assert(await eda.sch_Document.save(),"save");
   await persist();
+  if (args.action === "connect" && args.title) {
+    assert(await eda.dmt_Schematic.modifySchematicName(sch.uuid,args.title.sheet),"schematic title");
+    await syncSheet();
+    await persist();
+  }
   return {ids,page:page.uuid};
 } catch (error) {
   return {failure:String(error).slice(0,300)};
