@@ -108,6 +108,73 @@ def register(expected, observed, tolerance):
             "release_allowed": False}
 
 
+def _intervals(rows, length, named):
+    if not isinstance(rows, list):
+        raise ValueError("missing projection list")
+    result = []
+    for row in rows:
+        if not isinstance(row, (tuple, list)) or len(row) != (3 if named else 2):
+            raise ValueError("invalid projection")
+        a, b = sorted(_integer(x, 0) for x in row[:2])
+        if b > length or a == b:
+            raise ValueError("empty or out-of-range interval")
+        label = row[2] if named else None
+        if named and (not isinstance(label, str) or not label.strip()):
+            raise ValueError("missing copper region")
+        result.append((a, b, label))
+    return sorted(result)
+
+
+def reference_spans(length, copper, relief):
+    """Review adjacent copper on one connected, unbranched, single-layer path."""
+    _integer(length, 1)
+    gaps, changes = [], []
+    end, previous = 0, None
+    for a, b, name in _intervals(copper, length, True):
+        if previous is not None and previous != name:
+            if a < end:
+                raise ValueError("conflicting copper regions")
+            changes.append([end, a, previous, name])
+        if a > end:
+            gaps.append([end, a])
+        end, previous = max(end, b), name
+    if end < length:
+        gaps.append([end, length])
+
+    # Subtract the union of local clearances only from already measured gaps.
+    clearances = _intervals(relief, length, False)
+    other, i = [], 0
+    for start, stop in gaps:
+        while i < len(clearances) and clearances[i][0] < stop:
+            a, b, _ = clearances[i]
+            if a > start:
+                other.append([start, a])
+            start = max(start, b)
+            if b > stop:
+                break
+            i += 1
+        if start < stop:
+            other.append([start, stop])
+    total = sum(b - a for a, b in gaps)
+    remaining = sum(b - a for a, b in other)
+    return dict(gaps=gaps, gap_um=total, relief_um=total - remaining,
+                other=other, other_um=remaining, transitions=changes, release_allowed=False)
+
+
+def registration_budget(margins, offset, growth):
+    """Apply radial registration and one-sided aperture tolerances in micrometres."""
+    allowance = _integer(offset, 0) + _integer(growth, 0)
+    if not isinstance(margins, dict) or not margins:
+        raise ValueError("missing aperture margins")
+    result = {}
+    for name, margin in margins.items():
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("missing aperture identifier")
+        result[name] = _integer(margin, -100_000_000) - allowance
+    return dict(residual_um=result, outside=sorted(k for k, x in result.items() if x < 0),
+                boundary=sorted(k for k, x in result.items() if x == 0), release_allowed=False)
+
+
 def stencil(openings, thickness, minimum):
     """Evaluate area ratio per actual aperture, including split windows."""
     _integer(thickness, 1)

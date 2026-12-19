@@ -4,6 +4,49 @@ from copperpact.pcb_cam import corridor, register, stencil, windows
 
 
 class Cam(unittest.TestCase):
+    def test_path_projection(self):
+        from copperpact.pcb_cam import reference_spans
+
+        actual = reference_spans(42, [[38, 29, "y"], [4, 9, "x"], [8, 12, "x"]],
+                                 [[2, 6], [11, 16], [21, 14], [31, 23]])
+        self.assertEqual(actual["gaps"], [[0, 4], [12, 29], [38, 42]])
+        self.assertEqual(actual["transitions"], [[12, 29, "x", "y"]])
+        self.assertEqual(actual["other"], [[0, 2], [21, 23], [38, 42]])
+        self.assertEqual((actual["gap_um"], actual["relief_um"], actual["other_um"]), (25, 17, 8))
+        self.assertFalse(actual["release_allowed"])
+        self.assertEqual(actual, reference_spans(42, [[4, 12, "x"], [29, 38, "y"]],
+                                                 [[2, 6], [21, 11], [23, 31]]))
+
+    def test_clearance_across_multiple_intervals(self):
+        from copperpact.pcb_cam import reference_spans
+
+        self.assertEqual(reference_spans(31, [], [])["other_um"], 31)
+        copper = [[5, 8, "a"], [8, 12, "b"], [14, 21, "b"]]
+        actual = reference_spans(31, copper, [[2, 24], [12, 28]])
+        self.assertEqual(actual["other"], [[0, 2], [28, 31]])
+        self.assertEqual(actual["transitions"], [[8, 8, "a", "b"]])
+
+    def test_invalid_projection(self):
+        from copperpact.pcb_cam import reference_spans
+
+        for copper in (None, [[1, 2, " "]], [[0, 9, "a"], [2, 4, "b"]], [[4, 5]]):
+            with self.assertRaises(ValueError):
+                reference_spans(10, copper, [])
+        for relief in ([[1, 1]], [[0, 11]], [[True, 4]], [[-1, 8]], None):
+            with self.assertRaises(ValueError):
+                reference_spans(10, [], relief)
+
+    def test_registration(self):
+        from copperpact.pcb_cam import registration_budget
+
+        out = registration_budget({"a": 18, "b": 16, "c": -1}, 12, 4)
+        self.assertEqual(out["outside"], ["c"])
+        self.assertEqual(out["boundary"], ["b"])
+        self.assertEqual(out["residual_um"]["a"], 2)
+        self.assertFalse(out["release_allowed"])
+        for args in (({}, 0, 0), ({"t": 1}, 0, -1), ({" ": 0}, 1, 1), ({"x": False}, 1, 2)):
+            with self.assertRaises(ValueError):
+                registration_budget(*args)
     def test_corridor(self):
         boxes = corridor([[-4, 1, 1, -1]], 1, 3)
         self.assertEqual(boxes, [[-5, -1, 0, 2], [-3, -2, 2, 1]])
