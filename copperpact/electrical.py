@@ -68,13 +68,14 @@ def _actual(folder, design, values):
                     attrs[key] = item.get("value")
             props = dict(defaults[attrs["Device"]])
             props.update({k:v for k,v in attrs.items() if v is not None})
-            is_r = values[ref]["unit"]=="ohm"
-            pattern = r"([0-9]+(?:\.[0-9]+)?)\s*" + (r"([kM]?)Ω" if is_r else r"([pnuµμ])F")
+            unit = values[ref]["unit"]
+            pattern = r"([0-9]+(?:\.[0-9]+)?)\s*" + (r"([mkM]?)Ω" if unit!="nF" else r"([pnuµμ])F")
             m = re.fullmatch(pattern, props.get("Value") or "")
             t = re.fullmatch(r"±([0-9]+(?:\.[0-9]+)?)%", props.get("Tolerance") or "")
             ensure(m and t and props.get("Supplier Part")==design["parts"][ref]["code"],
                    "缺原生料号、数值或容差 " + ref)
-            evidence[ref]=(F(m[1])*factors[m[2]], F(t[1])*10_000)
+            multiplier = F(1,1000) if m[2]=="m" else factors[m[2]]
+            evidence[ref]=(F(m[1])*multiplier*(1000 if unit=="mohm" else 1), F(t[1])*10_000)
     ensure(evidence.keys()==values.keys() and fingerprint(root,pages=n)==stamp, "未覆盖元件或工程读回期间变化")
     return evidence,stamp
 
@@ -266,11 +267,12 @@ def _selector(item, mux, ground, parts, values):
 def _transfer(item, paths, parts, values, load):
     keys = ("primary backup pre_uv backup_uv minimum_uv path_uohm current_ma "
             "capacitors derating_ppm gap_ns esr_uohm reserve_uv").split()
-    fields(item, set(keys) | ({"min_margin_uv","selector"} & item.keys()))
+    fields(item, set(keys) | ({"min_margin_uv","selector","status_pin"} & item.keys()))
     def owners(pair):
         return {pin.partition(".")[0] for pin in pair}
 
-    muxes = owners(paths["feed"]) & owners(paths["fault"])
+    status = [item["status_pin"]] if "status_pin" in item else paths["fault"]
+    muxes = owners(paths["feed"]) & owners(status)
     ensure(len(muxes)==1, "保持供电和源状态需要指向同一选择器")
     selector, = muxes
     feed = _net(parts,paths["feed"][0])
@@ -351,6 +353,11 @@ def _hold_up(rule, timings, parts, values):
                (terminals & nets)=={ground}, "定时电容回流或网络不符 " + ref)
         timing_net, = terminals - {ground}
         ensure(controller_pins.count(timing_net)==1, "定时电容未接独立控制脚 " + ref)
+        if "parallel" in sequence:
+            expected = {ref, *sequence["parallel"].get(ref, [])}
+            attached = {key for key, part in parts.items() if key != controller
+                        and timing_net in part["pins"].values()}
+            ensure(expected == attached, "定时支路覆盖不完整 " + ref)
         nets.update(terminals)
 
     first, last = _interval(rule["stop_us"])
@@ -377,12 +384,14 @@ def _hold_up(rule, timings, parts, values):
         "required_energy_uj":energy,
     }
     if "transfer" in rule:
+        if "status_pin" in rule["transfer"]:
+            ensure("qualification" in rule["reserve"], "间接报警须核对完整的监控链")
         measured, limits = _transfer(rule["transfer"], paths, parts, values, load)
         results.update(measured)
         margins.update(limits)
     if "reserve" in rule:
         from .reserve import evaluate
-        measured, limits = evaluate(rule, values, parts, results["buffer_nf"])
+        measured, limits = evaluate(rule, values, parts, results["buffer_nf"], duration)
         results.update(measured)
         margins.update(limits)
     return results, margins
@@ -485,7 +494,8 @@ def _evaluate(rule, values, rails, parts, returns, timings):
         return {"minimum_uv":lo,"maximum_uv":hi,"unpowered_uv":off}, {
             "low_uv":lo-floor,"high_uv":ceiling-hi,"unpowered_uv":_num(rule["off_max_uv"])-off}
     if kind=="sequence":
-        schema("up down required blank delays us_per_nf timer_ppm paths")
+        schema("up down required blank delays us_per_nf timer_ppm paths" +
+               (" parallel" if "parallel" in rule else ""))
         up,down,required = (_names(rule[k]) for k in ("up","down","required"))
         ensure(len(up)>=2 and set(up)==set(down)==set(required) and set(up)<=rails.keys(),
                "时序未覆盖声明的电源")
@@ -507,10 +517,21 @@ def _evaluate(rule, values, rails, parts, returns, timings):
             ensure(len(nets)>=2, "时序控制和状态不可共用一条网络 " + rail_name)
         delays = _names(rule["delays"])
         ensure(len(delays)==len(up)-1 and rule["blank"] not in delays, "阶段延时数量或标识不符")
+        parallel = rule.get("parallel", {})
+        ensure(type(parallel) is dict and parallel.keys() <= set(delays+[rule["blank"]]),
+               "并联定时器件归属错误")
+        group = [k for refs in parallel.values() for k in _names(refs)]
+        _names([rule["blank"], *delays, *group])
         scale = _num(rule["us_per_nf"],1)
         tol = _num(rule["timer_ppm"],0,PPM-1)/PPM
         def timer(ref):
             a,b = limits(ref,"nF")
+            for other in parallel.get(ref, []):
+                pins = set(parts[ref]["pins"].values())
+                ensure(len(pins)==2 and None not in pins and
+                       set(parts[other]["pins"].values())==pins, "定时电容未接在同一对端点")
+                lo,hi = limits(other,"nF")
+                a,b = a+lo,b+hi
             return a*scale*(1-tol), b*scale*(1+tol)
         blank = timer(rule["blank"])
         periods = [timer(k) for k in delays]
@@ -547,7 +568,7 @@ def assess(spec, design, drawing=None):
         ensure(type(values) is dict and values and type(rules) is list and rules, "电气依据不能为空")
         for ref,item in values.items():
             fields(item, ("unit","nominal","initial_ppm","drift_ppm"))
-            ensure(item["unit"] in ("ohm","nF") and len(parts[ref]["pins"])==2, "需要两端元件 " + ref)
+            ensure(item["unit"] in ("ohm","mohm","nF") and len(parts[ref]["pins"])==2, "需要两端元件 " + ref)
             _limits(item)
         conflicts = []
         for ref in sorted(parts.keys() | design["parts"].keys()):

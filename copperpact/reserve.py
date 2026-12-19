@@ -78,13 +78,13 @@ def _precharge(spec, parts, values, source, start, capacity, leak, nets):
     return computed, margins
 
 
-def _gate(item, parts, values, switch, rail, ground):
+def _gate(item, parts, values, switch, rail, ground, observers=()):
     fields(item, "pin top bottom leakage_na rise_max_uv fall_max_uv".split())
     owner, (tap,) = _device([item["pin"]], parts, 1)
     ensure(owner == switch and tap not in (rail, ground), "储能使能未接放电开关")
     for ref, part in parts.items():
         if tap in part["pins"].values():
-            ensure(ref in (owner, item["top"], item["bottom"]), "使能取样节点存在未建模支路")
+            ensure(ref in (owner, item["top"], item["bottom"], *observers), "使能取样节点存在未建模支路")
     bottom, _ = _resistor(item["bottom"], (tap, ground), parts, values)
     _, top = _resistor(item["top"], (rail, tap), parts, values)
     falling, rising = _interval([item["fall_max_uv"], item["rise_max_uv"]])
@@ -93,14 +93,16 @@ def _gate(item, parts, values, switch, rail, ground):
     return tuple(v * (1 + top/bottom) + loss for v in (rising, falling))
 
 
-def evaluate(rule, values, parts, buffer_nf):
+def evaluate(rule, values, parts, buffer_nf, off_us):
     """Reuse the transfer rail, load and hold deadline. No credit for lost inputs."""
     spec, transfer, paths = rule["reserve"], rule["transfer"], rule["paths"]
+    local = "qualification" in spec
     fields(spec, ("storage charger discharger resistors charge_limit_ma resistor_limit_uw "
                   "capacity_mf ready_uv rating_uv charge_loss_uv leak_ua ready_max_s "
                   "source_limit_ma source_limit_mw extra_ma "
                   "series_uohm esr_uohm trigger_uv recovery_us reverse_ma block_us "
-                  "reverse_limit_nc gate warning light_ma light_delta_uv buffer_max_nf").split())
+                  "reverse_limit_nc gate warning light_ma light_delta_uv buffer_max_nf").split()
+           + (["qualification"] if local else []))
     source = _interval(transfer["selector"]["primary_uv"])
     feed, ground, fault = (_net(parts, paths[k][0]) for k in ("feed","return","fault"))
     primary, backup = (_net(parts, transfer[k][0]) for k in ("primary","backup"))
@@ -114,16 +116,29 @@ def evaluate(rule, values, parts, buffer_nf):
            len({primary, backup, feed, ground, fault, store, pre}) == 7 and
            raw == primary and neg == ret == ground and discharge == (store, feed, ground),
            "双源失效时需要独立的充电、储能和放电路径")
-    computed, margins = _warning(spec["warning"], parts, values, old | devices,
-                                  (feed, ground, fault), rule["detect_max_us"])
     cmin, cmax = _interval(spec["capacity_mf"])
     ensure(cmin > 0, "储能容量必须为正")
     ready = _num(spec["ready_uv"], 1)
     leak = _num(spec["leak_ua"])
-    charged, limits = _precharge(spec, parts, values, source, ready, cmax, leak, (pre, store))
+    observers = ()
+    target = ready
+    if local:
+        from .qualification import qualify
+        computed, margins, observers = qualify(rule, parts, values, off_us, devices,
+                                               (feed, ground, fault, store, primary, backup))
+        target = _num(spec["qualification"]["test_start_uv"], 1)
+        ensure(target >= ready, "带载试验起点不能低于储能下限")
+    else:
+        computed, margins = _warning(spec["warning"], parts, values, old | devices,
+                                      (feed, ground, fault), rule["detect_max_us"])
+    charged, limits = _precharge(spec, parts, values, source, target, cmax, leak, (pre, store))
+    if local:
+        at_ready, _ = _precharge(spec, parts, values, source, ready, cmax, leak, (pre, store))
+        if "ready_s" in at_ready:
+            computed["to_floor_s"] = at_ready["ready_s"]
     computed.update(charged)
     margins.update(limits)
-    rise, fall = _gate(spec["gate"], parts, values, discharger, feed, ground)
+    rise, fall = _gate(spec["gate"], parts, values, discharger, feed, ground, observers)
     load = _num(transfer["current_ma"], 1)
     light = _num(spec["light_ma"], 1)
     maximum = _num(spec["buffer_max_nf"], 1)

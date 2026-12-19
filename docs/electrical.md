@@ -62,7 +62,7 @@ python -B -X utf8 -S -m copperpact @check --drawing $drawing
 ## 约束文件
 
 - `schema` 固定为 `copperpact.electrical.v1`。提供相同的 `project_id` 和独立编制的 `parts`，每个物理位号列出料号 `code` 及全部脚号到网络的 `pins`，空接用 null。保留设计中不参与计算的器件。
-- `values` 以两端元件位号为键，每项含 `unit`（ohm 或 nF）、`nominal`、`initial_ppm`、`drift_ppm`。漂移填入整个设计温区的最大附加误差。每个元件的误差上限为初始公差与漂移之和。
+- `values` 以两端元件位号为键，每项含 `unit`（ohm、nF 或[负载自检](qualification.md)采样电阻使用的 mohm）、`nominal`、`initial_ppm`、`drift_ppm`。漂移填入整个设计温区的最大附加误差。每个元件的误差上限为初始公差与漂移之和。
 - `rules` 为非空有序数组。每条含唯一 `id`、`kind` 和 `source`。来源写明手册版本、表号、工作模式、温度和额外假设。先定义反馈电源，再引用该电源。`pending` 为尚缺证据的字符串数组。
 - 量值用非负整数，区间用从小到大的两个值。后缀 uv、na、uw、mohm、us 分别表示微伏、纳安、微瓦、毫欧、微秒，ppm 表示百万分比。物理端点写为 `位号.脚号`。
 
