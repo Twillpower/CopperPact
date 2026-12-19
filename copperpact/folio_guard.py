@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from copy import deepcopy
+from fractions import Fraction
 from hashlib import sha256
 import re
 
@@ -10,6 +11,7 @@ from .folio import verify
 from .folio_wires import inspect_wires, saved_groups, text_conflicts
 from .lettering import advance
 from .native_locks import lock_report
+from .pageguard import device_attributes
 from .sheet import ensure
 from .workspace import files_of, fingerprint, run_folder
 
@@ -82,7 +84,7 @@ def _documents(raw):
     return pages, digest({k: sorted(v) for k, v in docs.items()})
 
 
-def _snapshot(root, job, receipt):
+def _snapshot(root, job, receipt, *, defaults=None):
     ids = receipt["ids"]
     files = files_of(root, pages=len(ids))
     stamp = digest({name: sha256(raw).hexdigest() for name, raw in files.items()})
@@ -109,6 +111,8 @@ def _snapshot(root, job, receipt):
                    row["schematic_uuid"] == receipt["schematic"] and row["zIndex"] == number,
                    "图页身份、顺序或名称变化 " + title)
             groups[number] = saved_groups(raw, uid)
+            if defaults is not None:
+                defaults[number] = device_attributes(raw)
             meta = groups[number]["META"]["META"][1]
             ensure(meta["schematic"] == receipt["schematic"] and meta["title"] == title and
                    meta["zIndex"] == number, "图页元数据不符 " + title)
@@ -122,10 +126,84 @@ def _attrs(group):
     return {v["key"]: v.get("value") for h, v in group.values() if h["type"] == "ATTR"}
 
 
+_IDENTITY = ("Designator", "Unique ID", "Symbol", "Device", "Footprint")
+_PART = {"Manufacturer", "Manufacturer Part", "Supplier", "Supplier Part", "Supplier Footprint",
+         "Part Number", "Add into BOM", "Convert to PCB"}
+_RATINGS = {"Value", "Tolerance", "Temperature Coefficient", "Power(Watts)", "Voltage Rating",
+            "Voltage Rated", "Voltage Rating (Max)", "Current Rating", "DC Resistance(DCR)",
+            "Equivalent Series Resistance(ESR)", "Capacitance", "Inductance", "Resistance"}
+# Report a changed source attribute before a dependent display name.
+_PROPERTIES = (*sorted(_PART | _RATINGS), "Name")
+_SCALE = {"p": -12, "n": -9, "u": -6, "µ": -6, "μ": -6, "m": -3, "": 0,
+          "k": 3, "K": 3, "M": 6, "G": 9}
+
+
 def _identity(group, owner):
     attrs = _attrs(group)
-    return (group[owner][1]["partId"], *(attrs.get(k) for k in
-            ("Designator", "Unique ID", "Symbol", "Device", "Footprint")))
+    return (group[owner][1]["partId"], *(attrs.get(k) for k in _IDENTITY))
+
+
+def _quantity(value):
+    """Only compare explicit units. No guessing a suffix or rounding a rating."""
+    if type(value) is not str or len(value)>96:
+        return None
+    match = re.fullmatch(r"(±?)([0-9]+(?:\.[0-9]+)?)\s*([pnuµμmkKMG]?)(Ω|[Oo]hm|F|H|A|V|W|%)",
+                         value.strip())
+    if not match or (match[4]=="%" and match[3]):
+        return None
+    unit = "Ω" if match[4].lower()=="ohm" else match[4]
+    return match[1], Fraction(match[2]) * Fraction(10)**_SCALE[match[3]], unit
+
+
+def _literal(value):
+    return type(value) is str and value.isprintable() and bool(value.strip()) and not value.startswith("=")
+
+
+def _properties(group, owner, defaults):
+    if not group:
+        return {}
+    component = group[owner][0]["type"]=="COMPONENT"
+    attrs = {}
+    for h,v in group.values():
+        if h["type"]!="ATTR":
+            continue
+        key = v["key"]
+        if key in _PROPERTIES or key in _IDENTITY:
+            ensure(component and v.get("parentId")==owner, "器件属性归属不明 " + key)
+        if component and v.get("parentId")==owner:
+            ensure(key not in attrs, "器件属性重复 " + key)
+            attrs[key] = v.get("value")
+    props = dict(defaults.get(attrs.get("Device"), {}))
+    for key,value in attrs.items():
+        if value is not None or key not in props:
+            props[key] = value
+    return props
+
+
+def _source(props, key):
+    """Resolve one native display reference, never execute expressions."""
+    value = props.get(key)
+    if key=="Name" and type(value) is str:
+        link = re.fullmatch(r"=\{([^{}\r\n]+)\}", value)
+        if link:
+            return props.get(link[1])
+    return value
+
+
+def _check_properties(before, after, owner, defaults):
+    old, new = (_properties(group, owner, defaults) for group in (before, after))
+    for key in _PROPERTIES:
+        a,b = _source(old, key), _source(new, key)
+        if old.get(key, ...) == new.get(key, ...) and type(a) is type(b) and a==b:
+            continue
+        if not _literal(a) or not _literal(b):
+            raise ValueError(f"{key} 有效值无法确认")
+        if a==b:
+            continue
+        quantity = _quantity(a)
+        if key not in _PART and quantity is not None and quantity==_quantity(b):
+            continue
+        raise ValueError(f"{key} 有效值变化")
 
 
 def _impact(job, receipt):
@@ -180,7 +258,7 @@ def _kind(job, number, group, owner):
     return "reserved"
 
 
-def _inspect(job, receipt, originals, current, strict, conflicts):
+def _inspect(job, receipt, originals, current, strict, conflicts, defaults):
     dependencies = _impact(job, receipt)
     pages, changes, targets, wire_analysis = [], [], {}, []
     for number, uid in enumerate(receipt["ids"], 1):
@@ -206,6 +284,11 @@ def _inspect(job, receipt, originals, current, strict, conflicts):
                     conflicts.append(f"图页 {number} 图元身份变化 {key}")
                 if before.get(key) == "locked":
                     conflicts.append(f"图页 {number} 基线锁定对象已变化 {key}")
+                try:
+                    _check_properties(a,b,key,defaults[number])
+                except ValueError as error:
+                    unit = changes[-1]["unit"] or key
+                    conflicts.append(f"图页 {number} {unit} {error}")
             if changed or locked:
                 protected.append(key)
             if not b or b[key][0]["type"] != "TEXT":
@@ -269,17 +352,19 @@ def _review(base, current, changes, approval, result, strict):
     ensure(type(strict) is bool, "严格锁定选项无效")
     base, current = run_folder(base), run_folder(current)
     job, receipt, report = _evidence(base)
-    original_sha, fixed, originals = _snapshot(base, job, receipt)
+    # The immutable embedded library digest binds these defaults for both copies.
+    defaults = {}
+    original_sha, fixed, originals = _snapshot(base, job, receipt, defaults=defaults)
     ensure(original_sha == report["project_sha256"], "基线工程已改变")
     current_sha, metadata, snapshot = _snapshot(current, job, receipt)
-    stamp = digest(dict(schema="copperpact.folio.guard.v2", report=digest(report),
+    stamp = digest(dict(schema="copperpact.folio.guard.v3", report=digest(report),
                         current=current_sha, changes=changes, strict=strict))
     if approval is not None:
         ensure(changes is not None and approval == stamp, "批准摘要与当前工程或提案不符")
     conflicts = []
     if fixed != metadata:
         conflicts.append("人工副本的工程配置、文档或原生库变化")
-    pages, protected, targets, wire_analysis = _inspect(job,receipt,originals,snapshot,strict,conflicts)
+    pages, protected, targets, wire_analysis = _inspect(job,receipt,originals,snapshot,strict,conflicts,defaults)
     approved = _propose(changes, targets, conflicts) if changes is not None else {}
     phase = "inventory" if changes is None else ("preview" if approval is None else "approved")
     saved_sha = None

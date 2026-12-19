@@ -89,6 +89,8 @@ def _wire(key, group):
             name = v.get("value")
             if name != "":
                 string(name)
+                ensure(v.get("parentId")==key, "网标不属于所在的原生线组 " + name)
+                ensure(v.get("valueVisible") is True, "网标隐藏或可见状态不明 " + name)
                 labels.append((name, _point(v["x"],v["y"])))
         elif kind not in ("WIRE","ATTR"):
             raise ValueError("线组中有未知的从属图元 " + key)
@@ -320,6 +322,13 @@ def inspect_wires(job, receipt, number, old, new, locked, deltas, net_pages):
     try:
         for row in deltas:
             key,kind = row["id"], row["type"]
+            # Check detached and misparented records even if no wire moved.
+            for group in (old.get(key, {}), new.get(key, {})):
+                for h,v in group.values():
+                    if h["type"]=="ATTR" and v["key"] in ("NET","_NETLABEL_"):
+                        ensure(kind=="WIRE" and v.get("parentId")==key, "网标归属不明 " + key)
+                    if h["type"]=="ATTR" and v["key"]=="NO_CONNECT":
+                        ensure(kind=="COMPONENT", "不连接标记归属不明 " + key)
             if kind=="WIRE":
                 inspect = True
             elif kind=="COMPONENT" and key in old and key in new:

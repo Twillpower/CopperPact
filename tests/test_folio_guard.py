@@ -49,7 +49,8 @@ def _fixture():
                  _line("ATTR", "uid", parentId="sym", key="Unique ID", value="same"),
                  _line("WIRE", "wire", locked=False),
                  _line("LINE", "segment", lineGroup="wire", startX=50, endX=90, startY=120, endY=120),
-                 _line("ATTR", "tag", parentId="wire", key="NET", x=65, y=120, value="LINK", locked=False)]
+                 _line("ATTR", "tag", parentId="wire", key="NET", x=65, y=120,
+                       value="LINK", valueVisible=True, locked=False)]
         for j, (key, text) in enumerate(texts):
             lock = {} if key == "label" else dict(locked=False)
             lines.append(_line("TEXT", key, x=30, y=500+j*20, rotation=0,
@@ -145,6 +146,81 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(component["affected_pages"], [1,2])
         self.assertEqual(inventory["pages"][0]["locks"]["sym"], "locked")
         self.assertFalse(inventory["can_apply"])
+
+    def value_page(self, value, **overrides):
+        defaults = {"Name":"={Value}", "Tolerance":"±2%", "Supplier Part":"C23"}
+        if value is not None:
+            defaults["Value"] = value
+        device = [_line("DOCHEAD", None, docType="DEVICE", uuid="dev"),
+                  _line("META", "META", attributes=defaults)]
+        attrs = {"Device":"dev", "Name":None, "Value":None, "Tolerance":None, "Supplier Part":None}
+        attrs.update(overrides)
+        props = [_line("ATTR","prop"+str(i),parentId="sym",key=k,value=v,valueVisible=k=="Name")
+                 for i,(k,v) in enumerate(attrs.items())]
+        return "\n".join([*device,self.files["one.esch2"],*props])
+
+    def use_value(self, value, **overrides):
+        _write(self.base,{"one.esch2":self.value_page(value, **overrides)})
+        path = self.base/"report.json"
+        report = json.loads(path.read_text(encoding="utf8"))
+        report.update(project_sha256=fingerprint(self.base,pages=2))
+        path.write_text(json.dumps(report), encoding="utf8")
+
+    def preview_value(self, page):
+        _write(self.user,{"one.esch2":page})
+        return review(self.base,self.user,self.changes)
+
+    def test_device_defaults_resolve_before_comparing_named_units(self):
+        for rated, same, wrong in (("4.7 kΩ","4700 Ω","4.700000000000000001 kΩ"),
+                                   ("330nF","0.33µF","330nH"),
+                                   ("2.2μH","2200nH","2.2mH")):
+            with self.subTest(default=rated):
+                self.use_value(rated)
+                page = self.value_page(rated,Value=same,Tolerance="±2.0%")
+                plan = self.preview_value(page.replace('"key": "Name"','"x": 100, "key": "Name"'))
+                self.assertTrue(plan["consistent"],plan["conflicts"])
+                [delta] = plan["protected"]
+                self.assertEqual((delta["unit"],delta["affected_pages"]),("X7.A",[1,2]))
+                # A literal caption can mask a changed hidden property.
+                for change in ({"Value":wrong,"Name":rated}, {"Name":wrong}, {"Value":"4.7"},
+                               {"Name":"={Missing}"}, {"Tolerance":"±5%"}, {"Supplier Part":"C1"}):
+                    result = self.preview_value(self.value_page(rated,**change))
+                    self.assertEqual(result["status"],"rejected",change)
+                    self.assertIn("X7.A"," ".join(result["conflicts"]))
+
+    def test_result_must_preserve_user_spelling_even_if_electrically_equal(self):
+        self.use_value("10nF")
+        manual = self.value_page("10nF",Value="0.01uF")
+        plan = self.preview_value(manual)
+        self.assertTrue(plan["consistent"],plan["conflicts"])
+        options = dict(approval=plan["input_sha256"],result=self.result)
+        other = self.files["two.esch2"].replace("Check output bias","Verify load")
+        _write(self.result,{**self.files,"one.esch2":manual,"two.esch2":other})
+        self.assertTrue(review(self.base,self.user,self.changes,**options)["consistent"])
+        _write(self.result,{"one.esch2":self.value_page("10nF")})
+        bad = review(self.base,self.user,self.changes,**options)
+        self.assertIn("保存后图元不符"," ".join(bad["conflicts"]))
+
+    def test_local_override_unknown_default_and_reference_cycle(self):
+        self.use_value("1kΩ", Value="800Ω")
+        reverted = self.preview_value(self.value_page("1kΩ"))
+        self.assertFalse(reverted["consistent"])
+        self.use_value(None)
+        moved = self.value_page(None).replace('"key": "Name"', '"x": 50, "key": "Name"')
+        self.assertTrue(self.preview_value(moved)["consistent"])
+        for value in ("800Ω","={Name}"):
+            self.assertFalse(self.preview_value(self.value_page(None,Value=value))["consistent"])
+
+    def test_new_electrical_attribute_needs_an_unambiguous_owner_and_key(self):
+        self.use_value("6.8nF")
+        page = self.value_page("6.8nF")
+        for owner,key in ((None,"Value"),("note","Supplier Part"),("ref","Tolerance"),
+                          ("wire","Name"),("sym","Value"),("sym","Device")):
+            with self.subTest(owner=owner,field=key):
+                extra = _line("ATTR","extra",parentId=owner,key=key,value="6.8nF")
+                self.assertFalse(self.preview_value(page+"\n"+extra)["consistent"])
+        comment = _line("ATTR","extra",parentId="sym",key="Comment",value="Manual note")
+        self.assertTrue(self.preview_value(page+"\n"+comment)["consistent"])
 
     def test_only_independent_text_may_change(self):
         for key, before, after in (("note","Wrong","New"), ("note","Check output bias","X"*45),

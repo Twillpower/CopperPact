@@ -112,6 +112,17 @@ class FolioEditTests(unittest.TestCase):
         self.assertEqual(self.host.events,[("check","two")])
         self.assertEqual(fingerprint(self.host.folder,pages=2),self.before)
 
+    def test_preflight_warning_alone_stops_before_writing(self):
+        altered = deepcopy(self.netlist)
+        altered["drc"].append(["warn", "ATTRMATCHCODE", ["X7"]])
+        self.invoke.return_value = altered
+        result = self.apply()
+        self.assertEqual(result["phase"], "blocked")
+        self.assertEqual(result["checks"]["netlist"], [])
+        self.assertEqual(result["checks"]["drc"], altered["drc"])
+        self.assertEqual(self.host.events, [("check", "two")])
+        self.assertEqual(fingerprint(self.host.folder, pages=2), self.before)
+
     def test_reopen_drc_and_physical_identity_are_required(self):
         altered = deepcopy(self.netlist)
         altered["rows"][0]["uid"] = "wrong"

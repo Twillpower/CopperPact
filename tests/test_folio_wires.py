@@ -111,6 +111,20 @@ class WireTests(unittest.TestCase):
         _write(self.out,{"one.esch2":self.files["one.esch2"]})
         self.assertFalse(review(self.base,self.user,self.changes,**options)["consistent"])
 
+    def test_hidden_and_orphan_labels_block_even_with_unchanged_terminals(self):
+        self.seed(name="RETURN_2")
+        moved = _wire("bus",SHIFT,"RETURN_2",(100,130))
+        for field in ('"valueVisible": false','"valueVisible": null','"keyVisible": true'):
+            hidden = moved.replace('"valueVisible": true',field)
+            self.assertIn("网标隐藏"," ".join(self.inspect(self.page(hidden))["conflicts"]))
+        for key,owner in (("NET",None),("_NETLABEL_","note"),("NET","bus0"),("NET","socket"),
+                          ("NO_CONNECT",None),("NO_CONNECT","aux")):
+            with self.subTest(key=key,owner=owner):
+                extra = _line("ATTR","detached",key=key,value="RETURN_2",
+                              x=100,y=120,parentId=owner,valueVisible=True)
+                bad = self.inspect(self.files["one.esch2"]+"\n"+extra)
+                self.assertIn("归属"," ".join(bad["conflicts"]))
+
     def test_retired_ids_split_and_merge_are_preserved(self):
         retired = [_retired("WIRE","bus"),_retired("ATTR","bus-net"),_retired("LINE","bus0")]
         manual = self.page("\n".join([_split("LINK"),*retired]))
