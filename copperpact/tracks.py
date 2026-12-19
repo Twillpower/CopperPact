@@ -1,6 +1,6 @@
 """Orthogonal in-frame routing. Internal points use a 5-unit lattice."""
 from collections import defaultdict
-from heapq import heappush, heappop
+from heapq import heappush, heappop, nsmallest
 from itertools import combinations, count
 
 from .layout import require
@@ -45,8 +45,15 @@ def label_box(x,y,width,angle):
 
 
 def flag_box(x,y,width,flag):
-    return (rectangle(x-width/2-3,y+2,x+width/2+3,y+19) if flag=="Power"
-            else rectangle(x-9,y-11,x+9,y-1))
+    # Keep the connection point free. The power name is above the cap, not
+    # beside the whole stem. Analog ground tapers to a point 20 units below.
+    if flag=="Power":
+        half=max(5,width/2+2)
+        return rectangle(x-5,y+2,x+5,y+9) | rectangle(x-half,y+10,x+half,y+19)
+    if flag=="AnalogGround":
+        return {(x+dx,y-depth) for depth,span in ((5,0),(10,10),(15,5),(20,0))
+                for dx in range(-span,span+1,STEP)}
+    return rectangle(x-10,y-20,x+10,y-1)
 
 
 def wire(net,points,label=None,flag=None):
@@ -95,16 +102,22 @@ class Board:
         # Labels reserve the same baselines submitted to the editor. Actual
         # values can be abbreviated by a library so budget for the model name.
         if "binding" in part:
+            from .lettering import advance
             if anchors is None:
                 anchors = attributes(part, shape)
+            require(len(anchors)==2, "器件标注缺失 " + part["ref"])
+            fields = set()
             for (x, y), value in zip(anchors, (part["ref"], part["binding"]["name"])):
-                end = x + text_width(value)
+                # A right-aligned field has a fixed edge on the grid. For a
+                # left-aligned field round only once when rasterizing its ink.
+                end = x + (text_width(value) if part.get("label_side")=="left" else advance(value))
                 require(self.inside((x,y)) and self.inside((end,y+9)),
                         "器件标注越出功能区 " + part["ref"])
                 ink = rectangle(x-1, y, end+1, y+9)
-                require(not self.ink.intersection(ink) and not self.symbols.intersection(ink),
+                require(all(ink.isdisjoint(taken) for taken in (self.ink,self.symbols,symbol,fields)),
                         "器件标注重叠 " + part["ref"])
-                self.ink.update(ink)
+                fields.update(ink)
+            self.ink.update(fields)
         self.envelopes.append((left, bottom, right, top, part["ref"]))
         self.symbols.update(symbol)
         self.obstacles.update(rectangle(l-3,b-3,r+3,t+3))
@@ -147,39 +160,49 @@ class Board:
                 ink=label_box(label[0],label[1],width,label[2])
             else:
                 ink=flag_box(*pts[-1],width,flag)
-            if self.free(steps|ink):
+            if ink.isdisjoint(self.symbols) and ink.isdisjoint(steps) and self.free(steps|ink):
                 self.lines.update(steps|{p})
                 self.ink.update(ink)
                 self.routes.append(wire(net,pts,label,flag if not label else None))
                 return
         raise ValueError("标签越出或遮挡 "+net+" "+str(p))
 
-    def path(self,start,goals,blocked):
+    def path(self,start,goals,blocked,*,finish=None,nearby=()):
         # Prefer a clear route. A crossing may be used only if a full
         # no-crossing search failed and both segments continue straight.
-        clear = self.search(start, goals, blocked, False)
+        clear = self.search(start, goals, blocked, False, finish, nearby)
         if clear or not self.straight:
             return clear
-        return self.search(start, goals, blocked, True)
+        return self.search(start, goals, blocked, True, finish, nearby)
 
-    def search(self, start, goals, blocked, allow_crossing):
+    def search(self, start, goals, blocked, allow_crossing, finish=None, nearby=()):
         # State includes entering direction. A turn costs about four grid
         # steps. Cross only a straight interior, never a corner or junction.
+        if not goals or start[0] in blocked or not self.free([start[0]]):
+            return None
+        # Distance to the bounding box is a lower bound for every tap. An
+        # approach pointing away from a required axis needs an extra turn.
+        xs,ys=zip(*goals)
+        left,bottom,right,top=min(xs),min(ys),max(xs),max(ys)
         serial=count()
         todo=[]
         cost={}
         parent={}
         def push(p,d,score,prev):
             if score<cost.get((p,d),float("inf")):
-                estimate=min(distance(p,q) for q in goals)
+                x,y=p
+                dx,dy=max(left-x,0,x-right),max(bottom-y,0,y-top)
+                toward = ((x<left and d[0]>0) or (x>right and d[0]<0)
+                          or (y<bottom and d[1]>0) or (y>top and d[1]<0))
+                turns = int(bool(dx and dy)) + int(bool(dx or dy) and not toward)
+                estimate=dx+dy+20*turns
                 cost[p,d]=score
                 parent[p,d]=prev
-                heappush(todo,(score+estimate,score,next(serial),p,d))
-        if start[0] in blocked:
-            return None
+                heappush(todo,(score+estimate,estimate,next(serial),p,d))
         push(start[0],start[1],0,None)
         while todo:
-            _,score,_,p,d=heappop(todo)
+            total,estimate,_,p,d=heappop(todo)
+            score=total-estimate
             if score!=cost[p,d]:
                 continue
             if p in goals and (goals[p] is None or goals[p]==d):
@@ -195,18 +218,19 @@ class Board:
                 if p in self.lines and step!=d:
                     continue
                 q=plus(p,step)
-                if q in blocked or not self.inside(q):
+                if (q in blocked or not self.inside(q) or q in self.obstacles
+                        or q in self.ink or q in self.exits):
                     continue
-                if q in goals:
-                    if goals[q] is not None and goals[q]!=step:
-                        continue
-                elif q in self.obstacles or q in self.ink or q in self.exits:
+                if q in goals and goals[q] is not None and goals[q]!=step:
                     continue
-                elif q in self.lines and (not allow_crossing or self.straight.get(q)!=bool(step[1])):
+                if q in self.lines and (not allow_crossing or q in goals
+                                        or self.straight.get(q)!=bool(step[1])):
                     continue
                 across = (-step[1],step[0])
-                close = any(plus(q,across,n) in self.lines for n in (-STEP, STEP))
-                push(q,step,score+5+20*(d!=step)+140*(q in self.lines)+6*close,(p,d))
+                close = any(r in self.lines or (r in nearby and q not in goals)
+                            for r in (plus(q,across),plus(q,across,-STEP)))
+                turns = (d!=step) + (q in goals and finish is not None and step!=finish)
+                push(q,step,score+STEP+20*turns+140*(q in self.lines)+6*close,(p,d))
         return None
 
     def label(self,net,tracks,taps):
@@ -219,18 +243,22 @@ class Board:
             for a,b in zip(pts,pts[1:]):
                 angle=0 if a[1]==b[1] else 90
                 span=distance(a,b)
-                for p in segment(*sorted([a,b]))[1:-1]:
+                run=segment(*sorted([a,b]))
+                for pos,p in enumerate(run[1:-1],1):
                     if p in self.lines or p in taps:
                         continue
                     ink=label_box(*p,width,angle)
-                    if not self.free(ink) or ink&all_points:
+                    if not self.free(ink) or ink&all_points or ink&self.symbols:
+                        continue
+                    # A crossing or junction underneath the word can make the
+                    # association ambiguous even when its glyphs clear the wire.
+                    if any(q in taps or q in self.lines for q in run[pos:pos+width//STEP+1]):
                         continue
                     room=distance(p,max(a,b))
                     # Keep the text on its own straight segment, away from
                     # junction dots and elbows whenever the segment permits.
                     margin = min(room-width, span-room)
-                    cost = (300 if angle else 0) + max(0, 5-margin)*10
-                    cost += abs(room-(span+width)/2)
+                    cost = (margin < 0, bool(angle), margin < STEP, abs(room-(span+width)/2))
                     choices.append((cost,i,[*p,angle],ink))
         if not choices:
             raise ValueError("无安全网标位置 "+net)
@@ -238,14 +266,9 @@ class Board:
         self.ink.update(ink)
         return index,label
 
-    def tree(self,net,terminals):
-        for p,d in terminals:
-            self.exits.discard(plus(p,d))
-        def rank(pair):
-            (p,d),(q,e)=pair
-            axial=(p[0]==q[0] or p[1]==q[1]) and d==(-e[0],-e[1])
-            return (not axial,distance(p,q),p,q)
-        (p,d),(q,e)=min(combinations(terminals,2),key=rank)
+    def _grow(self,net,terminals,pair):
+        """Try a trunk and join one new leaf at a time without changing the board."""
+        (p,d),(q,e)=pair
         tail=plus(q,e,10)
         # A same-side return loop reserves enough room to read its net.
         span=up(5*len(net)+10) if d==e and distance(p,q)<=15 else 10
@@ -254,31 +277,92 @@ class Board:
             tail=plus(q,e,span)
         first,last=segment(p,head),segment(q,tail)
         require(self.free(first[1:]+last[1:]),"引脚出口冲突 "+net)
-        path=self.path((head,d),{tail:None},set(first[:-1]+last[:-1]))
+        pins={point for point,_ in terminals}
+        path=self.path((head,d),{tail:None},pins|set(first[:-1]+last[:-1]),finish=(-e[0],-e[1]))
         require(path,"局部路径受阻 "+net)
         tracks=[first[:-1]+path+last[-2::-1]]
+        occupied=set(tracks[0])
+        require(len(occupied)==len(tracks[0]) and occupied & pins == {p,q},"主线重叠 "+net)
         taps=set()
         remaining=[t for t in terminals if t[0] not in (p,q)]
         while remaining:
-            occupied={pt for track in tracks for pt in track}
             goals={b:None for tr in tracks for a,b,c in zip(tr,tr[1:],tr[2:])
                    if (a[0]==c[0] or a[1]==c[1]) and b not in self.lines and b not in taps
                    and all(distance(b,p)>=10 for p in [tr[0],tr[-1],*taps])}
             require(goals,"无可用分支点 "+net)
-            term=min(remaining,key=lambda t:min(distance(t[0],g) for g in goals))
+            def nearest(term):
+                exit_point=plus(*term)
+                return min(distance(exit_point,g) for g in goals)
+            term=min(remaining,key=nearest)
             remaining.remove(term)
             root,direction=term
             head=plus(root,direction)
             require(self.free([head]),"分支出口冲突 "+net)
-            branch=self.path((head,direction),goals,occupied-set(goals))
+            branch=self.path((head,direction),goals,(occupied-set(goals))|pins,nearby=occupied)
             require(branch,"分支路径受阻 "+net)
+            require(len(set(branch))==len(branch) and set(branch)&occupied=={branch[-1]},
+                    "分支重叠 "+net)
             taps.add(branch[-1])
             tracks.append([root]+branch)
-        index,label=self.label(net,tracks,taps)
+            occupied.update(tracks[-1])
+        return tracks,taps
+
+    def _choose_tree(self,net,terminals):
+        def rank(pair):
+            (p,d),(q,e)=pair
+            span=distance(p,q)
+            axial=plus(p,d,span)==q and d==(-e[0],-e[1])
+            return (not axial,span,p,q)
+        # Compare complete trees, not just the cheapest first pair. Bound retries
+        # on large nets and stop early for a simple unobstructed spine.
+        limit=6 if len(terminals)<=6 else 2
+        pairs=nsmallest(limit,combinations(terminals,2),key=rank)
+        best=None
+        for pair in pairs:
+            try:
+                tracks,taps=self._grow(net,terminals,pair)
+                bends=sum(len(corners(t))-2 for t in tracks)
+                length=sum((len(t)-1)*STEP for t in tracks)
+                crossed=sum(p in self.lines for t in tracks for p in t)
+                score=(crossed,length+20*bends,bends)
+                if best and score>=best[0]:
+                    continue
+                # Label placement reserves ink. Keep only the winning footprint.
+                ink=self.ink
+                self.ink=ink.copy()
+                try:
+                    _,label=self.label(net,tracks,taps)
+                    added=self.ink-ink
+                finally:
+                    self.ink=ink
+                best=score,tracks,taps,label,added
+                if not crossed and not rank(pair)[0] and bends<=len(terminals)-2:
+                    break
+            except ValueError as exc:
+                error=exc
+        if not best:
+            raise error
+        _,tracks,taps,label,added=best
+        self.ink.update(added)
+        return tracks,taps,label
+
+    def tree(self,net,terminals):
+        terminals=sorted(terminals)
+        require(len({p for p,_ in terminals})==len(terminals)>=2,"缺少端点或端点重合 "+net)
+        require(all(self.inside(p) and all(n%STEP==0 for n in p) and d in VECTORS.values()
+                    for p,d in terminals),"端点越界、偏离网格或方向无效 "+net)
+        exits=self.exits & {plus(p,d) for p,d in terminals}
+        self.exits.difference_update(exits)
+        try:
+            tracks,taps,label=self._choose_tree(net,terminals)
+        except ValueError:
+            self.exits.update(exits)
+            raise
         # A junction dot alone does not bind the source wire groups. Send
         # the complete tree as one native object, with one net attribute.
-        paths=[corners(track,taps) for track in tracks]
-        result=wire(net,paths.pop(index),label)
+        # Preserve attachment order even if the label fits best on a branch.
+        trunk,*paths=[corners(track,taps) for track in tracks]
+        result=wire(net,trunk,label)
         if paths:
             result["branches"]=[[v for p in path for v in p] for path in paths]
         self.routes.append(result)

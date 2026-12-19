@@ -50,8 +50,9 @@ def bounds(part, shape):
 
 
 def text_width(value):
-    """Conservative width in sheet units at the native attribute size."""
-    return up(sum(9 if ord(ch) > 127 else 5 for ch in value))
+    """Budget for the default schematic font, rounding the full run to the grid."""
+    from .lettering import advance
+    return up(advance(value))
 
 
 def attributes(part, shape):
@@ -66,6 +67,8 @@ def attributes(part, shape):
         return [up(r)+5, y+2], [up(r)+5, y-11]
     if part.get("label_side") == "above":
         return [-up(-l), up(t)+15], [-up(-l), up(t)+2]
+    if part.get("label_side") == "below":
+        return [-up(-l), -up(-b)-12], [-up(-l), -up(-b)-25]
     # Some single-bank parts have a bounding box ending at the pin root.
     # Anchor their designator on the inner edge, clear of printed pin numbers.
     if sides == {"left"} and all(p[0] == l for p in pins_at(part, shape)):
@@ -167,12 +170,12 @@ def circuit(parts, rows, shapes, rails, angles):
     # for exactly one readable name and turns around the symbol attributes.
     def gap(a,k):
         common = nets(a)&nets(k)
-        longest = max((len(n) for n in common),default=0)
-        right = max((len(n) for n,p in zip(part(a)["pins"],pins(a))
+        longest = max((text_width(n) for n in common),default=0)
+        right = max((text_width(n) for n,p in zip(part(a)["pins"],pins(a))
                      if n and n not in common and n not in rails and p[2]=="right"),default=0)
-        left = max((len(n) for n,p in zip(part(k)["pins"],pins(k))
+        left = max((text_width(n) for n,p in zip(part(k)["pins"],pins(k))
                     if n and n not in common and n not in rails and p[2]=="left"),default=0)
-        power = max((len(n) for n,p in zip(part(a)["pins"],pins(a))
+        power = max((text_width(n) for n,p in zip(part(a)["pins"],pins(a))
                      if n in rails and p[2]=="right"),default=0)
         bridge=0
         # Leave room for a vertical shunt on the incoming net. Its branch
@@ -187,7 +190,7 @@ def circuit(parts, rows, shapes, rails, angles):
                 if other != k and len(pins(other))==2 and len(nets(other)&nets(a))==2:
                     pairs = connected(other,a)
                     if len(pairs)==2 and all(pin[2]=="right" for _,pin in pairs):
-                        bridge = max(bridge,5*max(map(len,nets(other)))+90)
+                        bridge = max(bridge,max(map(text_width,nets(other)))+90)
         parallel = len(common) > 1
         # Budget the full attribute and an incoming stub on the next part.
         name_at = attributes(part(a), shapes[part(a)["code"]])[1][0]
@@ -195,8 +198,8 @@ def circuit(parts, rows, shapes, rails, angles):
         incoming = max((text_width(n) for n,p in zip(part(k)["pins"],pins(k))
                         if n and n not in common and p[2]=="left"), default=0)
         needed = overhang + incoming + 20 if incoming else 0
-        return max(55, up(longest*5+20), up((right+left)*5+30), up(needed),
-                   5*power+40 if power else 0, 80 if parallel else 0, bridge)
+        return max(55, longest+20, right+left+30, up(needed),
+                   power+40 if power else 0, 80 if parallel else 0, bridge)
 
     previous = []
     for row in rows:
@@ -278,7 +281,7 @@ def circuit(parts, rows, shapes, rails, angles):
                     terminal,port = partners[0]
                     if terminal[2]=="top" and port[2] in ("left","right"):
                         sign = 1 if port[2]=="right" else -1
-                        span = max(50,max((5*len(n)+25 for n in nets(b)),default=0))
+                        span = max(50,max((text_width(n)+25 for n in nets(b)),default=0))
                         dx = port[0]+sign*span-terminal[0]
                         # Keep a bank of bypass elements clear of the signal
                         # branch. Centre the nearest one below its host.
@@ -301,7 +304,7 @@ def circuit(parts, rows, shapes, rails, angles):
                         aim(child,pins(child).index(upper[0]),"left")
                         part(child)["label_side"] = "above"
                         self_left=min(p[0] for p in pins(child))
-                        reach=up(max(len(n) for n in nets(child))*5+25)
+                        reach=max(map(text_width,nets(child)))+25
                         shift(child,upper[1][0]+reach-self_left-dx,
                               max(extents(i)[3] for i in previous)+30-dy)
                         bypass = [k for k in row if not nets(k)]
@@ -348,7 +351,7 @@ def circuit(parts, rows, shapes, rails, angles):
                 continue
             if any(net in nets(other) for other in keys if k!=other):
                 continue
-            room = up(len(net)*5+25)
+            room = text_width(net)+25
             if side=="left":
                 left.append(x-room)
             if side=="right":
@@ -362,6 +365,7 @@ def circuit(parts, rows, shapes, rails, angles):
 
 
 def arrange(parts, groups, rails, angles, shapes):
+    from .compact import refine
     blocks, seen, used = [],set(),{}
     for index,group in enumerate(groups):
         require(type(group) is list and len(group)==2,"功能区需要标题与成员")
@@ -380,7 +384,12 @@ def arrange(parts, groups, rails, angles, shapes):
             used[code]=shapes[code]
             p["group"]=index
         width,height=circuit(parts,rows,used,rails,angles)
-        blocks.append((title,keys,max(width,up(40+len(title)*14)),height))
+        width,height=refine(parts,rows,used,rails,width,height)
+        min_width = up(40+len(title)*14)
+        if min_width>width:
+            for k in keys:
+                parts[k]["at"][0] += snap((min_width-width)/2)
+        blocks.append((title,keys,max(width,min_width),height))
     require(seen == parts.keys(),"存在未分组器件")
 
     # Ordered shelf partition, minimizing height; allocate spare room to
@@ -405,13 +414,11 @@ def arrange(parts, groups, rails, angles, shapes):
     free = 560-best[len(blocks)][0]
     sparse = free >= 185 and len(rows) == 1 and len(blocks) > 1
     if sparse:
-        target = max(target, 930)
+        target = max(target, 850)
     top=755-(15 if sparse else snap(free/2))
     frames=[]
     for start,end,width,height in rows:
-        spare=min(1110-target, 0 if sparse else 50*(end-start))+target-width
-        if sparse:
-            height += 25
+        spare=min(1110-target, 0 if sparse else 30*(end-start))+target-width
         x=35+snap((1110-width-spare)/2)
         for i in range(start,end):
             title,keys,w,h=blocks[i]
@@ -426,14 +433,6 @@ def arrange(parts, groups, rails, angles, shapes):
     index = signal_index(parts, rails)
     panels = reference_panels(parts, used, frames, index) if sparse else []
     if sparse:
-        # Align the return row of separate banks when the slack permits it.
-        returns = [p for p in parts.values() if len(p["pins"]) == 2 and any(rails.get(n) == "AnalogGround"
-                   and pin[2] == "bottom" for n,pin in zip(p["pins"], pins_at(p,used[p["code"]])))]
-        if returns:
-            low = min(p["at"][1] for p in returns)
-            for p in returns:
-                if p["at"][1]-low <= 10:
-                    p["at"][1] = low
         # Centre the entire composition, including any reference tables.
         bottom = min(f["box"][1]-f["box"][3] for f in frames+panels)
         shift_y = max(205-bottom, snap((755-frames[0]["box"][1]-(bottom-185))/2))
