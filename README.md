@@ -10,7 +10,7 @@ CopperPact 算出需要 **48 W**，超出上限 **18 W**，会拒绝这项要求
 
 ## Quickstart
 
-已有器件外廓和机械约束时，可运行 [PCB 顶层初排与坐标复核](docs/pcb-place.md)。该步骤只生成和核对位置，尚需原生布线与工艺检查。
+有器件外廓和机械约束时，先做 [PCB 顶层初排与坐标复核](docs/pcb-place.md)。再按实际焊盘[优化位置和方向](docs/pcb-refine.md)，为选定连接[生成短线与成对过孔](docs/pcb-route.md)，并[检查隔离和制造约束](docs/pcb-rules.md)。这些离线工具不会直接修改工程，仍须核对原生读回、全板连通与工艺。
 
 在仓库根目录使用 Python 3.11+ 和 PowerShell。以下命令只用标准库，离线运行，无需模型或 EDA。
 

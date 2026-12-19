@@ -70,6 +70,12 @@ def parser():
     pcb = command("pcb-place", "离线初排 PCB 顶层器件或核对读回的原点坐标")
     pcb.add_argument("file")
     pcb.add_argument("--observed", action=Once, help="含输入摘要、单位和原点坐标的独立读回")
+    refine = command("pcb-refine", "按焊盘对优化顶层位置和方向")
+    refine.add_argument("spec")
+    refine.add_argument("points")
+    refine.add_argument("request")
+    command("pcb-route", "按优先级生成短线及获准的过孔候选").add_argument("file")
+    command("pcb-rules", "核对 PCB 制造约束与隔离带").add_argument("file")
     sync = command("pcb-check", "核对原理图物理引脚、PCB 网表和实际焊盘")
     sync.add_argument("source")
     sync.add_argument("board")
@@ -298,6 +304,16 @@ def main(argv=None):
             result = assess(read_request(args.file)[0], read_request(args.design)[0], args.drawing)
         elif args.command == "pcb-place":
             result = _placement(args)
+        elif args.command == "pcb-refine":
+            from .pcb_refine import refine
+            result = dict(refine(*(read_request(p)[0] for p in
+                                   (args.spec, args.points, args.request))), mode="preview")
+        elif args.command == "pcb-route":
+            from .pcb_route import route
+            result = route(read_request(args.file)[0])
+        elif args.command == "pcb-rules":
+            from .pcb_rules import check_rules
+            result = dict(check_rules(read_request(args.file)[0]), mode="offline")
         elif args.command == "pcb-check":
             from .pcb_check import compare_pads
             result = compare_pads(read_request(args.source)[0], read_request(args.board)[0])
