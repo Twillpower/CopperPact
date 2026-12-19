@@ -1,0 +1,28 @@
+{
+  "schema": "copperpact.expected.v1",
+  "project_id": "load-path",
+  "source": "P4 B pin assertions, docs/fragment.md and docs/p4.md frozen at b41940b",
+  "pins": {
+    "J1": ["C124379","DAC_BUF","I_SET","AGND","V_DIV","DUT_POS"],
+    "R1": ["C25810","DAC_BUF","SET_MID"],
+    "R2": ["C21190","SET_MID","I_SET"],
+    "R3": ["C21190","I_SET","AGND"],
+    "R4": ["C25805","DUT_POS","V_DIV"],
+    "R5": ["C25804","V_DIV","AGND"],
+    "U1": ["C5118858","DAC_BUF","DAC_BUF","DAC_RAW","AGND","I_SET","FB_NEG","GATE_DRIVE","AUX_12V"],
+    "J2": ["C124376","AUX_12V","AGND","DAC_RAW"],
+    "C1": ["C1591","AUX_12V","AGND"],
+    "R6": ["C21190","SH_HI","FB_NEG"],
+    "C2": ["C1591","GATE_DRIVE","FB_NEG"],
+    "R7": ["C22775","GATE_DRIVE","GATE"],
+    "R8": ["C17900","GATE","SH_HI"],
+    "J3": ["C8465","INPUT_POS","AGND"],
+    "F1": ["C27515","INPUT_POS","DUT_POS"],
+    "D1": ["C19229","DUT_POS","REV_OK"],
+    "K1": ["C53562","AUX_12V","COIL_LOW","LOAD_D","REV_OK"],
+    "D2": ["C2099","AUX_12V","COIL_LOW"],
+    "J4": ["C8465","COIL_LOW","AGND"],
+    "Q1": ["C3290688","GATE","LOAD_D","SH_HI"],
+    "R9": ["C2994645","SH_HI","AGND"]
+  }
+}

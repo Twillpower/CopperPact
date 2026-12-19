@@ -50,6 +50,21 @@ def parser():
     compare = command("compare", "复算同一项目的两份方案报告，比较器件和端点")
     compare.add_argument("before")
     compare.add_argument("after")
+    draw = command("draw", "默认离线预览，--approve 完整摘要才在真实 EDA 新建工程")
+    draw.add_argument("file")
+    draw.add_argument("--expected", required=True, action=Once)
+    draw.add_argument("--library", required=True, action=Once)
+    mode = draw.add_mutually_exclusive_group()
+    mode.add_argument("--approve", action=Once, help="按本次预览摘要新建独立工程")
+    mode.add_argument("--observed", action=Once, help="仅离线比较已有回读")
+    capture = command("capture", "真实 EDA 在副本重读手动保存版本")
+    capture.add_argument("folder")
+    capture.add_argument("--real-eda", action="store_true", required=True)
+    revise = command("revise", "离线预览局部移动，明确确认后仅在副本执行")
+    revise.add_argument("base")
+    revise.add_argument("current")
+    revise.add_argument("change")
+    revise.add_argument("--approve", action=Once)
     power = command("power", "给定单个持续工况，按显式上限计算")
     for key in ("voltage", "current", "max-voltage", "limit"):
         power.add_argument("--" + key, action=Once)
@@ -117,7 +132,29 @@ def watts(uw):
     return f"{whole}.{fraction:06}".rstrip("0").rstrip(".") + " W"
 
 
+def _draw(args):
+    from .contract import digest
+    from .sheet import prepare, design_check, verify
+    job = prepare(*(read_request(path)[0] for path in (args.file, args.expected, args.library)))
+    if args.observed is not None:
+        result = verify(job, read_request(args.observed)[0])
+        result["mode"] = "offline"
+    elif args.approve is not None:
+        from .drawing import draw
+        result = draw(job, args.approve)
+        result["mode"] = "eda"
+    else:
+        errors = design_check(job)
+        return dict(mode="preview", status="rejected" if errors else "review_required",
+                    input_sha256=digest(job), page=job["page"], changes=job["parts"], checks={"design_reference":errors},
+                    release_allowed=False)
+    result["status"] = "review_required" if result["consistent"] else "rejected"
+    return result
+
+
 def render(result):
+    if result.get("mode") in ("preview", "offline", "eda"):
+        return json.dumps(result, ensure_ascii=False, indent=2)
     if result.get("schema") in ("copperpact.plan.v1", "copperpact.comparison.v1"):
         lines = [f"CopperPact · {result['status']} · {result['project_id']} · 仅供评审"]
         for key in ("selected", "rail", "removed", "added", "changed", "direction", "retained", "nets"):
@@ -186,6 +223,19 @@ def main(argv=None):
         elif args.command == "compare":
             from .planning import compare
             result = compare(read_request(args.before)[0], read_request(args.after)[0])
+        elif args.command == "draw":
+            result = _draw(args)
+        elif args.command in ("capture", "revise"):
+            from .revision import revise, capture
+            try:
+                if args.command == "capture":
+                    result = capture(args.folder)
+                else:
+                    result = revise(args.base, args.current, read_request(args.change)[0], args.approve)
+            except (KeyError, TypeError, IndexError, AttributeError) as exc:
+                raise ValueError("工程记录不完整，不能确认局部移动") from exc
+            if "consistent" in result:
+                result.update(mode="eda", status="review_required" if result["consistent"] else "rejected")
         elif args.command == "power":
             result = _power(args)
         else:

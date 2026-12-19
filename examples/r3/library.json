@@ -1,0 +1,26 @@
+{
+  "schema": "copperpact.bindings.v1",
+  "source": "LCEDA 4.1.128.eafc08c8 2026-12-19, 2008c99538f3 and c6451ec12bde",
+  "parts": {
+    "C124378": {"name":"B-2100S04P-A110","device":"03f2d26dc66a4070bdf551926e792598","footprint":"55a1ecf332f24bc1b8208f936e198213","roles":["1","2","3","4"]},
+    "C8465": {"name":"WJ500V-5.08-2P","device":"ed83dade445541fd9e7b4ebd59966e33","footprint":"8968bbc397b14e199797e74eee3df70d","roles":["1","2"]},
+    "C99652": {"name":"CH340E","device":"41c7fb6d1ae347aab2d8e81f280312f1","footprint":"0410a7744ab64f6b9a8107a9b83504ef","roles":["UD+","UD-","GND","RTS#","CTS#","TNOW","VCC","TXD","RXD","V3"]},
+    "C2671345": {"name":"THVD1410DR","device":"971d948fd036426ca185ce6e83d6df9a","footprint":"2e6932429ae745aea190762fe65ff34b","roles":["R","RE#","DE","D","GND","A","B","VCC"]},
+    "C1591": {"name":"CL10B104KB8NNNC","device":"ac7072e4a0764739a31216c96ed3c9cc","footprint":"76d6c29a47804db487f8a92b2621751b","roles":["1","2"]},
+    "C124379": {"name":"B-2100S05P-A110","device":"c8ade3d632234d6d8115ad343498eb8e","footprint":"5674daca25334cc8852b80aa853eefb5","roles":["1","2","3","4","5"]},
+    "C25810": {"name":"0603WAF1802T5E","device":"d8dec8e40ded4251883ea949a4b1563f","footprint":"50b4943912284dab97752312e589e9e2","roles":["1","2"]},
+    "C21190": {"name":"0603WAF1001T5E","device":"18db11499a04403ba8c98e2f7a687fbc","footprint":"50b4943912284dab97752312e589e9e2","roles":["1","2"]},
+    "C25805": {"name":"0603WAF1103T5E","device":"9c2b4870625a4dff933f11f7f335c8e3","footprint":"50b4943912284dab97752312e589e9e2","roles":["1","2"]},
+    "C25804": {"name":"0603WAF1002T5E","device":"b948db94476e4027ac8953235755ec96","footprint":"50b4943912284dab97752312e589e9e2","roles":["1","2"]},
+    "C5118858": {"name":"TPA1882-SR","device":"bb134ed25dce45fe8827cb100d2367c8","footprint":"9a7a99f8efd1447bb8a97e5685d724e2","roles":["OutA","-InA","+InA","-Vs","+InB","-InB","OutB","+Vs"]},
+    "C124376": {"name":"B-2100S03P-A110","device":"8c5282bb0a03497ca34b12735e6b8dae","footprint":"28ec716cb96a485887b9d342b47ecf21","roles":["1","2","3"]},
+    "C22775": {"name":"0603WAF1000T5E","device":"5303080f43d74b41ae76fc5142aa97e5","footprint":"50b4943912284dab97752312e589e9e2","roles":["1","2"]},
+    "C17900": {"name":"1206W4F1003T5E","device":"809882fdcb0b4721afd7ad5878891b17","footprint":"5a1c051c2d374964995f659053b54f02","roles":["1","2"]},
+    "C27515": {"name":"0451004.MRL","device":"2ddd4ed0c1a84e6f9f23e60ac988a24c","footprint":"1350122e05e84d619724a0707a7112af","roles":["1","2"]},
+    "C19229": {"name":"SS510C_C19229","device":"31be01e195a148f5a9c04277f79b876b","footprint":"2e97f583b2464164a345cc6e6d3d8522","roles":["A","K"]},
+    "C53562": {"name":"HF32F-G/012-HS","device":"b39a5165ee0e46cda9807d1e5f61a07f","footprint":"5a53fb0b353d4832b9a8178737e47fd7","roles":["1","2","3","4"]},
+    "C2099": {"name":"1N4148W_C2099","device":"cc177f77cdbb4d55be609cd6dac3e37f","footprint":"eabc9173c4664f8a90fe92f757e4228f","roles":["K","A"]},
+    "C3290688": {"name":"IXTH75N10L2","device":"b5561cb514c44197a7979f6d815fa67e","footprint":"2229d186f8e841f8b808acff911ea7e9","roles":["G","D","S"]},
+    "C2994645": {"name":"HoLLR2512-3W-50mR-1%","device":"51ab66b6543a444c88a44b56a8dcd0a3","footprint":"b15d4863fc924a87919623957e5a7d1a","roles":["1","2"]}
+  }
+}

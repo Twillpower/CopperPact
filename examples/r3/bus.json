@@ -1,0 +1,23 @@
+{
+  "schema": "copperpact.layout.v2",
+  "planning": {
+    "schema": "copperpact.planning.v1",
+    "request": {"schema": "copperpact.request.v2", "project_id": "bus-link", "name": "串行转换接口",
+      "turns": ["USB 转 RS485，USB 供电，两线半双工，非隔离，115200 波特，自动方向控制，外部终端电阻"]},
+    "parameters": {"mv": 5000, "logic_mv": 5000, "available_ma": 150,
+      "allocations_ma": {"bridge": 35, "line": 80}, "resources": {}}
+  },
+  "placement": {"bridge":"U1","bridge.bypass":"C1","bridge.aux":"C2","line":"U2","line.bypass":"C3"},
+  "boundary": {
+    "upstream":["J1","C124378",["usb.vbus","in.dm","in.dp","usb.gnd"]],
+    "field":["J2","C8465",["out.a","out.b"]]
+  },
+  "layout": {
+    "sections": [
+      ["USB 接口与串行转换", [["upstream","bridge"],["bridge.bypass","bridge.aux"]]],
+      ["总线收发与外部端子", [["line","field"],["line.bypass"]]]
+    ],
+    "rails": {"POWER":"Power","GROUND":"AnalogGround"},
+    "rotation": {"upstream":180,"bridge.bypass":270,"bridge.aux":270,"line.bypass":270}
+  }
+}

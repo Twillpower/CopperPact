@@ -28,6 +28,7 @@ class InstalledTests(unittest.TestCase):
             if action == "install":
                 wheel, = base.glob("*.whl")
                 with zipfile.ZipFile(wheel) as z:
+                    self.assertIn("copperpact/sheet.js", z.namelist())
                     self.assertTrue(all(p.startswith("copperpact/") or ".dist-info/" in p
                                         for p in z.namelist()))
                 options.append(str(wheel))
@@ -63,5 +64,32 @@ class InstalledTests(unittest.TestCase):
         self.assertEqual(json.loads(run(5, "preview", saved_plan, "--json").stdout), json.loads(planned.stdout))
         diff = run(5, "compare", saved_plan, saved_plan, "--json")
         self.assertEqual(json.loads(diff.stdout)["nets"], {})
+        # Use a new topology with no modules, coordinates, or example files.
+        doc = dict(schema="copperpact.sheet.v2", project_id="plain", name="Pair", source="mock",
+                   parts={"x":["P1","C1"], "y":["P2","C1"]},
+                   nets={"test":["x.1","y.1"]}, nc=[])
+        lib = dict(schema="copperpact.bindings.v1", source="mock",
+                   parts={"C1":dict(name="point", roles=["1"], device="1"*32, footprint="2"*32)})
+        expected = dict(schema="copperpact.expected.v1", project_id="plain", source="hand",
+                        pins={"P1":["C1","TEST"], "P2":["C1","TEST"]})
+        for filename, data in [("sheet",doc), ("lib",lib), ("expected",expected)]:
+            (work / filename).write_text(json.dumps(data), encoding="utf8")
+        preview = run(5,"draw","sheet","--library","lib","--expected","expected","--json")
+        self.assertEqual(len(json.loads(preview.stdout)["page"]["frames"]), 1)
+        # Exercise packaged code lookup from a neutral directory without a client.
+        bootstrap = """
+import sys
+sys.path.insert(0, sys.argv.pop(1))
+from copperpact.drawing import files
+from copperpact.revision import translate
+assert 'sch_SourcePin' in files('copperpact').joinpath('sheet.js').read_text('utf8')
+obs = dict(parts=[dict(ref="P8", primitive="sense", at=[80,110], points=[[90,110]], pins=["IN"])],
+           wires=[dict(id="sample", line=[120,110,90,110], net="IN")])
+after, moves = translate(obs, {"P8":[85,110]})
+assert after["wires"] == [dict(id="sample", line=[120,110,95,110], net="IN")]
+assert moves[0]["wires"][0]["old"] == [120,110,90,110]
+"""
+        subprocess.run([sys.executable, "-I", "-B", "-S", "-c", bootstrap, str(target)],
+                       cwd=work, env=env, check=True, timeout=20)
         run(6, "design", "not-opened")
         run(6, "schematic", "not-opened")

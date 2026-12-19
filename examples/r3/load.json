@@ -1,0 +1,58 @@
+{
+  "schema": "copperpact.sheet.v2",
+  "project_id": "load-path",
+  "name": "恒流负载 · 控制与功率通路",
+  "source": "P4 B topology, 30 W class, review only",
+  "parts": {
+    "monitor": ["J1","C124379"],
+    "scale": ["R1","C25810"],
+    "trim": ["R2","C21190"],
+    "lower": ["R3","C21190"],
+    "sense_hi": ["R4","C25805"],
+    "sense_lo": ["R5","C25804"],
+    "control": ["J2","C124376"],
+    "bypass": ["C1","C1591"],
+    "loop": ["U1","C5118858"],
+    "feedback": ["R6","C21190"],
+    "comp": ["C2","C1591"],
+    "input": ["J3","C8465"],
+    "fuse": ["F1","C27515"],
+    "reverse": ["D1","C19229"],
+    "switch": ["K1","C53562"],
+    "flyback": ["D2","C2099"],
+    "drive": ["J4","C8465"],
+    "gate_r": ["R7","C22775"],
+    "pull": ["R8","C17900"],
+    "sink": ["Q1","C3290688"],
+    "shunt": ["R9","C2994645"]
+  },
+  "nets": {
+    "INPUT_POS": ["input.1","fuse.1"],
+    "DUT_POS": ["fuse.2","reverse.1","monitor.5","sense_hi.1"],
+    "REV_OK": ["reverse.2","switch.4"],
+    "LOAD_D": ["switch.3","sink.2"],
+    "SH_HI": ["sink.3","shunt.1","pull.2","feedback.1"],
+    "COIL_LOW": ["drive.1","switch.2","flyback.2"],
+    "AUX_12V": ["control.1","bypass.1","loop.8","switch.1","flyback.1"],
+    "DAC_RAW": ["control.3","loop.3"],
+    "DAC_BUF": ["loop.1","loop.2","scale.1","monitor.1"],
+    "SET_MID": ["scale.2","trim.1"],
+    "I_SET": ["trim.2","lower.1","monitor.2","loop.5"],
+    "V_DIV": ["sense_hi.2","sense_lo.1","monitor.4"],
+    "FB_NEG": ["loop.6","feedback.2","comp.2"],
+    "GATE_DRIVE": ["loop.7","comp.1","gate_r.1"],
+    "GATE": ["gate_r.2","pull.1","sink.1"],
+    "AGND": ["input.2","shunt.2","drive.2","bypass.2","control.2","loop.4","lower.2","sense_lo.2","monitor.3"]
+  },
+  "nc": [],
+  "layout": {
+    "sections": [
+      ["设定与电压取样", [["monitor","scale","trim","lower"],["sense_hi","sense_lo"]]],
+      ["恒流控制与环路补偿", [["control","loop","feedback"],["bypass","comp"]]],
+      ["功率输入与继电器", [["input","fuse","reverse","switch"],["drive","flyback"]]],
+      ["栅极驱动与分流取样", [["gate_r","sink","shunt"],["pull"]]]
+    ],
+    "rails": {"AGND":"AnalogGround","AUX_12V":"Power"},
+    "rotation": {"bypass":270,"pull":270,"reverse":180,"shunt":270}
+  }
+}

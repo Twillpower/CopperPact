@@ -25,14 +25,15 @@ def require(condition, message):
 
 
 class Project:
-    def __init__(self):
+    def __init__(self, *, drawing=False):
         self.exe = shutil.which("lceda-pro.exe")
         require(self.exe, "找不到 lceda-pro.exe")
         root = Path.cwd() / "runs"
         root.mkdir(exist_ok=True)
         require(root.resolve() == root, "runs 不可为外部链接")
-        self.folder = Path(tempfile.mkdtemp(dir=root, prefix="lookup-"))
-        self.path = self.folder / "LibraryProbe" / "LibraryProbe.eprj3"
+        self.folder = Path(tempfile.mkdtemp(dir=root, prefix="drawing-" if drawing else "lookup-"))
+        name = "Circuit" if drawing else "LibraryProbe"
+        self.path = self.folder / name / (name + ".eprj3")
         self.sid = None
 
     def call(self, *args):
@@ -47,16 +48,20 @@ class Project:
                 f"{action} 失败，请检查连接和授权")
         return data["value"]
 
-    def initialize(self):
+    def check_host(self):
         info = self.call("doctor")
         require(all(info.get(k) for k in ("connected", "versionMatch", "resultChannel")), "CLI 未就绪")
         require(self.call("mode", "query")["mode"] == "HALF_OFFLINE", "需本机半离线模式")
+        return info["bridgeVersion"]
+
+    def initialize(self):
+        version = self.check_host()
         self.path.parent.mkdir()
         # 只在首次打开前写空索引。图页、库及图元完全交给客户端管理。
-        self.path.write_text(json.dumps({"name": "LibraryProbe", "format": "folder", "profile": {
+        self.path.write_text(json.dumps({"name": self.path.stem, "format": "folder", "profile": {
             k: {} for k in ("boards", "schematics", "sheets", "pcbs", "panels", "blockSymbols",
                             "simSchematics", "simulations")}, "config": {}}), encoding="utf8")
-        return info["bridgeVersion"]
+        return version
 
     def sessions(self):
         return {str(s["sessionId"]): s for s in self.call("session", "list")}

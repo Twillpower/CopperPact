@@ -22,3 +22,9 @@ jobs:
       # No credentials, EDA or historical checkout required.
       - name: Unit and CLI tests
         run: python -B -X utf8 -S -m unittest discover -s tests -v
+
+      - name: Independent drawing inputs
+        run: python -B -X utf8 -S -m unittest regression.test_drawings -v
+
+      - name: Simulated schematic editor moves
+        run: node regression/move_adapter.mjs

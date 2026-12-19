@@ -1,0 +1,14 @@
+{
+  "schema": "copperpact.expected.v1",
+  "project_id": "bus-link",
+  "source": "CH340E MSOP10 top view, SLLSEY3E D, boundary assignments 2026-12-19",
+  "pins": {
+    "J1": ["C124378","power","usb.dm","usb.dp","ground"],
+    "U1": ["C99652","usb.dp","usb.dm","ground",null,null,"uart.enable","power","uart.tx","uart.rx","bridge.v3"],
+    "C1": ["C1591","power","ground"],
+    "C2": ["C1591","bridge.v3","ground"],
+    "U2": ["C2671345","uart.rx","uart.enable","uart.enable","uart.tx","ground","rs485.a","rs485.b","power"],
+    "C3": ["C1591","power","ground"],
+    "J2": ["C8465","rs485.a","rs485.b"]
+  }
+}
