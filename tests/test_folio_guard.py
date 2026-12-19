@@ -37,7 +37,8 @@ def _fixture():
         profile["sheets"][uid] = dict(title=name, uuid=uid, schematic_uuid="S", zIndex=i, version="1")
         texts = [("title",name), ("review","Review only"), ("note",notes[i-1]),
                  ("label","01   Bias"), ("index","LINK")]
-        job["layout"].append(dict(texts=[[30, 500+j*20, text, 10, "#222"] for j, (_, text) in enumerate(texts)]))
+        job["layout"].append(dict(units=[dict(unit=unit,at=[40,120],pins=[dict(number=suffix,at=[90,120])])],
+                                  texts=[[30, 500+j*20, text, 10, "#222"] for j, (_, text) in enumerate(texts)]))
         lines = [_line("DOCHEAD", None, docType="SYMBOL", uuid="lib"),
                  _line("PART", "lib", title="Half"),
                  _line("DOCHEAD", None, docType="SCH_PAGE", uuid=uid, updateTime=10,
@@ -47,8 +48,8 @@ def _fixture():
                  _line("ATTR", "ref", parentId="sym", key="Designator", value="X7"),
                  _line("ATTR", "uid", parentId="sym", key="Unique ID", value="same"),
                  _line("WIRE", "wire", locked=False),
-                 _line("LINE", "segment", lineGroup="wire", startX=50, endX=90),
-                 _line("ATTR", "tag", parentId="wire", key="NET", value="LINK", locked=False)]
+                 _line("LINE", "segment", lineGroup="wire", startX=50, endX=90, startY=120, endY=120),
+                 _line("ATTR", "tag", parentId="wire", key="NET", x=65, y=120, value="LINK", locked=False)]
         for j, (key, text) in enumerate(texts):
             lock = {} if key == "label" else dict(locked=False)
             lines.append(_line("TEXT", key, x=30, y=500+j*20, rotation=0,

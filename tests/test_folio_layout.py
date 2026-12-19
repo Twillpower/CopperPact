@@ -90,6 +90,29 @@ def _pairs(pairs):
 
 
 class FolioLayoutTests(unittest.TestCase):
+    def test_long_index_reserves_complete_lines(self):
+        from copperpact.folio_layout import _page
+        job = prepare(*_pairs([("A","B"),("A","B")]))
+        index = {f"BUS_{n:02d}":[1,3,19,38] for n in range(24)}
+        sheet = _page(job,job["pages"][0],1,index)
+        rows = [row for row in sheet["texts"] if row[2].startswith("跨页")]
+        self.assertGreater(len(rows),1)
+        self.assertTrue(all(len(row[2])*5+10 <= 1080 for row in rows))
+        self.assertEqual([x for row in rows for x in row[2][6:].split("     ")],
+                         [k+"  03/19/38" for k in index])
+        self.assertLess(max(y for _,y,_,_ in sheet["frames"]),min(row[1] for row in rows)-10)
+        with self.assertRaisesRegex(ValueError,"索引太长"):
+            _page(job,job["pages"][0],1,{"Q"*240:[1,3]})
+
+    def test_bottom_contact_body_clearance(self):
+        from copperpact.folio_layout import _cell
+        job = prepare(*_pairs([("A","B"),("A","B")]))
+        geo = job["library"]["C47"]["geometry"]
+        geo["bodyBBox"].update(minY=-20,maxY=0)
+        for i,p in enumerate(geo["pins"]):
+            p.update(x=i*10,y=-20,length=20,side="bottom")
+        self.assertGreater(_cell(job,"T1")["anchor"][1]-12,20)
+
     def setUp(self):
         project = self.enterContext(patch.object(host, "Project"))
         self.addCleanup(project.assert_not_called)

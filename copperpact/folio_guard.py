@@ -7,9 +7,9 @@ import re
 
 from .contract import decode, digest, fields, string
 from .folio import verify
+from .folio_wires import inspect_wires, saved_groups, text_conflicts
 from .lettering import advance
 from .native_locks import lock_report
-from .pageguard import page_groups
 from .sheet import ensure
 from .workspace import files_of, fingerprint, run_folder
 
@@ -108,7 +108,7 @@ def _snapshot(root, job, receipt):
             ensure(number not in groups and row["uuid"] == uid and row["title"] == title and
                    row["schematic_uuid"] == receipt["schematic"] and row["zIndex"] == number,
                    "图页身份、顺序或名称变化 " + title)
-            groups[number] = page_groups(raw, uid)
+            groups[number] = saved_groups(raw, uid)
             meta = groups[number]["META"]["META"][1]
             ensure(meta["schematic"] == receipt["schematic"] and meta["title"] == title and
                    meta["zIndex"] == number, "图页元数据不符 " + title)
@@ -182,9 +182,10 @@ def _kind(job, number, group, owner):
 
 def _inspect(job, receipt, originals, current, strict, conflicts):
     dependencies = _impact(job, receipt)
-    pages, changes, targets = [], [], {}
+    pages, changes, targets, wire_analysis = [], [], {}, []
     for number, uid in enumerate(receipt["ids"], 1):
         old, new = originals[number], current[number]
+        offset = len(changes)
         states = lock_report(new)["states"]
         before = lock_report(old)["states"]
         texts, protected = [], []
@@ -218,9 +219,17 @@ def _inspect(job, receipt, originals, current, strict, conflicts):
                         kind=role, locked=locked, lock_state=state, editable=editable)
             texts.append(text)
             targets[number,key] = text
+        locked = {owner for owner,state in before.items() if state=="locked"}
+        analysis = inspect_wires(job,receipt,number,old,new,locked,changes[offset:],dependencies[2])
+        if analysis is not None:
+            wire_analysis.append(analysis)
+            if "error" in analysis:
+                conflicts.append(analysis["error"])
+        if not analysis or "error" not in analysis:
+            text_conflicts(new, protected, texts)
         pages.append(dict(number=number, id=uid, name=job["pages"][number-1]["name"],
                           texts=texts, protected=protected, locks=states))
-    return pages, changes, targets
+    return pages, changes, targets, wire_analysis
 
 
 def _propose(changes, targets, conflicts):
@@ -234,7 +243,9 @@ def _propose(changes, targets, conflicts):
             string(value)
         ensure((number,key) not in approved and before != after and after.isprintable(), "重复或无效的改字提案")
         target = targets.get((number,key))
-        if not target or not target["editable"] or before != target["text"]:
+        if target and target.get("wire_conflicts"):
+            conflicts.append(f"图页 {number} 说明与手改或锁定导线相交 {key}")
+        elif not target or not target["editable"] or before != target["text"]:
             conflicts.append(f"图页 {number} 目标受保护、不存在或原文已变化 {key}")
         elif (advance(after) > advance(before) or
               (target["kind"] == "group" and (not after.startswith(before[:5]) or not after[5:].strip()))):
@@ -261,14 +272,14 @@ def _review(base, current, changes, approval, result, strict):
     original_sha, fixed, originals = _snapshot(base, job, receipt)
     ensure(original_sha == report["project_sha256"], "基线工程已改变")
     current_sha, metadata, snapshot = _snapshot(current, job, receipt)
-    stamp = digest(dict(schema="copperpact.folio.guard.v1", report=digest(report),
+    stamp = digest(dict(schema="copperpact.folio.guard.v2", report=digest(report),
                         current=current_sha, changes=changes, strict=strict))
     if approval is not None:
         ensure(changes is not None and approval == stamp, "批准摘要与当前工程或提案不符")
     conflicts = []
     if fixed != metadata:
         conflicts.append("人工副本的工程配置、文档或原生库变化")
-    pages, protected, targets = _inspect(job,receipt,originals,snapshot,strict,conflicts)
+    pages, protected, targets, wire_analysis = _inspect(job,receipt,originals,snapshot,strict,conflicts)
     approved = _propose(changes, targets, conflicts) if changes is not None else {}
     phase = "inventory" if changes is None else ("preview" if approval is None else "approved")
     saved_sha = None
@@ -288,6 +299,7 @@ def _review(base, current, changes, approval, result, strict):
     return dict(mode="offline", phase=phase, project_id=job["project_id"], input_sha256=stamp,
                 base_sha256=original_sha, current_sha256=current_sha, result_sha256=saved_sha,
                 pages=pages, changes=changes or [], protected=protected, conflicts=conflicts,
+                wire_analysis=wire_analysis,
                 status="rejected" if conflicts else "review_required", consistent=not conflicts,
                 can_apply=not conflicts and phase=="approved", release_allowed=False)
 

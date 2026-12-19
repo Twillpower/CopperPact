@@ -56,6 +56,12 @@ def _cell(job, unit):
         bottom, top = min(bottom, end_y), max(top, end_y)
         pins.append(dict(number=n, name=p.get("pinName"), x=x, y=y, net=net,
                          end=[end_x,end_y], angle=0 if dx else 90))
+    # Some libraries return only the pin envelope for a bottom-entry symbol.
+    # Keep the value above its inward pin ends, with room for a body there.
+    if pins and all(p["side"] == "bottom" for p in geo["pins"]):
+        inner = max(p["y"] + _point(p.get("length", 0)) for p in geo["pins"])
+        if inner >= top:
+            top = inner + max(20, box["maxY"] - box["minY"])
     width = max(_width(bound["name"]), _width(unit), 36)
     # Reserve a separate strip for rendered designator and dynamic value.
     anchor = _grid(max(left, min(box["minX"], right-width)))
@@ -175,6 +181,22 @@ def _route(cells):
                         break
 
 
+def _index_lines(index, order):
+    """Wrap only between entries, preserving complete destinations."""
+    lines = []
+    for net, dest in sorted(index.items()):
+        if order not in dest:
+            continue
+        item = net + "  " + "/".join(f"{n:02d}" for n in dest if n != order)
+        if lines and _width(lines[-1] + "     " + item) <= 1080:
+            lines[-1] += "     " + item
+        else:
+            line = "跨页    " + item
+            _check(_width(line) <= 1080, "单条跨页索引太长，请缩短网名或减少目标图页")
+            lines.append(line)
+    return lines
+
+
 def _page(job, page, order, index):
     name = page["name"]
     _check(re.fullmatch(r"[\w +()-]{1,48}", name) is not None, "图页名称应由文字、数字与安全分隔符组成")
@@ -219,9 +241,11 @@ def _page(job, page, order, index):
                         texts.append([40+800*(j%2),floor+20*((len(routes)-1)//2-j//2),route,11,"#235E77"])
     else:
         height,_,rows = _blocks(groups)
-        _check(height<=735-floor, name+" 的分组超过页面高度，请拆页")
-        extra = min(95, (735-floor-height)//len(rows))
-        y = 735-(735-floor-height-len(rows)*extra)//2
+        entries = _index_lines(index, order)
+        ceiling = 735 - max(0, len(entries)-1)*16
+        _check(height<=ceiling-floor, name+" 的分组超过页面高度，请拆页")
+        extra = min(95, (ceiling-floor-height)//len(rows))
+        y = ceiling-(ceiling-floor-height-len(rows)*extra)//2
         seq = 0
         for h,w,row in rows:
             h += extra
@@ -248,12 +272,8 @@ def _page(job, page, order, index):
                 rails.extend(_rails(local,shared))
                 cells.extend(local)
             y -= h+10
-        shared = [f"{net}  {'/'.join('%02d'%i for i in dest if i!=order)}"
-                  for net,dest in sorted(index.items()) if order in dest]
-        if shared:
-            line = "跨页    " + "     ".join(shared)
-            _check(_width(line)<=1080, name+" 的跨页索引太长")
-            texts.append([35,754,line,10,"#235E77"])
+        for n, line in enumerate(entries):
+            texts.append([35,754-16*n,line,10,"#235E77"])
     for cell in cells:
         l,b,r,t = cell["bounds"]
         x,y = cell["at"]

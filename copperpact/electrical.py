@@ -1,4 +1,4 @@
-"""Bounded DC and timing checks against an independent physical pin ledger."""
+"""Bounded static, load-step and sequencing checks against a physical pin ledger."""
 from fractions import Fraction as F
 from itertools import product
 import re
@@ -79,7 +79,184 @@ def _actual(folder, design, values):
     return evidence,stamp
 
 
-def _evaluate(rule, values, rails, parts):
+def _rail_budget(rule, values, rails, returns, parts):
+    """Estimated envelope at the load, using only caller-supplied upper bounds."""
+    required = ("id kind source rail load return_load capacitors derating_ppm min_cap_nf "
+                "supply_uohm return_uohm load_ma esr_uohm esl_ph rise_ns fall_ns "
+                "response_ns static_uv transient_uv").split()
+    fields(rule, set(required) | ({"ripple_peak_uv","dc_max_ma"} & rule.keys()))
+    name = rule["rail"]
+    string(name)
+    ensure(name in rails, "缺少负载所用的反馈电源")
+    ground = returns[name]
+    supply = _names(rule["load"])
+    returns_to_source = _names(rule["return_load"])
+
+    def owners(endpoints, target):
+        ensure(all(_net(parts, endpoint)==target for endpoint in endpoints), "负载脚网络不符 " + target)
+        return {endpoint.partition(".")[0] for endpoint in endpoints}
+
+    loads = owners(supply, name)
+    ensure(loads == owners(returns_to_source, ground) and loads.isdisjoint(values),
+           "负载供回路径对象不一致或与参数元件重复")
+    raw = F(0)
+    for ref in _names(rule["capacitors"]):
+        ensure(ref in values and values[ref]["unit"]=="nF", "缺少电容量 " + ref)
+        ensure(set(parts[ref]["pins"].values())=={name,ground}, "储能电容接线不符 " + ref)
+        raw += _limits(values[ref])[0]
+    effective = raw * (1 - _num(rule["derating_ppm"], 0, PPM-1)/PPM)
+    low, high = _interval(rule["load_ma"])
+    ensure(high > low, "负载阶跃应大于零")
+    step = high - low
+    dc = _num(rule["dc_max_ma"],1) if "dc_max_ma" in rule else high
+    ensure(dc>=high, "静态最大电流未覆盖负载阶跃")
+    drop = dc * (_num(rule["supply_uohm"]) + _num(rule["return_uohm"])) / 1000
+    lo, hi = rails[name]
+    lo -= drop  # No credit for wiring drop when testing the upper voltage limit.
+    esr = step * _num(rule["esr_uohm"],1) / 1000
+    inductance = _num(rule["esl_ph"],1)
+    response = rule["response_ns"]
+    ensure(type(response) is list and len(response)==2, "分别给出加载和卸载响应时间")
+
+    def excursion(edge, recovery):
+        # mA*pH/ns = µV and mA*ns/nF = mV. The maximum slope and
+        # full-step charge bounds are independent for each direction.
+        spike = step * inductance / _num(edge,1)
+        charge = step * _num(recovery,1) * 1000 / effective
+        return spike, charge, esr + spike + charge
+
+    rising, deficit, dip = excursion(rule["rise_ns"], response[0])
+    falling, surplus, peak = excursion(rule["fall_ns"], response[1])
+    ripple = _num(rule.get("ripple_peak_uv",0))
+    lowest, highest = lo - dip - ripple, hi + peak + ripple
+    nominal_low, nominal_high = _interval(rule["static_uv"])
+    pulse_low, pulse_high = _interval(rule["transient_uv"])
+    ensure(nominal_low>0 and pulse_low>0, "电压下限应大于零")
+    return {
+        "effective_nf":effective, "drop_uv":drop, "step_ma":step, "esr_uv":esr,
+        "rise_esl_uv":rising, "fall_esl_uv":falling,
+        "deficit_uv":deficit, "surplus_uv":surplus,
+        "dip_uv":dip, "overshoot_uv":peak, "ripple_peak_uv":ripple,
+        "static_min_uv":lo, "static_max_uv":hi,
+        "transient_min_uv":lowest, "transient_max_uv":highest,
+    }, {
+        "capacitance_nf":effective-_num(rule["min_cap_nf"],1),
+        "static_low_uv":lo-nominal_low, "static_high_uv":nominal_high-hi,
+        "transient_low_uv":lowest-pulse_low, "transient_high_uv":pulse_high-highest,
+    }
+
+
+def _transfer(item, paths, parts, values, load):
+    fields(item, ("primary backup pre_uv backup_uv minimum_uv path_uohm current_ma "
+                  "capacitors derating_ppm gap_ns esr_uohm reserve_uv").split())
+    def owners(pair):
+        return {pin.partition(".")[0] for pin in pair}
+
+    muxes = owners(paths["feed"]) & owners(paths["fault"])
+    ensure(len(muxes)==1, "保持供电和源状态需要指向同一选择器")
+    selector, = muxes
+    feed = _net(parts,paths["feed"][0])
+    ground = _net(parts,paths["return"][0])
+    ensure(ground in parts[selector]["pins"].values(), "切换器回流未接通")
+    nets = {_net(parts, pair[0]) for pair in paths.values()}
+    sources = set()
+    for role in ("primary","backup"):
+        pair = _names(item[role])
+        devices = owners(pair)
+        ensure(len(pair)==2 and len(devices)==2 and selector in devices, "切换器输入端点不符")
+        net = _net(parts,pair[0])
+        ensure(net==_net(parts,pair[1]) and net not in nets, "两路输入必须独立且接通")
+        nets.add(net)
+        sources.update(devices-{selector})
+    ensure(len(sources)==2, "主备输入共用源器件")
+    cap = F(0)
+    for ref in _names(item["capacitors"]):
+        ensure(values[ref]["unit"]=="nF" and set(parts[ref]["pins"].values())=={feed,ground},
+               "输出切换电容归属错误 " + ref)
+        cap += _limits(values[ref])[0]
+    cap *= 1-_num(item["derating_ppm"],0,PPM-1)/PPM
+    current = _num(item["current_ma"],1)
+    target = _num(item["minimum_uv"],1)
+    path = current*_num(item["path_uohm"],1)/1000
+    step = current*_num(item["esr_uohm"],1)/1000
+    gap = current*_num(item["gap_ns"],1)*1000/cap
+    extra = _num(item["reserve_uv"])
+    trough = _num(item["pre_uv"],1)-path-gap-step-extra
+    after = _num(item["backup_uv"],1)-path-extra
+    return (dict(buffer_nf=cap, path_drop_uv=path, gap_drop_uv=gap, esr_drop_uv=step,
+                 transfer_min_uv=trough, backup_min_uv=after),
+            dict(transfer_uv=trough-target, backup_uv=after-target,
+                 current_budget_mw=current*target/PPM-load))
+
+
+def _hold_up(rule, timings, parts, values):
+    """Start the energy clock at input failure, before the common fault event."""
+    keys = ("id kind source sequence paths detect_max_us reset_max_us stop_us "
+            "reset_lead_us discharge_us hold_min_us load_max_mw limit_mw usable_uj").split()
+    fields(rule, keys + (["transfer"] if "transfer" in rule else []))
+    string(rule["sequence"])
+    ensure(rule["sequence"] in timings, "应先给出关断时序")
+    sequence, periods = timings[rule["sequence"]]
+    paths = rule["paths"]
+    fields(paths, ("feed","return","fault","reset","stop"))
+    nets = set()
+    endpoints = {}
+    for role, pair in paths.items():
+        ensure(len(_names(pair))==2, "保持路径应给出两个端点")
+        endpoints[role] = {p.partition(".")[0] for p in pair}
+        ensure(len(endpoints[role])==2, "保持路径应跨接两个物理对象 " + role)
+        net = _net(parts, pair[0])
+        ensure(net==_net(parts, pair[1]) and net not in nets, "冗余或断开的保持路径 " + role)
+        nets.add(net)
+    controllers = endpoints["feed"] & endpoints["return"] & endpoints["stop"]
+    ensure(len(controllers)==1, "供电、回流与关断请求必须指向同一时序控制器")
+    controller, = controllers
+    controller_pins = list(parts[controller]["pins"].values())
+    ground = _net(parts, paths["return"][0])
+    for rail, path in sequence["paths"].items():
+        controls = {_net(parts, p) for edge in path for p in edge
+                    if p.partition(".")[0]==controller}
+        ensure(len(controls)>=2, "时序控制器缺使能或状态路径 " + rail)
+        nets.update(controls)
+    for ref in (sequence["blank"], *sequence["delays"]):
+        terminals = set(parts[ref]["pins"].values())
+        ensure(len(terminals)==2 and ground in terminals and None not in terminals and
+               (terminals & nets)=={ground}, "定时电容回流或网络不符 " + ref)
+        timing_net, = terminals - {ground}
+        ensure(controller_pins.count(timing_net)==1, "定时电容未接独立控制脚 " + ref)
+        nets.update(terminals)
+
+    first, last = _interval(rule["stop_us"])
+    reset = _num(rule["reset_max_us"])
+    start = _num(rule["detect_max_us"]) + last
+    load = _num(rule["load_max_mw"],1)
+    discharge = rule["discharge_us"]
+    down = sequence["down"]
+    fields(discharge, down)
+    margins = {"reset_lead_us":first-reset-_num(rule["reset_lead_us"],1)}
+    # A delay between two starts is used between the same two stops in
+    # reverse. The last rail has no such delay and needs extra hold time.
+    for rail, (shortest, _) in zip(down[:-1], reversed(periods)):
+        margins["discharge_us."+rail] = shortest - _num(discharge[rail],1)
+    disable = start + sum(longest for _,longest in periods)
+    duration = disable + _num(discharge[down[-1]],1)
+    energy = load * duration / 1000  # mW * µs -> µJ
+    margins.update(hold_us=_num(rule["hold_min_us"])-duration,
+                   power_mw=_num(rule["limit_mw"])-load,
+                   energy_uj=_num(rule["usable_uj"])-energy)
+    results = {
+        "reset_lead_us":first-reset, "shutdown_start_max_us":start,
+        "last_disable_max_us":disable, "required_hold_us":duration,
+        "required_energy_uj":energy,
+    }
+    if "transfer" in rule:
+        measured, limits = _transfer(rule["transfer"], paths, parts, values, load)
+        results.update(measured)
+        margins.update(limits)
+    return results, margins
+
+
+def _evaluate(rule, values, rails, parts, returns, timings):
     """Integers at the boundary, exact rationals for every acceptance decision."""
     kind = rule["kind"]
     def schema(keys):
@@ -94,6 +271,10 @@ def _evaluate(rule, values, rails, parts):
         string(rule["rail"])
         ensure(rule["rail"] in rails, "未声明受监控电源")
         return rails[rule["rail"]]
+    if kind=="rail_budget":
+        return _rail_budget(rule, values, rails, returns, parts)
+    if kind=="hold_up":
+        return _hold_up(rule, timings, parts, values)
     if kind=="feedback":
         schema("rail sense return top bottom reference_uv bias_na window_uv")
         name, sense, ground = (rule[k] for k in ("rail","sense","return"))
@@ -110,6 +291,7 @@ def _evaluate(rule, values, rails, parts):
         bias_uv = _num(rule["bias_na"])*b/1000
         lo,hi = ref_min*(1+a/d)-bias_uv,ref_max*(1+b/c)+bias_uv
         rails[name]=(lo,hi)
+        returns[name]=ground
         return {"minimum_uv":lo,"maximum_uv":hi}, {"low_uv":lo-low,"high_uv":high-hi}
     if kind=="supervisor":
         schema("rail falling_uv hysteresis_ppm operating_min_uv reserve_uv")
@@ -195,6 +377,7 @@ def _evaluate(rule, values, rails, parts):
             return a*scale*(1-tol), b*scale*(1+tol)
         blank = timer(rule["blank"])
         periods = [timer(k) for k in delays]
+        timings[rule["id"]] = rule, periods
         result = {}
         for j,suffix in enumerate(("min_us","max_us")):
             gap = sum(p[j] for p in periods)
@@ -241,12 +424,13 @@ def assess(spec, design, drawing=None):
                 if measured[ref]!=(item["nominal"],item["initial_ppm"]):
                     conflicts.append("原生标称值或容差不符 " + ref)
         rails,results,seen = {},[],set()
+        returns,timings = {},{}
         for rule in rules:
             for field in ("id","kind","source"):
                 string(rule[field])
             ensure(rule["id"] not in seen, "检查编号重复")
             seen.add(rule["id"])
-            computed, margins = _evaluate(rule,values,rails,parts)
+            computed, margins = _evaluate(rule,values,rails,parts,returns,timings)
             failed = [k for k,v in margins.items() if v<0]
             if failed:
                 conflicts.append(rule["id"]+" · "+", ".join(failed))
