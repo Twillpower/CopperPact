@@ -4,6 +4,42 @@ from copperpact.pcb_cam import corridor, register, stencil, windows
 
 
 class Cam(unittest.TestCase):
+    def test_bend_over_gap(self):
+        from copperpact.pcb_cam import reference_chains
+
+        a = dict(start="a", end="m", length=60, copper=[[0, 40, "left"]], relief=[[55, 60]])
+        b = dict(start="z", end="m", length=80, copper=[[0, 50, "right"]], relief=[[70, 80]])
+        result = reference_chains({"one": a, "two": b})
+        self.assertEqual(result, reference_chains({"two": b, "one": a}))
+        path, = result["chains"]
+        self.assertEqual(path["steps"], [["one", False], ["two", True]])
+        self.assertEqual(path["report"]["transitions"], [[40, 90, "left", "right"]])
+        self.assertEqual(path["report"]["other"], [[40, 55], [70, 90]])
+        self.assertEqual(path["report"]["relief_um"], 15)
+        self.assertFalse(result["release_allowed"])
+
+    def test_branch_and_ring(self):
+        from copperpact.pcb_cam import reference_chains
+
+        def edge(a, b, zone):
+            return dict(start=a, end=b, length=31, copper=[[2, 29, zone]], relief=[])
+
+        segments = {"p": edge("u", "v", "L"), "q": edge("w", "v", "R")}
+        branches = reference_chains(dict(segments, r=edge("v", "x", "L")))
+        self.assertEqual(branches["branches"], {"v": ["L", "R"]})
+        self.assertEqual(len(branches["chains"]), 3)
+        ring, = reference_chains(dict(segments, r=edge("w", "u", "R")))["chains"]
+        self.assertEqual(ring["start"], ring["end"])
+        self.assertEqual(ring["report"]["transitions"], [[29, 33, "L", "R"], [91, 95, "R", "L"]])
+
+    def test_bad_chain_data(self):
+        from copperpact.pcb_cam import reference_chains
+
+        valid = dict(start="a", end="b", length=7, copper=[], relief=[])
+        for row in ({}, valid, dict(valid, end="a"), dict(valid, end="c", copper=[[0, 10, "x"]]),
+                    dict(valid, start="b", end="a"), dict(valid, end=" ", length=True)):
+            with self.assertRaises(ValueError):
+                reference_chains({"x": valid, "y": row})
     def test_path_projection(self):
         from copperpact.pcb_cam import reference_spans
 

@@ -161,6 +161,69 @@ def reference_spans(length, copper, relief):
                 other=other, other_um=remaining, transitions=changes, release_allowed=False)
 
 
+def reference_chains(segments):
+    """Join one layer of a single net at degree-two nodes before measuring gaps."""
+    if not isinstance(segments, dict) or not segments:
+        raise ValueError("missing route segments")
+    adjacency, edges = {}, set()
+    for key, row in segments.items():
+        if not isinstance(row, dict) or set(row) != {"start", "end", "length", "copper", "relief"}:
+            raise ValueError("incomplete segment")
+        a, b = row["start"], row["end"]
+        if not all(isinstance(v, str) and v.strip() for v in (key, a, b)):
+            raise ValueError("missing segment or node identifier")
+        edge = tuple(sorted((a, b)))
+        if a == b or edge in edges:
+            raise ValueError("self-loop or duplicate edge")
+        edges.add(edge)
+        for node in edge:
+            adjacency.setdefault(node, []).append(key)
+
+    used, chains = set(), []
+    branches = {v: set() for v, keys in adjacency.items() if len(keys) > 2}
+
+    def follow(first, key):
+        node, offset = first, 0
+        copper, relief, steps = [], [], []
+        while key not in used:
+            used.add(key)
+            row = segments[key]
+            length = _integer(row["length"], 1)
+            reverse = node == row["end"]
+            steps.append([key, reverse])
+            for items, target, named in ((row["copper"], copper, True), (row["relief"], relief, False)):
+                for a, b, label in _intervals(items, length, named):
+                    if reverse:
+                        a, b = length - b, length - a
+                    interval = [offset + a, offset + b]
+                    target.append(interval + [label] if named else interval)
+            offset += length
+            node = row["start"] if reverse else row["end"]
+            if len(adjacency[node]) != 2:
+                break
+            left, right = adjacency[node]
+            key = right if key == left else left
+        report = reference_spans(offset, copper, relief)
+        if copper:
+            head = min(copper)
+            tail = max(copper, key=lambda interval: interval[1])
+            if first == node and head[2] != tail[2]:
+                # The final transition wraps across the chain origin.
+                report["transitions"].append([tail[1], offset + head[0], tail[2], head[2]])
+            for v, interval in ((first, head), (node, tail)):
+                if v in branches:
+                    branches[v].add(interval[2])
+        chains.append(dict(start=first, end=node, steps=steps, length=offset, report=report))
+
+    # Start with terminals and junctions. Only closed rings remain on pass two.
+    for node in sorted(adjacency, key=lambda v: (len(adjacency[v]) == 2, v)):
+        for key in sorted(adjacency[node]):
+            if key not in used:
+                follow(node, key)
+    return dict(chains=chains, branches={n: sorted(s) for n, s in branches.items()},
+                release_allowed=False)
+
+
 def registration_budget(margins, offset, growth):
     """Apply radial registration and one-sided aperture tolerances in micrometres."""
     allowance = _integer(offset, 0) + _integer(growth, 0)
