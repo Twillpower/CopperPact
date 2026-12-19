@@ -1,0 +1,131 @@
+"""Geometry helpers for plane review and stencil screening. No file I/O."""
+from math import isfinite
+
+
+def _integer(value, minimum):
+    if type(value) is not int or not minimum <= value <= 100_000_000:
+        raise ValueError("invalid micrometre value")
+    return value
+
+
+def corridor(segments, margin, step):
+    """Enclose straight segments in outward-rounded boxes, in micrometres."""
+    _integer(margin, 1)
+    _integer(step, 1)
+    if not isinstance(segments, list) or not segments:
+        raise ValueError("expected line segments")
+    boxes = []
+    for segment in segments:
+        if not isinstance(segment, (tuple, list)) or len(segment) != 4:
+            raise ValueError("expected x1, y1, x2, y2")
+        x, y, u, v = (_integer(a, -100_000_000) for a in segment)
+        length = max(abs(u - x), abs(v - y))
+        count = (length + step - 1) // step
+        if not length or len(boxes) + count > 100_000:
+            raise ValueError("degenerate segment or too many intervals")
+        if (x, y) > (u, v):
+            x, y, u, v = u, v, x, y
+        for i in range(count):
+            low, high = [], []
+            for a, b in ((x, u), (y, v)):
+                p = a * count + (b - a) * i
+                q = p + b - a
+                low.append(min(p, q) // count - margin)
+                high.append(-(-max(p, q) // count) + margin)
+            boxes.append(low + high)
+    return boxes
+
+
+def _positive(number):
+    if type(number) not in (float, int) or not 0 < number <= 1e18 or not isfinite(number):
+        raise ValueError("expected positive finite dimension or ratio")
+    return number
+
+
+def windows(box, rows, columns, bridge, inset):
+    """Return a symmetric rectangular print proposal within a copper land."""
+    if not isinstance(box, (tuple, list)) or len(box) != 4:
+        raise ValueError("expected rectangular bounds")
+    x, y, u, v = (_integer(a, -100_000_000) for a in box)
+    _integer(bridge, 1)
+    _integer(inset, 0)
+    if _integer(rows, 1) * _integer(columns, 1) > 10_000:
+        raise ValueError("too many apertures")
+
+    def axis(a, b, count):
+        width, spare = divmod(b - a - 2 * inset - (count - 1) * bridge, count)
+        if width < 1:
+            raise ValueError("aperture cannot fit")
+        start = a + inset + spare // 2
+        return [(p, p + width) for p in range(start, start + count * (width + bridge),
+                                              width + bridge)]
+
+    xs, ys = axis(x, u, columns), axis(y, v, rows)
+    boxes = [[a, b, c, e] for b, e in ys for a, c in xs]
+    area = sum((c - a) * (e - b) for a, b, c, e in boxes)
+    return {"boxes": boxes, "coverage": area / ((u - x) * (v - y)), "release_allowed": False}
+
+
+def register(expected, observed, tolerance):
+    """Require an unambiguous one-to-one match in a common coordinate frame."""
+    _integer(tolerance, 0)
+    if not isinstance(expected, dict) or not expected or not isinstance(observed, list):
+        raise ValueError("missing registration data")
+    if any(not isinstance(k, str) or not k.strip() for k in expected):
+        raise ValueError("invalid identifier")
+    dimension = None
+    for row in [*expected.values(), *observed]:
+        if not isinstance(row, (list, tuple)) or not row or dimension not in (None, len(row)):
+            raise ValueError("inconsistent dimensions")
+        dimension = len(row)
+        for value in row:
+            _integer(value, -100_000_000)
+    from bisect import bisect_left, bisect_right
+    order = sorted((row[0], i) for i, row in enumerate(observed))
+    starts = [a for a, _ in order]
+    matches, missing, ambiguous = {}, [], set()
+    owners = {}
+    for name, row in expected.items():
+        lo = bisect_left(starts, row[0] - tolerance)
+        hi = bisect_right(starts, row[0] + tolerance)
+        choices = [i for _, i in order[lo:hi]
+                   if all(abs(a - b) <= tolerance for a, b in zip(row, observed[i]))]
+        if not choices:
+            missing.append(name)
+        elif len(choices) > 1:
+            ambiguous.add(name)
+        else:
+            index = choices[0]
+            if index in owners:
+                ambiguous.update((name, owners[index]))
+            owners[index] = name
+            matches[name] = index
+    for name in ambiguous:
+        matches.pop(name, None)
+    extra = sorted(set(range(len(observed))) - set(matches.values()))
+    return {"matches": matches, "missing": sorted(missing), "ambiguous": sorted(ambiguous),
+            "extra": extra, "consistent": not (missing or ambiguous or extra),
+            "release_allowed": False}
+
+
+def stencil(openings, thickness, minimum):
+    """Evaluate area ratio per actual aperture, including split windows."""
+    _integer(thickness, 1)
+    _positive(minimum)
+    if not isinstance(openings, dict) or not openings:
+        raise ValueError("missing apertures")
+    ratios = {}
+    for name, item in openings.items():
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("missing aperture identifier")
+        if not isinstance(item, dict) or set(item) != {"area", "perimeter"}:
+            raise ValueError("expected area and perimeter")
+        area = _positive(item["area"])
+        perimeter = _positive(item["perimeter"])
+        ratio = area / perimeter / thickness
+        if not isfinite(ratio):
+            raise ValueError("ratio out of range")
+        ratios[name] = ratio
+    return {"thickness_um": thickness, "minimum": minimum, "ratios": ratios,
+            "below": sorted(k for k, value in ratios.items() if value < minimum),
+            "release_allowed": False}
