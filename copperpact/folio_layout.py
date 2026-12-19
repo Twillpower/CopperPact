@@ -159,25 +159,66 @@ def _pack(cells, width):
     return costs.get(0)
 
 
+def _shapes(title, cells):
+    """Measure a group's actual alternatives, keeping only useful line breaks."""
+    caption = _grid(advance("00   " + title) * 1.4) + 30
+    widths = {1120}
+    # A new break can only occur when another complete row fits.
+    if not _banks(cells):
+        for start in range(len(cells)):
+            used = 30
+            for c in cells[start:]:
+                used += c["bounds"][2] - c["bounds"][0]
+                if used > 1120:
+                    break
+                widths.add(used)
+                used += 20
+    choices = []
+    for width in sorted(widths):
+        packed = _pack(cells, width-30)
+        if not packed:
+            continue
+        used, _, lines = packed
+        w = max(caption, max(row[2] for row in lines)+30)
+        h = used + 35
+        if w <= 1120 and (not choices or h < choices[-1][0]):
+            choices.append((h, w, lines))
+    _check(choices, "图面不足，请拆分功能组或缩短标题 " + title)
+    return choices
+
+
 def _blocks(groups):
-    # Balance rows of functional groups. A row is as tall as its tallest group.
-    candidates = []
-    for cols in range(1, min(4,len(groups))+1):
-        width = 5*((1120-(cols-1)*10)//(5*cols))
-        rows = []
-        for start in range(0,len(groups),cols):
-            row = groups[start:start+cols]
-            w = width if len(row)==cols else 5*((1120-(len(row)-1)*10)//(5*len(row)))
-            packs = [_pack(cells,w-30) for title,cells in row]
-            if any(not p for p in packs):
+    """Choose row breaks by height, then occupied area, without stretching frames."""
+    shapes = [_shapes(title, items) for title, items in groups]
+    n = len(groups)
+    best = {n:(0,0,[])}
+    for first in range(n-1,-1,-1):
+        narrow = 0
+        heights = set()
+        for last in range(first,n):
+            narrow += shapes[last][0][1] + (10 if last > first else 0)
+            if narrow > 1120:
                 break
-            height = max(p[0] for p in packs)+40
-            rows.append((height,w,list(zip(row,packs))))
-        else:
-            total = sum(row[0]+10 for row in rows)-10
-            candidates.append((total,cols,rows))
-    _check(candidates, "图面不足，请拆分功能组或采用原生分部符号")
-    return min(candidates, key=lambda a:a[:2])
+            heights.update(h for h,_,_ in shapes[last])
+            for limit in sorted(heights):
+                row = []
+                width = 0
+                for i in range(first,last+1):
+                    option = next((p for p in shapes[i] if p[0] <= limit), None)
+                    if not option:
+                        break
+                    width += option[1] + (10 if row else 0)
+                    if width > 1120:
+                        break
+                    row.append((groups[i], option))
+                else:
+                    height, cost, tail = best[last+1]
+                    height += limit + (10 if tail else 0)
+                    # Penalise wasted frame area and very uneven row lengths.
+                    cost += sum(h*w for _,(h,w,_) in row) + (1120-width)**2//8
+                    if first not in best or (height,cost) < best[first][:2]:
+                        best[first] = height, cost, [(limit,width,row),*tail]
+    return best[0]
 
 
 def _route(cells):
@@ -268,34 +309,30 @@ def _page(job, page, order, index):
         entries = _index_lines(index, order)
         ceiling = 735 - max(0, len(entries)-1)*16
         _check(height<=ceiling-floor, name+" 的分组超过页面高度，请拆页")
-        extra = min(95, (ceiling-floor-height)//len(rows))
-        y = ceiling-(ceiling-floor-height-len(rows)*extra)//2
+        y = ceiling - (ceiling-floor-height)//2
         seq = 0
-        for h,w,row in rows:
-            h += extra
-            for col, ((title,items), (used,_,lines)) in enumerate(row):
+        for row_height, width_used, row in rows:
+            x = 35 + (1120-width_used)//10*5
+            for (title,items), (h,w,lines) in row:
                 seq += 1
-                x = 35+col*(w+10)
-                _check(_width(title)*1.3<=w-55, "功能组标题过长")
                 frames.append([x,y,w,h])
                 texts.append([x+12,y-19,f"{seq:02d}   {title}",12,"#175745"])
                 local = []
                 shared = _banks(items)
-                step = (h-40-used)/(len(lines)+1)
-                top = y-32-step
+                top = y-35
                 for start,end,occupied,rh in lines:
-                    gap = min((w-30-occupied)/(end-start+1),35)
-                    pos = x+(w-occupied-gap*(end-start-1))/2
+                    pos = x+(w-occupied)/2
                     for c in items[start:end]:
                         l,b,r,t = c["bounds"]
                         x0 = pos-min(v["bounds"][0] for v in items) if shared else pos-l
                         local.append(_place(c,x0,top-(rh+t+b)/2))
-                        pos += r-l+20+gap
-                    top -= rh+15+step
+                        pos += r-l+20
+                    top -= rh+15
                 _route(local)
                 rails.extend(_rails(local,shared))
                 cells.extend(local)
-            y -= h+10
+                x += w+10
+            y -= row_height+10
         for n, line in enumerate(entries):
             texts.append([35,754-16*n,line,10,"#235E77"])
     for cell in cells:

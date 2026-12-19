@@ -88,11 +88,16 @@ class Project:
                 raise EdaError("客户端未生成默认图页")
             for _ in range(12):
                 self.guard()
-                ready = self.call("invoke", "--session", self.sid, "--code",
-                                  "const p=eda.dmt_Project; return !!(await p.getCurrentProjectInfo())?.uuid"
-                                  " && await p.getReadyState(__CLI__.args.path)==='ready';",
+                # Existing pages appear immediately on disk during a reopen.
+                # Give the bridge the same time to load them as a folio read.
+                ready = self.call("invoke", "--session", self.sid, "--timeout", "120000", "--code",
+                                  "const p=eda.dmt_Project, q=(await p.getCurrentProjectInfo())?.uuid;"
+                                  "if (!q || await p.getReadyState(__CLI__.args.path)!=='ready') return false;"
+                                  "if (!await p.waitForReady(q,60000)) return false;"
+                                  "const boards=await eda.dmt_Board.getAllBoardsInfo();"
+                                  "return !!boards?.[0]?.schematic?.page?.length;",
                                   "--args", json.dumps({"path": self.path.as_posix()}))
-                if ready:
+                if ready is True:
                     break
                 time.sleep(1)
             else:

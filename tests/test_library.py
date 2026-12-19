@@ -52,3 +52,17 @@ class LibraryTests(unittest.TestCase):
                     with p.opened():
                         self.fail()
                 self.assertEqual(call.call_count, 1)
+
+    def test_existing_page_requires_positive_readiness(self):
+        p = self.project
+        replies = [dict(sessionId=1), {"ready":False}, True, dict(status="closed")]
+        with patch.object(p, "sessions", side_effect=[{}, *[self.session]*4]), \
+                patch.object(p, "call", side_effect=replies) as call, patch("time.sleep"):
+            with p.opened():
+                self.assertEqual(p.sid,"1")
+        for request in call.call_args_list[1:3]:
+            self.assertEqual(request.args[:5], ("invoke","--session","1","--timeout","120000"))
+            self.assertIn("getReadyState",request.args[6])
+            self.assertIn("waitForReady",request.args[6])
+            self.assertIn("getAllBoardsInfo",request.args[6])
+        self.assertIsNone(p.sid)
