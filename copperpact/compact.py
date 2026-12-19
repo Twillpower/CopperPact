@@ -82,6 +82,32 @@ def _cuts(parts, shapes, axis):
             yield keys,STEP*int(limit//STEP)
 
 
+def _spread(parts, rows, shapes, gutter):
+    """Open a row only where a label projects onto the next part or field."""
+    trial, extra = dict(parts), 0
+    for row in rows:
+        reserved = []
+        shift = 0
+        for key in sorted(row, key=lambda k:parts[k]["at"][0]):
+            part = parts[key]
+            shape = shapes[part["code"]]
+            boxes = [_envelope(part, shape)]
+            for (x,y), value in zip(attributes(part,shape), (part["ref"],part["binding"]["name"])):
+                boxes.append((x-1, y, x+text_width(value)+1, y+9))
+            # Carry the offset down the row so fixing one overlap cannot
+            # shrink the original symbol spacing in the next pair.
+            for i,(l,b,r,t) in enumerate(boxes):
+                for j,low,right,high in reserved:
+                    if (i or j) and max(b,low) <= min(t,high) and l+shift <= right:
+                        shift = up(right + gutter - l)
+            reserved.extend((i,b,r+shift,t) for i,(_,b,r,t) in enumerate(boxes))
+            if shift:
+                x,y = part["at"]
+                trial[key] = dict(part, at=[x+shift,y])
+        extra = max(extra, shift)
+    return trial, extra
+
+
 def refine(parts,rows,shapes,rails,width,height):
     """Bounded local search for new drawings only. Never reposition a saved sheet."""
     keys = [k for row in rows for k in row]
@@ -97,8 +123,21 @@ def refine(parts,rows,shapes,rails,width,height):
     try:
         best,flags,box = _measure(active,shapes,rails,room,height)
     except ValueError:
-        # Leave diagnostics to the authoritative routing pass in the final frame.
-        return width,height
+        # A compact seed can be unroutable when the actual attribute width
+        # exceeds the symbol gutter. Recheck each alternative with full routing.
+        for gutter in (2*STEP, 4*STEP):
+            trial, extra = _spread(active, rows, shapes, gutter)
+            if not extra or width+extra > 1150:
+                return width,height
+            try:
+                best,flags,box = _measure(trial,shapes,rails,room+extra,height)
+            except ValueError:
+                continue
+            active, room = trial, room+extra
+            break
+        else:
+            # Keep the original placement and final diagnostic on failure.
+            return width,height
 
     def improve(trial):
         nonlocal best,box,active
