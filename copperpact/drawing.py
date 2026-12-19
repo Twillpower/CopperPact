@@ -40,7 +40,8 @@ def right_edges(job):
     return edges
 
 
-def reopen(project, job, receipt, version, *, expected=None, capture=False, sources=()):
+def reopen(project, job, receipt, version, *, expected=None, capture=False, sources=(), guard=None,
+           retained=None, authorized=frozenset()):
     with project.opened():
         page = job.get("page", {})
         observed = invoke(project, "read", titles=bool(page.get("titles")),
@@ -63,6 +64,16 @@ def reopen(project, job, receipt, version, *, expected=None, capture=False, sour
     if expected is not None:
         from .revision import normalized
         require(normalized(expected) == normalized(observed), "存在未授权差异，保留副本待查")
+    if guard is not None:
+        from .terminals import saved_guard
+        require(saved_guard(folder, observed) == guard, "重开后网标、标注或锁定状态变化")
+        report["native_sha256"] = digest(guard)
+    if retained is not None:
+        from .pageguard import page_state
+        from .preservation import outside
+        saved = outside(page_state(folder,observed["page"]),authorized)
+        require(saved == retained, "重开后保护范围内存在原生改动")
+        report.update(retained_sha256=digest(saved),retained_groups=len(saved))
     for source, original in sources:
         require(fingerprint(source) == original, "原件摘要已变化")
     report.update(bridge=version, folder=folder.as_posix(), project_sha256=fingerprint(folder))

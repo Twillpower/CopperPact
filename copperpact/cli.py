@@ -62,6 +62,8 @@ def parser():
     capture = command("capture", "真实 EDA 在副本重读手动保存版本")
     capture.add_argument("folder")
     capture.add_argument("--real-eda", action="store_true", required=True)
+    locks = command("locks", "离线检查已回读工程的原生锁定证据")
+    locks.add_argument("folder")
     revise = command("revise", "离线预览局部移动，明确确认后仅在副本执行")
     revise.add_argument("base")
     revise.add_argument("current")
@@ -235,10 +237,12 @@ def main(argv=None):
             result = compare(read_request(args.before)[0], read_request(args.after)[0])
         elif args.command == "draw":
             result = _draw(args)
-        elif args.command in ("capture", "revise"):
-            from .revision import revise, capture
+        elif args.command in ("capture", "revise", "locks"):
+            from .revision import revise, capture, inspect_locks
             try:
-                if args.command == "capture":
+                if args.command == "locks":
+                    result = inspect_locks(args.folder)
+                elif args.command == "capture":
                     result = capture(args.folder)
                 else:
                     result = revise(args.base, args.current, read_request(args.change)[0], args.approve)

@@ -141,41 +141,188 @@ async function connect() {
   }
   return args.ids;
 }
-function sameSegment(actual, line) {
-  return line.length === 4 && (equal(actual,line) || equal(actual,[...line.slice(2),...line.slice(0,2)]));
+function segments(line) {
+  assert(Array.isArray(line) && line.length, "missing wire segments");
+  if (Array.isArray(line[0])) {
+    assert(line.every(row=>Array.isArray(row) && row.length===4), "unknown wire format");
+    line = line.flat();
+  }
+  assert(line.length%4===0 && line.every(Number.isFinite), "invalid wire segments");
+  return Array.from({length:line.length/4},(_,i)=>line.slice(i*4,i*4+4));
 }
-function checkMoves(components, wires, state) {
+function sameSegment(actual, line) {
+  const keys = value => segments(value).map(([x,y,a,b]) =>
+    JSON.stringify(x<a || (x===a && y<b) ? [x,y,a,b] : [a,b,x,y])).sort();
+  return equal(keys(actual),keys(line));
+}
+function point(p) {
+  return Array.isArray(p) && p.length===2 && p.every(Number.isFinite);
+}
+function checkLabelShift(move, lead) {
+  const {label} = lead;
+  const dx = move.at[0]-move.old[0], dy = move.at[1]-move.old[1];
+  const old = segments(lead.old), [x,y,u,v] = old[0];
+  assert(lead.net && label && typeof label.id==="string" && label.id &&
+    point(label.old) && point(label.at) && old.length===1 && (dx || dy) &&
+    sameSegment(lead.line,[x+dx,y+dy,u+dx,v+dy]), "invalid label translation "+lead.id);
+  const [a,b] = label.old;
+  assert((a-x)*(a-u)<=0 && (b-y)*(b-v)<=0 && equal(label.at,[a+dx,b+dy]),
+    "label must follow both endpoints "+lead.id);
+}
+function batchWires() {
+  const parts = new Set(), groups = new Map(), labels = new Map();
+  assert(Array.isArray(args.moves) && args.moves.length, "missing moves");
   for (const move of args.moves) {
-    const c = components.find(p=>p.getState_PrimitiveId()===move.id);
-    assert(c && c.getState_Designator()===move.ref &&
+    assert(move.id && args.ids[move.ref]===move.id && !parts.has(move.id) &&
+      point(move.old) && point(move.at),
+      "invalid or duplicate component "+move.ref);
+    parts.add(move.id);
+    assert(Array.isArray(move.wires), "missing wire list "+move.ref);
+    for (const lead of move.wires) {
+      assert(typeof lead.id==="string" && lead.id && typeof lead.net==="string", "missing wire identity or name");
+      const prior = groups.get(lead.id);
+      if (lead.label!==undefined) {
+        checkLabelShift(move,lead);
+        const id = lead.label.id;
+        // Require two distinct participants and a single owner for each attribute.
+        if (!prior) {
+          assert(!labels.has(id), "duplicate label "+id);
+          labels.set(id,move.id);
+        } else {
+          assert(labels.get(id) && labels.get(id)!==move.id, "conflicting label "+id);
+          labels.set(id,null);
+        }
+      }
+      if (prior) {
+        // Both terminals must describe the same complete initial and final WIRE.
+        assert(prior.net===lead.net && sameSegment(prior.old,lead.old) &&
+          sameSegment(prior.line,lead.line) && prior.label?.id===lead.label?.id &&
+          equal(prior.label?.old,lead.label?.old) && equal(prior.label?.at,lead.label?.at),
+          "conflicting wire requests "+lead.id);
+      } else {
+        for (const line of [lead.old,lead.line]) {
+          assert(segments(line).every(([x,y,u,v])=>(x===u)!==(y===v)), "invalid lead "+lead.id);
+        }
+        groups.set(lead.id,lead);
+      }
+    }
+  }
+  assert([...labels.values()].every(first=>first===null), "missing second label request");
+  return [...groups.values()];
+}
+function primitive(items, id) {
+  const matches = items.filter(p=>p.getState_PrimitiveId()===id);
+  assert(matches.length===1, "missing or ambiguous primitive "+id);
+  return matches[0];
+}
+async function checkParts(components, state) {
+  for (const move of args.moves) {
+    const c = primitive(components,move.id);
+    assert(c.getState_Designator()===move.ref &&
       equal([c.getState_X(),c.getState_Y()],state === "before" ? move.old : move.at),
       state+" component "+move.ref);
-    for (const lead of move.wires) {
-      const w = wires.find(w=>w.getState_PrimitiveId()===lead.id);
-      const line = state === "before" ? lead.old : lead.line;
-      assert(w && sameSegment(w.getState_Line(),line) && w.getState_Net()===lead.net,
-        state+" lead "+move.ref+" "+lead.id+" "+JSON.stringify([w?.getState_Line(),w?.getState_Net()]));
+    await moveFields(move,state);
+  }
+}
+function checkWires(wires, groups, state) {
+  for (const lead of groups) {
+    const w = primitive(wires,lead.id);
+    const line = state === "before" ? lead.old : lead.line;
+    assert(sameSegment(w.getState_Line(),line) && w.getState_Net()===lead.net,
+      state+" lead "+lead.id+" "+JSON.stringify([w.getState_Line(),w.getState_Net()]));
+  }
+}
+function needsWireUpdate(wires, lead) {
+  const active = primitive(wires,lead.id);
+  assert(active.getState_Net()===lead.net, "wire ownership changed "+lead.id);
+  const line = active.getState_Line();
+  if (sameSegment(line,lead.line)) return false;
+  assert(sameSegment(line,lead.old), "wire changed while moving "+lead.id);
+  return true;
+}
+async function netLabel(lead, phase, original) {
+  const {label} = lead;
+  // 4.1 exposes the persisted NET child as Name on the wire. Match the
+  // saved ID, not a name lookup alone, and reject ambiguous children.
+  const fields = (await eda.sch_PrimitiveAttribute.getAll(lead.id))
+    .filter(f=>["NET","Name"].includes(f.getState_Key()));
+  const f = fields[0];
+  assert(fields.length===1 && f.getState_PrimitiveId()===label.id &&
+    f.getState_ParentPrimitiveId()===lead.id && f.getState_Value()===lead.net &&
+    f.getState_ValueVisible()===true, "label identity "+lead.id);
+  const style = [f.getState_Key(),f.getState_Rotation(),f.getState_AlignMode(),f.getState_KeyVisible()];
+  assert(!original || equal(style,original), "label format changed "+label.id);
+  const at = [f.getState_X(),f.getState_Y()];
+  if (phase==="restore" && equal(at,label.old)) {
+    // Keep the original NET child. Do not recreate it or rewrite its value.
+    const [x,y] = label.at;
+    const result = await eda.sch_PrimitiveAttribute.modify(label.id,{x,y});
+    assert(result!==false, "move label "+label.id);
+    await syncSheet();
+  } else {
+    assert(equal(at,phase==="before" ? label.old : label.at), phase+" label position "+label.id);
+  }
+  return style;
+}
+async function moveFields(move, phase) {
+  if (!move.attributes) return;
+  const fields = await visibleFields(move.id);
+  for (const field of fields) {
+    const attr = move.attributes[field.getState_Key()];
+    assert(attr && attr.id===field.getState_PrimitiveId(), "attribute identity "+move.ref);
+    const [u,v] = phase==="before" ? move.old : move.at;
+    const x=u+attr.offset[0], y=v+attr.offset[1];
+    const alignMode = {LEFT_BOTTOM:3, RIGHT_BOTTOM:9}[attr.align];
+    if (phase==="restore") {
+      // Moving a component resets its labels to library defaults.
+      const options = {x,y,rotation:attr.rotation};
+      if (alignMode) options.alignMode=alignMode;
+      const result = await eda.sch_PrimitiveAttribute.modify(attr.id,options);
+      assert(result!==false, "move attribute "+attr.id);
+      await syncSheet();
+    } else {
+      assert(field.getState_ValueVisible() && field.getState_X()===x && field.getState_Y()===y &&
+             (!alignMode || field.getState_AlignMode()===alignMode), phase+" attribute "+move.ref);
     }
   }
 }
 async function revise() {
+  const groups = batchWires();
+  const labeled = groups.filter(lead=>lead.label), styles = new Map();
   await activate();
   const components = eda.sch_PrimitiveComponent, wires = eda.sch_PrimitiveWire;
-  checkMoves(await components.getAll(), await wires.getAll(), "before");
+  await checkParts(await components.getAll(),"before");
+  checkWires(await wires.getAll(),groups,"before");
+  for (const lead of labeled) styles.set(lead.id,await netLabel(lead,"before"));
   for (const move of args.moves) {
     const [x,y] = move.at;
     assert(await components.modify(move.id,{x,y}), "move "+move.ref);
     await syncSheet();
-    for (const lead of move.wires) {
-      // Omitting a named net asks the editor to infer it at the new tip.
-      // A power flag owns its net independently and needs no new label.
-      const options = {line:lead.line};
-      if (lead.net) options.net = lead.net;
+    await moveFields(move,"restore");
+  }
+  // Only after all pins and fields have moved can a shared wire be final.
+  // Reject a partial auto-update anywhere in the batch before touching any wire.
+  await checkParts(await components.getAll(),"after");
+  const active = await wires.getAll();
+  const pending = new Set(groups.filter(lead=>needsWireUpdate(active,lead)));
+  for (const lead of groups) {
+    // Earlier writes may have changed the editor's live state.
+    if (pending.has(lead) && needsWireUpdate(await wires.getAll(),lead)) {
+      if (lead.label) await netLabel(lead,"before",styles.get(lead.id));
+      const rows = segments(lead.line);
+      const options = {line:rows.length===1 ? rows[0] : rows};
+      if (lead.net) options.net = lead.net; // A power flag owns its net independently.
       assert(await wires.modify(lead.id,options), "move lead "+lead.id);
       await syncSheet();
     }
+    if (lead.label) {
+      checkWires(await wires.getAll(),[lead],"after");
+      await netLabel(lead,"restore",styles.get(lead.id));
+    }
   }
-  checkMoves(await components.getAll(), await wires.getAll(), "after");
+  await checkParts(await components.getAll(),"after");
+  checkWires(await wires.getAll(),groups,"after");
+  for (const lead of labeled) await netLabel(lead,"after",styles.get(lead.id));
   return args.ids;
 }
 async function read() {
@@ -184,7 +331,7 @@ async function read() {
   const rows = Object.values(JSON.parse(await file.text()).components);
   const comps = await eda.sch_PrimitiveComponent.getAll();
   const wires = (await eda.sch_PrimitiveWire.getAll()).map(w=>({
-    id:w.getState_PrimitiveId(),line:w.getState_Line(),net:w.getState_Net()
+    id:w.getState_PrimitiveId(),line:segments(w.getState_Line()).flat(),net:w.getState_Net()
   }));
   const parts = [];
   for (const row of rows) {

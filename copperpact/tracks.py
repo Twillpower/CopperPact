@@ -44,6 +44,11 @@ def label_box(x,y,width,angle):
     return rectangle(x,y+2,x+width,y+8)
 
 
+def flag_box(x,y,width,flag):
+    return (rectangle(x-width/2-3,y+2,x+width/2+3,y+19) if flag=="Power"
+            else rectangle(x-9,y-11,x+9,y-1))
+
+
 def wire(net,points,label=None,flag=None):
     result=dict(net=net,line=[value for p in points for value in p],label=label,flag=flag)
     return result
@@ -72,7 +77,7 @@ class Board:
         return all(self.inside(p) and p not in self.obstacles and p not in self.lines
                    and p not in self.ink and p not in self.exits for p in points)
 
-    def reserve(self,part,shape,pins):
+    def reserve(self,part,shape,pins,*,anchors=None):
         l,b,r,t=bounds(part,shape)
         # Test continuous bounds before snapping obstacles. A small body
         # between grid points must not disappear, even with all pins NC.
@@ -90,7 +95,8 @@ class Board:
         # Labels reserve the same baselines submitted to the editor. Actual
         # values can be abbreviated by a library so budget for the model name.
         if "binding" in part:
-            anchors = attributes(part, shape)
+            if anchors is None:
+                anchors = attributes(part, shape)
             for (x, y), value in zip(anchors, (part["ref"], part["binding"]["name"])):
                 end = x + text_width(value)
                 require(self.inside((x,y)) and self.inside((end,y+9)),
@@ -140,9 +146,7 @@ class Board:
             if label:
                 ink=label_box(label[0],label[1],width,label[2])
             else:
-                x,y=pts[-1]
-                ink=(rectangle(x-width/2-3,y+2,x+width/2+3,y+19) if flag=="Power"
-                     else rectangle(x-9,y-11,x+9,y-1))
+                ink=flag_box(*pts[-1],width,flag)
             if self.free(steps|ink):
                 self.lines.update(steps|{p})
                 self.ink.update(ink)
