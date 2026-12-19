@@ -6,6 +6,7 @@ import uuid
 from .constraints import evaluate
 from .contract import INTENT, REQUEST, canonical, digest, validate_request
 from .interfaces import inspect
+from .peripherals import inspect_peripherals
 
 
 def request(turns, *, name="未命名", project_id=None, proposal=None, origin=None, provider=None):
@@ -19,7 +20,10 @@ def analyze(data):
     validate_request(data)
     turns = data["turns"]
     facts, conflicts, questions = inspect(turns)
-    electrical = evaluate(turns)
+    extra, pending, missing, ranges = inspect_peripherals(turns)
+    facts.extend(extra)
+    questions.extend(pending)
+    electrical = evaluate(turns, signal_ranges=ranges)
     questions.extend(electrical.pop("questions"))
     operation = "revise" if any(re.search("改版|现有工程|原工程|修改|保留.*位置|锁定", t)
                                  for t in turns) else "create"
@@ -45,7 +49,7 @@ def analyze(data):
     result = dict(data, schema=INTENT, revision=digest(data), operation=operation,
                   status=status, facts=facts, conflicts=conflicts,
                   questions=list(dict.fromkeys(questions)), **electrical,
-                  gaps=["本阶段仅分析需求，未执行选型、绘图或工程变更。"],
+                  gaps=["本阶段仅分析需求，未执行选型、绘图或工程变更。", *missing],
                   release_allowed=False)
     if any(p["role"] == "input" and p["ma"] is None for p in result["points"]):
         result["gaps"].append("输入电流未知，需补充效率或实测条件。")

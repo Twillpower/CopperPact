@@ -7,7 +7,7 @@ from .contract import digest
 from .routing import preview_routes, route
 from .workspace import fingerprint, run_folder
 from .library import EdaError, Project, require
-from .sheet import design_check, ensure, verify
+from .sheet import design_check, ensure, observation_key, sheet_content, verify
 from .sheet_preview import save_preview, saved_preview
 from .placement import attributes, text_width
 
@@ -78,16 +78,19 @@ def _reopen(project, job, receipt, version, *, expected=None, capture=False, sou
     folder = project.folder
     preview = save_preview(folder, observed.pop("preview", None))
     check_receipt(observed, receipt)
-    store(folder, "observed.json", observed)
     if capture:
         by_ref = {p["ref"]: p for p in observed["parts"]}
         for part in job["parts"].values():
             part["at"] = by_ref[part["ref"]]["at"]
         store(folder, "drawing.json", job)
+    # Bind only after applying the saved positions. Never overwrite contradictory
+    # identity fields in the host response with the values we expected.
+    observed = {**observation_key(job), **observed}
+    store(folder, "observed.json", observed)
     report = verify(job, observed)
     if expected is not None:
         from .revision import normalized
-        require(normalized(expected) == normalized(observed), "存在未授权差异，保留副本待查")
+        require(normalized(expected) == normalized(sheet_content(observed)), "存在未授权差异，保留副本待查")
     if guard is not None:
         from .terminals import saved_guard
         require(saved_guard(folder, observed) == guard, "重开后网标、标注或锁定状态变化")

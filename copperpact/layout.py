@@ -4,6 +4,11 @@ from collections import Counter
 from .contract import string
 
 
+def check_density(ref, count):
+    require(count <= 12, f"{ref} 含 {count} 个引脚，超过自动布局支持的引脚密度（每件最多 12 脚）。"
+            "请核对分部件符号与焊盘，不能截断引脚表。")
+
+
 def require(ok, reason):
     if not ok:
         raise ValueError(reason)
@@ -60,7 +65,7 @@ def compose(parts, spec, modules, *, shapes=None):
                 require(type(key) is str and key in parts and key not in seen, "重复或未知的功能区成员")
                 seen.add(key)
                 count = len(parts[key]["pins"])
-                require(count <= 12, "超过自动布局支持的引脚密度，请拆分功能页")
+                check_density(parts[key].get("ref", key), count)
                 cells.append(190 if count > 5 else 150 if count > 2 else 125)
             # A right-facing label starts beyond the pin and its short lead.
             # Reserve its ink width on the outer edge without stretching the row.

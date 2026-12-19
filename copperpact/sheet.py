@@ -6,7 +6,7 @@ import re
 
 from .contract import digest, fields, string
 from .planning import plan
-from .layout import compose
+from .layout import check_density, compose
 
 
 def ensure(ok, why):
@@ -113,7 +113,8 @@ def prepare(data, expected, library, *, shapes=None):
         string(binding["name"])
         ensure(all(match("[a-f0-9]{32}", binding[k]) for k in ("device", "footprint")), "库身份无效")
         roles = binding["roles"]
-        ensure(type(roles) is list and 0 < len(roles) <= 128, "不支持该引脚表")
+        ensure(type(roles) is list and roles, "不支持该引脚表")
+        check_density(ref, len(roles))
         nets = []
         for n, role in enumerate(roles, 1):
             string(role, 80)
@@ -261,13 +262,30 @@ def leads(readback, rails=None, *, components=None):
     return owners
 
 
+def observation_key(job):
+    """Bind a readback to the exact drawing inputs, including captured positions."""
+    return dict(project_id=job["project_id"], input_sha256=digest(job))
+
+
+def sheet_content(readback):
+    """Only compare physical edits after validating each original observation."""
+    return {k:v for k,v in readback.items() if k not in ("project_id", "input_sha256")}
+
+
 def verify(job, readback):
     """Report each comparison independently. No execution or release authority."""
     parts = {p["ref"]: p for p in job["parts"].values()}
     observed, issues = {}, []
-    ensure(type(readback) is dict and readback.get("pages") == 1 and
+    ensure(type(readback) is dict and type(readback.get("pages")) is int and readback["pages"] == 1 and
            type(readback.get("parts")) is list and type(readback.get("drc")) is list
            and readback.get("reopened") is True, "缺重开、完整图页或原生规则证据")
+    binding = observation_key(job)
+    identity = "unbound"
+    if binding.keys() & readback.keys():
+        for field, expected in binding.items():
+            if readback.get(field) != expected:
+                issues.append(dict(field=field, expected=expected, actual=readback.get(field)))
+        identity = "mismatch" if issues else "matched"
     for row in readback["parts"]:
         ensure(type(row) is dict and type(row.get("pins")) is list, "缺引脚回读")
         ref = row.get("ref")
@@ -344,4 +362,4 @@ def verify(job, readback):
                   readback_reference=endpoint_errors(job["oracle"], observed),
                   binding=issues, drc=readback["drc"])
     return dict(checks=checks, consistent=not any(checks.values()), release_allowed=False,
-                project_id=job["project_id"], input_sha256=digest(job), observed_sha256=digest(readback))
+                observation_identity=identity, observed_sha256=digest(readback), **binding)

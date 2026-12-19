@@ -8,8 +8,16 @@ _PATTERNS = {
     "supply": re.compile(r"(?:USB(?:-C)?|电池|外部|独立|总线|\d+(?:\.\d+)?\s*V)\s*供电", re.I),
     "duplex": re.compile(r"(?:两线|四线)?(?:半|全)双工"),
     "isolation": re.compile(r"(?:不需要|不要求|无需|不用|非|无|不|需要|要求|必须)?(?:完全|电气)?隔离"),
-    "ground": re.compile(r"(?:(?:不允许|禁止|不能|不得|不)(?:两侧|双方)?)?(?:直接)?共地"),
-    "rate": re.compile(r"\d+(?:\.\d+)?\s*(?:[kmg]?(?:bps|bit/s|baud|波特))|波特率\s*\d+", re.I),
+    "ground": re.compile(
+        r"(?:(?P<forbidden>不允许|严禁|禁止|不能|不得|不可|不要|不许|不应|避免|切勿|不)\s*"
+        r"(?:(?:两侧|双方|两端|输入端?\s*[与和]?\s*输出端?)\s*)?)?"
+        r"(?:直接\s*)?(?:共地|共用地线?)"),
+    # Preserve the full quantity before trying a unitless baud rate. Retain signs
+    # and grouping marks so malformed input cannot silently become a smaller rate.
+    "rate": re.compile(
+        r"(?<![a-z0-9_.+−-])(?:波特率\s*(?:[为是:：=]\s*)?)?(?:[+−-]\s*)?"
+        r"(?:\d+,)*\d+(?:\.\d+)?\s*[kmg]?(?:bps|bit/s|baud|波特)(?![a-z0-9_/])"
+        r"|波特率\s*(?:[为是:：=]\s*)?\d+(?!\d|,\d|\s*[a-z0-9_./+−-])", re.I),
     "termination": re.compile(r"[^，。,；\n]{0,12}终端(?:电阻|匹配)?[^，。,；\n]{0,12}"),
     "direction": re.compile(r"(?:自动|手动|软件|硬件|RTS)(?:控制)?(?:收发)?方向|自动收发", re.I),
     "preserve": re.compile(r"(?:保留|锁定|不改动|不要移动)[^，。,；\n]+"),
@@ -29,7 +37,8 @@ def inspect(turns):
                 if key == "interface":
                     ports.add(re.sub("[- ]", "", quote.upper()))
                 if key in ("isolation", "ground"):
-                    item["value"] = not quote.startswith(("不", "非", "无", "禁止"))
+                    item["value"] = (match["forbidden"] is None if key == "ground"
+                                     else not quote.startswith(("不", "非", "无")))
                     previous = latest.get(key)
                     if previous and item["value"] != previous["value"]:
                         if re.search("改为|改成|以此为准|取消", text):

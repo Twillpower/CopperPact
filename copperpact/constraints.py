@@ -51,9 +51,10 @@ def _role(before, link, after):
     return "input" if "输入" in roles else "sink"
 
 
-def _parse(text, turn):
+def _parse(text, turn, signal_ranges=()):
     points, limits, questions = [], [], []
-    matches = list(_AMOUNT.finditer(text))
+    matches = [m for m in _AMOUNT.finditer(text)
+               if not any(left <= m.start() and m.end() <= right for left, right in signal_ranges)]
     consumed = set()
     for j, v in enumerate(matches):
         if j in consumed:
@@ -83,6 +84,10 @@ def _parse(text, turn):
             continue
         a = matches[j + 1] if j + 1 < len(matches) else None
         link = text[v.end():a.start()] if a else after
+        # A later sampling clause and its neighbours describe other ports.
+        if any(v.end() <= left < v.end()+len(link) for left, _ in signal_ranges):
+            link = re.split("[，,。；;]", link)[0]
+            a = None
         role = _role(before, link, after)
         if role == "ambiguous":
             questions.append("请分别给出输入与输出端口的工作点。")
@@ -114,13 +119,13 @@ def _parse(text, turn):
     return points, limits, questions
 
 
-def evaluate(turns):
+def evaluate(turns, *, signal_ranges=None):
     """Rebuild from original turns. Never use a proposed calculation or a saved pass flag."""
     points, limits, questions = [], [], []
     replaced = set()
     pending = []
     for n, text in enumerate(turns, 1):
-        new, caps, issues = _parse(text, n)
+        new, caps, issues = _parse(text, n, (signal_ranges or {}).get(n, ()))
         # Only an explicit, complete replacement can resolve old unpaired quantities.
         if new and not issues and "以此为准" in text and all(p["ma"] for p in new):
             pending.clear()

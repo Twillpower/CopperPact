@@ -5,7 +5,7 @@ from itertools import combinations
 from math import ceil, isfinite
 
 from .contract import string
-from .layout import require
+from .layout import check_density, require
 
 DIRECTIONS = ("right", "top", "left", "bottom")
 
@@ -378,7 +378,7 @@ def arrange(parts, groups, rails, angles, shapes):
             require(type(k) is str and k in parts and k not in seen,"重复或未知的功能区成员")
             seen.add(k)
             p=parts[k]
-            require(len(p["pins"])<=12,"超过自动布局支持的引脚密度，请拆分功能页")
+            check_density(p["ref"], len(p["pins"]))
             code=p["code"]
             validate(shapes.get(code), len(p["pins"]))
             used[code]=shapes[code]

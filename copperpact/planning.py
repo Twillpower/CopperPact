@@ -7,6 +7,7 @@ from . import __version__
 from .contract import PLAN, canonical, digest, fields
 from .intent import restore
 from .modules import differences, solve
+from .peripherals import UNSUPPORTED
 
 INPUT = "copperpact.planning.v1"
 DIFF = "copperpact.comparison.v1"
@@ -60,7 +61,16 @@ def bindings(intent):
             gaps.append("unsupported_" + key)
         else:
             result[key] = values.pop()
-    rates = {rate(v) for v in facts.get("rate", ())}
+    # Supported half-duplex stages share a single control line. A low level
+    # selects receive. An inverted command needs an unmodelled conversion.
+    if target == "rs485" and re.search(
+            r"(?:(?:发送|驱动)(?:使能)?|方向(?:控制)?|(?<![a-z])(?:de|txen|dir))"
+            r"(?:引脚|信号|脚|线)?[为是:：=，,]?(?:低(?:电平)?有效|activelow)"
+            r"|(?:接收使能|(?<![a-z])(?:rxen|re#?))(?:引脚|信号|脚|线)?[为是:：=，,]?(?:高(?:电平)?有效|activehigh)"
+            r"|(?:低电平|拉低|=0)(?:时|为|表示|使能)?发送|(?:高电平|拉高|=1)(?:时|为|表示|使能)?接收"
+            r"|发送时(?:拉低|为低电平)|接收时(?:拉高|为高电平)", text):
+        gaps.append("unsupported_direction_polarity")
+    rates = {rate(re.sub(r"^波特率[为是:：=]", "波特率", v)) for v in facts.get("rate", ())}
     if not rates or len(rates) != 1 or None in rates:
         questions.append("请给出唯一的最高串行速率。")
     else:
@@ -90,8 +100,21 @@ def plan(data):
                   questions=list(intent["questions"]), status=intent["status"], gaps=[], circuit=None,
                   verification={k: "not_run" for k in ("simulation", "impedance", "schematic_drc",
                                                        "pcb_drc", "readback", "hardware")})
+    # Do not silently plan only the supported converter from a larger request.
+    report["gaps"] = [g for g in intent["gaps"] if g in UNSUPPORTED]
     if intent["status"] in ("rejected", "clarify"):
-        report["gaps"] = ["R1 约束冲突或待澄清，请先复核原话。"]
+        report["gaps"].append("R1 约束冲突或待澄清，请先复核原话。")
+        return report
+    if report["gaps"]:
+        report["status"] = "unsupported"
+        return report
+    # Reject conflicting named rails even when the supplied voltage uses a
+    # lowercase unit and was not parsed as an operating point.
+    rails = re.findall(r"(?i)(?:vcc|vdd|电源电压|供电电压)\s*[=:：为]?\s*(\d+(?:\.\d+)?)\s*(mv|v)(?![a-z])",
+                       "，".join(intent["turns"]))
+    if "mv" in params and any(Decimal(v) * (1 if unit.lower()=="mv" else 1000) != params["mv"]
+                              for v, unit in rails):
+        report.update(status="rejected", gaps=["supply_voltage_mismatch"])
         return report
     spec, gaps, questions = bindings(intent)
     if gaps:

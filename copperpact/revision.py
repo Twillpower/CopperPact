@@ -13,7 +13,7 @@ from .pageguard import page_groups, page_state
 from .preservation import check_saved, edit_details, outside, protected_edits, topology, written_ids
 from .reroute import move_terminals
 from .shorten import moved_guard, route
-from .sheet import ensure, leads, position, verify
+from .sheet import ensure, leads, observation_key, position, sheet_content, verify
 from .sheet_preview import saved_preview
 from .terminals import check_anchors, check_clearance, crossings, edges, ends, saved_guard
 from .wire_quality import quality
@@ -45,6 +45,9 @@ def _evidence(root):
     else:
         warn("历史报告未绑定预览摘要，仅能检查 PNG 完整性，无法确认图片来源。", RuntimeWarning)
     verified = verify(job, obs)
+    if verified["observation_identity"] == "unbound" and "observation_identity" not in report:
+        # Before observation binding, the report still covered both full digests.
+        del verified["observation_identity"]
     ensure(verified["consistent"] and all(report.get(k) == v for k,v in verified.items()),
            "工程记录身份或核验结果不匹配")
     proposal = root / "proposal.json"
@@ -206,6 +209,14 @@ def merge(job, baseline, current, change, *, guard=None, protected=()):
             if target != now:
                 ensure(old == now, "同对象冲突 " + key)
                 proposed[ref] = target
+    if "project_id" in current or "input_sha256" in current:
+        saved = deepcopy(job)
+        for part in saved["parts"].values():
+            part["at"] = user[part["ref"]]["at"]
+        ensure(all(current.get(k) == v for k,v in observation_key(saved).items()), "人工版回读身份不符")
+    # A projected move is not a saved observation. Neither the previous input
+    # digest nor its project label may be inherited by the predicted sheet.
+    baseline, current = sheet_content(baseline), sheet_content(current)
     if guard:
         protected = set(protected) | check_saved(baseline,current,allow_junctions=True)
         frozen = {user[job["parts"][k]["ref"]]["primitive"] for k in locked}
@@ -264,7 +275,8 @@ def revise(base, current, change, approval=None):
         authorized = written_ids(moves)
         retained = outside(state,authorized)
         proposal["native_sha256"] = digest(guard)
-        proposal["protected"] = sorted(protected | check_saved(comparable,user,allow_junctions=True))
+        proposal["protected"] = sorted(protected | check_saved(sheet_content(comparable),sheet_content(user),
+                                                             allow_junctions=True))
         proposal["manual_edits"] = edit_details(baseline,user,original_guard,guard)
         proposal["manual_edits"]["text"].extend(notes)
         if "states" in guard:
