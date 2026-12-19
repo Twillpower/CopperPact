@@ -320,7 +320,7 @@ def _hold_up(rule, timings, parts, values):
     """Start the energy clock at input failure, before the common fault event."""
     keys = ("id kind source sequence paths detect_max_us reset_max_us stop_us "
             "reset_lead_us discharge_us hold_min_us load_max_mw limit_mw usable_uj").split()
-    fields(rule, keys + (["transfer"] if "transfer" in rule else []))
+    fields(rule, set(keys) | ({"transfer", "reserve"} & rule.keys()))
     string(rule["sequence"])
     ensure(rule["sequence"] in timings, "应先给出关断时序")
     sequence, periods = timings[rule["sequence"]]
@@ -380,6 +380,11 @@ def _hold_up(rule, timings, parts, values):
         measured, limits = _transfer(rule["transfer"], paths, parts, values, load)
         results.update(measured)
         margins.update(limits)
+    if "reserve" in rule:
+        from .reserve import evaluate
+        measured, limits = evaluate(rule, values, parts, results["buffer_nf"])
+        results.update(measured)
+        margins.update(limits)
     return results, margins
 
 
@@ -400,6 +405,9 @@ def _evaluate(rule, values, rails, parts, returns, timings):
         return rails[rule["rail"]]
     if kind=="cap_bank":
         return _cap_bank(rule, values, parts)
+    if kind=="power_heat":
+        from .power_heat import evaluate
+        return evaluate(rule, values, parts)
     if kind=="rail_budget":
         return _rail_budget(rule, values, rails, returns, parts)
     if kind=="hold_up":
