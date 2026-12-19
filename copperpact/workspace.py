@@ -1,4 +1,4 @@
-"""Read only generated, closed single-sheet projects. Clone byte-for-byte before opening."""
+"""Read closed projects with an explicit page count. Clone single-sheet originals only."""
 from hashlib import sha256
 from pathlib import Path
 import re
@@ -24,7 +24,7 @@ def run_folder(value):
     return folder
 
 
-def files_of(folder):
+def files_of(folder, *, pages=1):
     root = run_folder(folder) / "Circuit"
     result = {}
     size = 0
@@ -45,13 +45,14 @@ def files_of(folder):
         result[path.relative_to(root).as_posix()] = path.read_bytes()
 
     visit(root)
-    ensure("Circuit.eprj3" in result and sum(k.endswith(".esch2") for k in result) == 1,
+    ensure(type(pages) is int and pages > 0 and "Circuit.eprj3" in result
+           and sum(k.endswith(".esch2") for k in result) == pages,
            "缺少工程或图页")
     return result
 
 
-def fingerprint(folder):
-    return digest({name: sha256(data).hexdigest() for name, data in files_of(folder).items()})
+def fingerprint(folder, *, pages=1):
+    return digest({name: sha256(data).hexdigest() for name, data in files_of(folder, pages=pages).items()})
 
 
 def clone(folder, expected):

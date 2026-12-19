@@ -50,6 +50,13 @@ def parser():
     compare = command("compare", "复算同一项目的两份方案报告，比较器件和端点")
     compare.add_argument("before")
     compare.add_argument("after")
+    folio = command("folio", "预览多页图纸，--approve 完整摘要才在真实 EDA 新建工程")
+    folio.add_argument("file")
+    folio.add_argument("--expected", required=True, action=Once)
+    folio.add_argument("--symbols", required=True, action="append")
+    mode = folio.add_mutually_exclusive_group()
+    mode.add_argument("--approve", action=Once)
+    mode.add_argument("--observed", action=Once)
     draw = command("draw", "默认离线预览，--approve 完整摘要才在真实 EDA 新建工程")
     draw.add_argument("file")
     draw.add_argument("--expected", required=True, action=Once)
@@ -236,6 +243,11 @@ def main(argv=None):
         elif args.command == "compare":
             from .planning import compare
             result = compare(read_request(args.before)[0], read_request(args.after)[0])
+        elif args.command == "folio":
+            from .folio_host import execute
+            result = execute(read_request(args.file)[0], read_request(args.expected)[0],
+                             [read_request(s)[0] for s in args.symbols], args.approve,
+                             read_request(args.observed)[0] if args.observed else None)
         elif args.command == "draw":
             result = _draw(args)
         elif args.command in ("capture", "revise", "locks"):

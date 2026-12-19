@@ -115,11 +115,29 @@ const rows = [];
 for (const code of __CLI__.args.codes) {
   const d = await eda.lib_Device.getByLcscIds(code);
   const s = d?.symbol, f = d?.footprint;
-  const sym = s?.uuid && await eda.lib_Symbol.getGeometry(s.uuid,s.libraryUuid);
+  const info = s?.uuid && await eda.lib_Symbol.get(s.uuid,s.libraryUuid);
+  const names = info?.subPartNames;
+  let sym, unitGeometries;
+  if (Array.isArray(names) && names.length > 1) {
+    if (new Set(names).size !== names.length || names.some(n=>typeof n !== "string" || !n.trim()))
+      throw new Error("Invalid subpart names: " + code);
+    unitGeometries = Object.create(null);
+    sym = {uuid:s.uuid, pins:[]};
+    for (const name of names) {
+      const unit = await eda.lib_Symbol.getGeometry(s.uuid,s.libraryUuid,name);
+      if (!unit || unit.uuid !== s.uuid || !Array.isArray(unit.pins) || !unit.pins.length)
+        throw new Error("Missing subpart geometry: " + code + " " + name);
+      unitGeometries[name] = unit;
+      sym.pins.push(...unit.pins);
+    }
+  } else {
+    sym = s?.uuid && await eda.lib_Symbol.getGeometry(s.uuid,s.libraryUuid);
+  }
   const fp = f?.uuid && await eda.lib_Footprint.getGeometry(f.uuid,f.libraryUuid);
   rows.push({code, name:d?.name, device:d?.uuid, symbol:s?.uuid, footprint:f?.uuid,
     package:f?.name, supplier:d?.attributes?.["Supplier Part"],
     pins:sym?.pins?.map(p=>[p.pinNumber,p.pinName]), geometry:sym,
+    ...(unitGeometries ? {unitGeometries} : {}),
     pads:fp?.pads?.map(p=>p.padNumber ?? p.number)});
 }
 return rows;
