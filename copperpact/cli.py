@@ -1,115 +1,158 @@
-"""命令边界只处理参数、显示和进程状态。"""
+"""Explicit offline, model and replay paths. No EDA or case engine is loaded."""
 
 import argparse
 import json
 import sys
 
-from . import __version__, design, wish
-from .codex import HostError
-from .power import check_power
+from . import __version__
+from .constraints import milli, power_check
+from .intent import analyze, reply, request, restore
+from .legacy import import_v1
+from .records import read_request, save
+
+EXIT = {"screened": 0, "rejected": 1, "clarify": 3, "unsupported": 6}
 
 
-_EXIT = {"screened": 0, "rejected": 1, "invalid": 2, "clarify": 3, "review_required": 5}
-
-
-class _Once(argparse.Action):
-    """重复指定数值时停止，防止第二个值静默覆盖第一个值。"""
-
+class Once(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
         if getattr(namespace, self.dest) is not None:
             parser.error(f"{option_string} 只能指定一次")
         setattr(namespace, self.dest, values)
 
 
-def main(argv: list[str] | None = None) -> int:
-    # 禁用缩写，避免添加新选项后，原先的简写被解释为其他操作。
-    parser = argparse.ArgumentParser(
-        prog="copperpact", description="CopperPact 铜契 · 硬件设计助手", allow_abbrev=False
-    )
-    parser.add_argument("--version", action="version", version=f"CopperPact {__version__}")
-    commands = parser.add_subparsers(dest="command", required=True)
-    power = commands.add_parser(
-        "power", allow_abbrev=False, help="LoadLab 30 持续工作点初筛",
-        description="只检查同时持续吸收的端电压和电流。缺项时追问，禁止代入铭牌猜测。",
-        epilog="示例  copperpact power --voltage 24V --current 2A",
-    )
-    power.add_argument("--voltage", action=_Once, metavar="V", help="标称端电压，如 24V")
-    power.add_argument("--current", action=_Once, metavar="A", help="持续吸收电流，如 1250mA")
-    power.add_argument("--max-voltage", action=_Once, metavar="V", help="可选最高端电压，如 26.4V")
-    power.add_argument("--json", action="store_true", help="标准输出只写一份 JSON 报告")
+def parser():
+    root = argparse.ArgumentParser(prog="copperpact", allow_abbrev=False,
+                                   description="CopperPact 铜契 · 硬件需求分析，未授权工程操作")
+    root.add_argument("--version", action="version", version=f"CopperPact {__version__}")
+    commands = root.add_subparsers(dest="command", required=True)
 
-    request = commands.add_parser(
-        "wish", allow_abbrev=False, help="通过 Codex 澄清许愿，或离线回放",
-        description="--codex 会向现有 Codex 发送原话及回答。不要输入凭据或私有工程。")
-    mode = request.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--codex", action="store_true", help="使用本机已登录的 Codex，可能消耗额度")
-    mode.add_argument("--replay", action=_Once, metavar="FILE", help="离线重算 requirements.json")
-    request.add_argument("text", nargs="?", help="许愿原话")
-    request.add_argument("--reply", action="append", default=[], help="补充回答，可按顺序重复")
-    request.add_argument("--save", action="store_true", help="将含原话的记录保存至 runs 新目录")
-    request.add_argument("--json", action="store_true", help="标准输出只写需求 JSON")
+    def command(label, help_text):
+        cmd = commands.add_parser(label, help=help_text, description=help_text, allow_abbrev=False)
+        cmd.add_argument("--json", action="store_true", help="只输出结构化报告")
+        return cmd
 
-    draft = commands.add_parser(
-        "design", allow_abbrev=False, help="复核需求并生成 LoadLab 30 电路草案",
-        description="离线计算。退出 5 表示草案仍需审核，不能制造或上电。")
-    draft.add_argument("file", metavar="FILE", help="P1 需求文件或手写示例")
-    draft.add_argument("--save", action="store_true", help="保存含原话的 design.json 至 runs 新目录")
-    draft.add_argument("--json", action="store_true", help="标准输出写 JSON")
+    wish = command("wish", "分析原话，默认离线。显式指定 --codex 才发送原话")
+    wish.add_argument("text", nargs="?")
+    mode = wish.add_mutually_exclusive_group()
+    for flag, help_text in [("replay", "重算 v2 请求或报告"), ("import-v1", "只读导入旧档"),
+                            ("resume", "基于指定版本追加回答")]:
+        mode.add_argument("--" + flag, action=Once, metavar="FILE", help=help_text)
+    wish.add_argument("--codex", action="store_true", help="向 Codex 发送本次项目全部原话，可能消耗额度")
+    wish.add_argument("--project", action=Once, help="稳定项目 ID")
+    wish.add_argument("--name", action=Once, help="仅用于显示的项目名称")
+    wish.add_argument("--revision", action=Once, help="续答所依据的完整需求摘要")
+    wish.add_argument("--reply", action="append", default=[], help="追加回答，可重复")
+    wish.add_argument("--save", action="store_true", help="将含原话的报告另存为 runs 下的新文件")
+    command("preview", "离线重算并展示指定的 v2 记录").add_argument("file")
+    power = command("power", "给定单个持续工况，按显式上限计算")
+    for key in ("voltage", "current", "max-voltage", "limit"):
+        power.add_argument("--" + key, action=Once)
+    for key in ("design", "schematic"):
+        cmd = command(key, "当前版本仅分析需求，未提供工程执行能力")
+        cmd.add_argument("file")
+        if key == "schematic":
+            cmd.add_argument("--stage", action=Once)
+    return root
 
-    fragment = commands.add_parser(
-        "schematic", allow_abbrev=False, help="新建并回读 LoadLab 原理图",
-        description="使用本机半离线 EDA 系统库，生成独立待审工程。不会修改已有工程。")
-    fragment.add_argument("file", metavar="FILE", help="P1 需求记录")
-    fragment.add_argument("--stage", choices=("divider", "feedback", "power"), default="divider",
-                          help="默认双分压，feedback 增加运放和反馈，power 再接入主功率通路")
-    fragment.add_argument("--json", action="store_true", help="输出检查记录")
-    args = parser.parse_args(argv)
-    if args.command == "schematic":
-        from .eda import EdaError
-        from .schematic import generate
+
+def _wish(args):
+    if args.replay is not None or args.import_v1 is not None:
+        if (args.text is not None or args.reply or args.codex or args.revision is not None
+                or args.name is not None or (args.replay is not None and args.project is not None)):
+            raise ValueError("回放或导入不可混用新输入、确认或模型调用")
+        if args.replay is not None:
+            return restore(read_request(args.replay)[0])
+        return import_v1(*read_request(args.import_v1), args.project)
+
+    if args.resume is not None:
+        if (not args.reply or args.text is not None or args.name is not None
+                or not args.project or not args.revision):
+            raise ValueError("续答需要 --project、--revision 和 --reply")
+        result = reply(read_request(args.resume)[0], args.reply[0], args.project, args.revision)
+        data = request(result["turns"] + args.reply[1:], project_id=args.project,
+                       name=result["name"], origin=result["origin"])
+    else:
+        if args.text is None or args.revision is not None:
+            raise ValueError("需要原话，--revision 仅用于续答")
+        data = request([args.text, *args.reply], project_id=args.project,
+                       name="未命名" if args.name is None else args.name)
+    if args.codex:
+        from .codex import HostError, propose
         try:
-            report = generate(args.file, args.stage)
-        except ValueError as exc:
-            print(f"无效需求 · {exc}", file=sys.stderr)
-            return 2
-        except (EdaError, OSError) as exc:
-            print(f"原理图片段未通过 · {exc}", file=sys.stderr)
-            return 4
-        if args.json:
-            print(json.dumps(report, ensure_ascii=False))
-        elif "project" in report:
-            counts = report["counts"]
-            print(f"{report['scope']} · 重开核对通过 · {counts['parts']} 件 / "
-                  f"{counts['pins']} 脚 / {counts['nets']} 网")
-            for n, group in enumerate(report["proposals"], 1):
-                if group["status"] == "derate":
-                    print(f"第 {n} 档降额待确认 · {group['requested_ma']} → {group['proposed_ma']} mA")
-            print(report["project"])
-        else:
-            print(design.render(report) if "reason" not in report else report["reason"])
-        return _EXIT[report["status"]]
-    if args.command in ("wish", "design"):
-        if args.command == "wish":
-            if args.codex and not args.text:
-                request.error("请提供许愿原话")
-            if not args.codex and (args.text is not None or args.reply):
-                request.error("离线回放不能附带新原话或回答")
-        try:
-            status, body = wish.run(args) if args.command == "wish" else design.run(args)
+            data["proposal"], data["provider"] = propose(data["turns"])
         except HostError as exc:
-            print(exc, file=sys.stderr)
-            return 4
-        except OSError:
-            print("无法读取需求或写入本地记录，请检查目录权限。", file=sys.stderr)
-            return 4
-        except ValueError as exc:
-            print(f"无效需求 · {exc}", file=sys.stderr)
-            return 2
-        print(body)
-        return _EXIT[status]
-    if args.command == "power":
-        report = check_power(args.voltage, args.current, args.max_voltage)
-        # 语法正确的请求即使被拒绝也有完整报告，宿主可按退出码分流。
-        print(json.dumps(report, ensure_ascii=False) if args.json else report["message"])
-        return _EXIT[report["status"]]
-    parser.error("未知操作")
+            raise OSError(str(exc)) from exc
+    return analyze(data)
+
+
+def _power(args):
+    checks, questions = [], []
+    for raw, unit in [(args.voltage, "V"), (args.current, "A"), (args.max_voltage, "V"), (args.limit, "W")]:
+        if raw is not None:
+            milli(raw, unit)
+    if not args.voltage or not args.current:
+        questions.append("请补充同一端口的工作电压和电流。")
+    else:
+        checks.append(power_check(args.voltage, args.current, args.limit))
+        if args.max_voltage is not None:
+            checks.append(power_check(args.max_voltage, args.current, args.limit))
+            if checks[1]["mv"] < checks[0]["mv"]:
+                raise ValueError("最高电压不能低于标称值")
+    if args.limit is None:
+        questions.append("请通过 --limit 明确功率上限。")
+    status = "clarify" if questions else (
+        "rejected" if any(row["margin_uw"] < 0 for row in checks) else "screened")
+    return dict(schema="copperpact.power.v2", status=status, checks=checks, questions=questions,
+                release_allowed=False)
+
+
+def watts(uw):
+    whole, fraction = divmod(uw, 1000000)
+    return f"{whole}.{fraction:06}".rstrip("0").rstrip(".") + " W"
+
+
+def render(result):
+    lines = [f"CopperPact · {result['status']} · 仅需求分析"]
+    if "project_id" in result:
+        lines.append(f"{result['name']} · {result['project_id']} · {result['revision']}")
+        for fact in result["facts"]:
+            label = "模型摘录" if fact.get("proposed") else "原话"
+            lines.append(f"{label} {fact['source_turn']} · {fact['kind']} · {fact['quote']}")
+    for c in result.get("checks", []):
+        text = f"{c['mv']} mV × {c['ma']} mA = {watts(c['power_uw'])}"
+        margin = c["margin_uw"]
+        if margin is not None:
+            text += (" · 超出 " if margin < 0 else " · 余量 ") + watts(abs(margin))
+        lines.append(text)
+    for conflict in result.get("conflicts", []):
+        lines.append(conflict["reason"] + " · " + " / ".join(f["quote"] for f in conflict["sources"]))
+    if result["status"] == "clarify":
+        lines.append("请确认 · " + result["questions"][0])
+        if len(result["questions"]) > 1:
+            lines.append("其余待核问题见 --json。")
+    lines.extend(result.get("gaps", []))
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    try:
+        if args.command == "wish":
+            result = _wish(args)
+            if args.save:
+                print(save(result).as_posix(), file=sys.stderr)
+        elif args.command == "preview":
+            result = restore(read_request(args.file)[0])
+        elif args.command == "power":
+            result = _power(args)
+        else:
+            result = dict(status="unsupported", release_allowed=False,
+                          gaps=["R1 仅分析需求，旧版复跑见 docs/r0.md。未操作工程。"])
+        print(json.dumps(result, ensure_ascii=False) if args.json else render(result))
+        return EXIT[result["status"]]
+    except (ValueError, RecursionError) as exc:
+        print(f"输入无效 · {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"操作失败 · {exc}", file=sys.stderr)
+        return 4

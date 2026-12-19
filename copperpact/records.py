@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import uuid
 
-from .requirements import decode
+from .contract import INTENT, decode
 
 
 def read_request(filename: str) -> tuple[dict, str]:
@@ -17,18 +17,13 @@ def read_request(filename: str) -> tuple[dict, str]:
     if len(raw) > 512_000:
         raise ValueError("需求文件不能超过 512000 字节")
     record = decode(raw.decode("utf-8-sig"))
-    if record.get("schema") != "copperpact.requirements.v1":
-        raise ValueError("不支持的需求记录版本")
     return record, hashlib.sha256(raw).hexdigest()
 
 
 def save(report: dict) -> Path:
-    if report["schema"] == "copperpact.requirements.v1":
-        kind, name = "wish", "requirements.json"
-    elif report["schema"] == "copperpact.design.v1":
-        kind, name = "design", "design.json"
-    else:
+    if report["schema"] != INTENT:
         raise ValueError("未知的输出类型")
+    kind, name = "wish", "intent.json"
     # 模型和用户文本均不参与路径拼接。每次新建目录，用临时文件避免暴露半份结果。
     root = Path("runs")
     root.mkdir(exist_ok=True)
@@ -41,8 +36,10 @@ def save(report: dict) -> Path:
     folder.mkdir()
     target = folder / name
     stage = folder / "pending.json"
-    with stage.open("x", encoding="utf-8") as file:
-        json.dump(report, file, ensure_ascii=False, indent=2)
-        file.write("\n")
+    raw = (json.dumps(report, ensure_ascii=False, indent=2) + "\n").encode("utf8")
+    if len(raw) > 512_000:
+        raise ValueError("报告超出可回读大小")
+    with stage.open("xb") as file:
+        file.write(raw)
     stage.rename(target)
     return target

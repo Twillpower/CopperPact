@@ -16,7 +16,7 @@ class ArchivePathTests(unittest.TestCase):
             child = Path(work) / "child"
             child.mkdir()
             with patch.object(Path, "cwd", return_value=child / ".."):
-                result = save({"schema": "copperpact.requirements.v1"})
+                result = save({"schema": "copperpact.intent.v2"})
             self.assertEqual(result.parent.parent, Path("runs"))
             self.assertTrue(result.is_file())
 
@@ -33,6 +33,6 @@ class ArchivePathTests(unittest.TestCase):
 
             with patch.object(Path, "resolve", redirect):
                 with self.assertRaisesRegex(OSError, "unexpected output root"):
-                    save({"schema": "copperpact.design.v1"})
+                    save({"schema": "copperpact.intent.v2"})
             self.assertFalse(list(Path("runs").iterdir()))
             self.assertFalse(list(other.iterdir()))

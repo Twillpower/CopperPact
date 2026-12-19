@@ -19,8 +19,6 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ matrix.python }}
-      # Run only standard-library tests and deterministic examples on hosted runners.
+      # No credentials, EDA or historical checkout required.
       - name: Unit and CLI tests
         run: python -B -X utf8 -S -m unittest discover -s tests -v
-      - name: Check reviewed P4 snapshot, feedback swap and T15
-        run: python -B -X utf8 -S -m tools.preview

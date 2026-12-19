@@ -18,8 +18,8 @@ copperpact = "copperpact.cli:main"
 [tool.setuptools]
 packages = ["copperpact"]
 
-[tool.setuptools.package-data]
-copperpact = ["fragment.js"]
-
 [tool.setuptools.dynamic]
 version = {attr = "copperpact.__version__"}
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
