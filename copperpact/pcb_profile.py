@@ -50,6 +50,47 @@ def select_width(profile, widths, pitches, ceiling):
                 width=min(feasible)[1] if feasible else None)
 
 
+def select_corners(profile, widths, pitches, ceiling, corners):
+    """Rank a common nominal width under specified process variations."""
+    if not isinstance(corners, list) or not 1 <= len(corners) <= 12:
+        raise ValueError("expected one to twelve process corners")
+    for item in corners:
+        if type(item) is not dict or set(item) != {"height", "copper", "er", "width_delta"}:
+            raise ValueError("incomplete process corner")
+        delta = item["width_delta"]
+        if type(delta) not in (int, float) or not -1e8 <= delta <= 1e8:
+            raise ValueError("invalid width variation")
+    _positive(ceiling)
+    if not isinstance(widths, list) or not isinstance(pitches, list) or not pitches:
+        raise ValueError("missing widths or pitches")
+    variations = [0] + [item["width_delta"] for item in corners]
+    single = isinstance(profile, dict) and profile.get("mode") == "single"
+    pitch = min(_positive(p, single) for p in pitches)
+    allowed = [w for w in widths if _positive(w) + min(variations) > 0
+               and w + max(variations) <= ceiling and (single or w + max(variations) < pitch)]
+    nominal = select_width(profile, allowed, pitches, ceiling)
+    choices = [row["width"] for row in nominal["reports"]]
+    cases = [nominal]
+    for item in corners:
+        params = item.copy()
+        delta = params.pop("width_delta")
+        cases.append(select_width({**profile, **params}, [w + delta for w in choices],
+                                  pitches, ceiling))
+    reports, feasible = [], []
+    for group in zip(*(case["reports"] for case in cases), strict=True):
+        w = group[0]["width"]
+        sections = [s for row in group for s in row["sections"]]
+        worst = max(abs(s[k] - profile["target"]) for s in sections
+                    for k in ("ideal_ohm", "coarse_ohm"))
+        issues = sorted({v for row in group for v in row["issues"]})
+        if not set(issues) - {"reference"}:
+            feasible.append((worst, w))
+        reports.append(dict(width=w, worst_ohm=round(worst, 5), issues=issues, cases=list(group)))
+    return dict(mode="offline", release_allowed=False, pitches=nominal["pitches"], reports=reports,
+                status="review_required" if feasible else "rejected",
+                width=min(feasible)[1] if feasible else None)
+
+
 def edge_returns(box, offset, pitch, inset, via, clearance):
     """Generate independent sites outside the edges of a rectangular land."""
     if not isinstance(box, (list, tuple)) or len(box) != 4:

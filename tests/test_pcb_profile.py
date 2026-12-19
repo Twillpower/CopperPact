@@ -1,10 +1,33 @@
 import unittest
 from unittest.mock import patch
 
-from copperpact.pcb_profile import edge_returns, select_width
+from copperpact.pcb_profile import edge_returns, select_corners, select_width
 
 
 class ProfileTests(unittest.TestCase):
+    def test_corner_uses_fixed_pitch_and_coarse_mesh(self):
+        def solve(spec):
+            values = []
+            for w, gap in spec["candidates"]:
+                self.assertEqual(w + gap, 300)
+                values.append(dict(ideal_ohm=80 + (w - 125) / 5, coarse_ohm=80 + (w - 115) / 3,
+                                   blockers=["target"] if w > 135 else []))
+            return dict(sections=values)
+
+        with patch("copperpact.pcb_profile.impedance", side_effect=solve):
+            spec = dict(mode="differential", target=80)
+            corner = dict(height=98, copper=28, er=4, width_delta=5)
+            result = select_corners(spec, [110, 120, 135, 142], [300], 145, [corner])
+            self.assertEqual(result["width"], 110)
+            self.assertEqual(len(result["reports"]), 3)
+            self.assertFalse(result["release_allowed"])
+            refused = select_corners(spec, [135], [300], 145, [corner])
+            self.assertEqual(refused["status"], "rejected")
+            self.assertIsNone(refused["width"])
+            for bad in ([], [{}], [dict(corner, width_delta=True)]):
+                with self.assertRaises(ValueError):
+                    select_corners(spec, [115], [300], 145, bad)
+
     def test_external_sites(self):
         sites = edge_returns([10, 30, 50, 70], 6, 16, 4, 8, 2)
         self.assertEqual(sites[0], [[14, 30], [14, 24]])
