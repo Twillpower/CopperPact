@@ -67,6 +67,12 @@ def parser():
     electrical.add_argument("file")
     electrical.add_argument("--design", required=True, action=Once)
     electrical.add_argument("--drawing", action=Once, help="复核已关闭的原生多页工程及其网表")
+    pcb = command("pcb-place", "离线初排 PCB 顶层器件或核对读回的原点坐标")
+    pcb.add_argument("file")
+    pcb.add_argument("--observed", action=Once, help="含输入摘要、单位和原点坐标的独立读回")
+    sync = command("pcb-check", "核对原理图物理引脚、PCB 网表和实际焊盘")
+    sync.add_argument("source")
+    sync.add_argument("board")
     draw = command("draw", "默认离线预览，--approve 完整摘要才在真实 EDA 新建工程")
     draw.add_argument("file")
     draw.add_argument("--expected", required=True, action=Once)
@@ -182,6 +188,24 @@ def _draw(args):
     return result
 
 
+def _placement(args):
+    from .contract import fields
+    from .pcb_place import check, place
+    spec = read_request(args.file)[0]
+    planned = place(spec)
+    if args.observed is None:
+        return dict(planned, mode="preview")
+    data = read_request(args.observed)[0]
+    fields(data, ("unit", "points", "input_sha256"))
+    if data["unit"] != planned["unit"] or data["input_sha256"] != planned["input_sha256"]:
+        raise ValueError("PCB 读回的单位或约束摘要不符")
+    measured = check(spec, data["points"])
+    changed = sorted(ref for ref, point in planned["points"].items()
+                     if point != measured["points"][ref])
+    return dict(measured, mode="offline", changed=changed, consistent=not changed,
+                status="rejected" if changed else "review_required")
+
+
 def render(result):
     if result.get("mode") in ("preview", "offline", "eda"):
         return json.dumps(result, ensure_ascii=False, indent=2)
@@ -272,6 +296,11 @@ def main(argv=None):
         elif args.command == "electrical":
             from .electrical import assess
             result = assess(read_request(args.file)[0], read_request(args.design)[0], args.drawing)
+        elif args.command == "pcb-place":
+            result = _placement(args)
+        elif args.command == "pcb-check":
+            from .pcb_check import compare_pads
+            result = compare_pads(read_request(args.source)[0], read_request(args.board)[0])
         elif args.command == "draw":
             result = _draw(args)
         elif args.command in ("capture", "revise", "locks"):

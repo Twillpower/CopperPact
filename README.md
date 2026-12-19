@@ -10,6 +10,8 @@ CopperPact 算出需要 **48 W**，超出上限 **18 W**，会拒绝这项要求
 
 ## Quickstart
 
+已有器件外廓和机械约束时，可运行 [PCB 顶层初排与坐标复核](docs/pcb-place.md)。该步骤只生成和核对位置，尚需原生布线与工艺检查。
+
 在仓库根目录使用 Python 3.11+ 和 PowerShell。以下命令只用标准库，离线运行，无需模型或 EDA。
 
 ```powershell
