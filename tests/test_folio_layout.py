@@ -259,6 +259,23 @@ class FolioLayoutTests(unittest.TestCase):
         [separate] = layout(prepare(*_pairs([("FIRST","SECOND")]*2)))
         self.assertEqual(len(host._wire_groups(separate)), 4)
 
+    def test_parallel_captions_have_clearance_before_packing(self):
+        from copperpact.lettering import advance
+        for name in ("S", "WIDE_MODULE_WWW_123456", "并联支路长名称测试"):
+            job = prepare(*_pairs([("UP","DOWN")]*4))
+            job["library"]["C47"]["name"] = name
+            original = deepcopy(job)
+            [page] = layout(job)
+            self.assertEqual(job, original)
+            for unit in page["units"][1:]:
+                lo, hi = sorted(pin["line"][2] for pin in unit["pins"])
+                x = unit["anchor"][0]
+                self.assertGreaterEqual(x - lo, 10)
+                self.assertGreaterEqual(hi - x - max(36, advance(name)), 10)
+                self.assertLessEqual(unit["at"][0] + unit["bounds"][0], lo)
+                self.assertGreaterEqual(unit["at"][0] + unit["bounds"][2], hi)
+            self.assertEqual(len(host._wire_groups(page)), 2)
+
     def test_parallel_rails_join_each_branch_without_duplicate_labels(self):
         left, right = "BUS_1", "BRANCH_2"
         dual = [(left,right)]*3

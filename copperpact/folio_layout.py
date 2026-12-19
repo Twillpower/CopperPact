@@ -96,6 +96,28 @@ def _banks(cells):
     return [i for i in (0,1) if len({(pair[i]["net"],pair[i]["end"][0]) for pair in pairs})==1]
 
 
+def _clear_rails(cells, library):
+    """Keep vertical trunks clear of the captions above the branch pins."""
+    shared = _banks(cells)
+    if not shared:
+        return
+    pairs = [sorted(c["pins"], key=lambda p: p["x"]) for c in cells]
+    for side in shared:
+        # A vertical segment runs above every branch except the first.
+        # Extend all leads together, before measuring the group's width.
+        direction = 1 if side else -1
+        edge = direction * pairs[0][side]["end"][0]
+        for cell in cells[1:]:
+            x = cell["anchor"][0]
+            labels = (cell["unit"], library[cell["code"]]["name"])
+            width = max(36, *(max(advance(s), _width(s)) for s in labels))
+            edge = max(edge, _grid((x + width if side else -x) + 10))
+        for cell, pair in zip(cells, pairs):
+            pair[side]["end"][0] = direction * edge
+            old = cell["bounds"][2*side]
+            cell["bounds"][2*side] = direction * max(edge, direction * old)
+
+
 def _rails(local, shared):
     result = []
     for side in shared:
@@ -203,6 +225,8 @@ def _page(job, page, order, index):
     notes = page.get("notes",[])
     _check(len(notes) <= 3 and all(_width(s) <= 900 for s in notes), "页下注释过长")
     groups = [(g["title"],[_cell(job,u) for u in g["units"]]) for g in page["groups"]]
+    for _, items in groups:
+        _clear_rails(items, job["library"])
     cells, frames, texts, rails = [], [], [], []
     count = len(job["pages"])
     _check(len(groups)<=40 and sum(len(g) for _,g in groups)<=120, "单页内容过多，需拆页")
