@@ -6,7 +6,7 @@
 
 CopperPact 算出需要 **48 W**，超出上限 **18 W**，会拒绝这项要求。换成接口设计任务，它可以追问缺少的条件，按速率与供电选择模块，再用独立的逐脚连接表核对原理图。
 
-[首次体验](docs/try.md) · [模块选型与比较](docs/plan.md) · [原理图生成与改版](docs/schematic.md) · [多页原理图](docs/folio.md) · [版本记录](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md) · [授权](LICENSING.md)
+[首次体验](docs/try.md) · [模块选型与比较](docs/plan.md) · [原理图生成与改版](docs/schematic.md) · [多页原理图](docs/folio.md) · [电气约束复核](docs/electrical.md) · [多页手改保护](docs/folio-guard.md) · [版本记录](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md) · [授权](LICENSING.md)
 
 ## Quickstart
 

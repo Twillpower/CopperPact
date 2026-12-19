@@ -57,6 +57,16 @@ def parser():
     mode = folio.add_mutually_exclusive_group()
     mode.add_argument("--approve", action=Once)
     mode.add_argument("--observed", action=Once)
+    edit = command("folio-edit", "盘点多页人工修改，在独立副本更新经核对的说明文字")
+    edit.add_argument("base")
+    edit.add_argument("current")
+    edit.add_argument("--changes", action=Once)
+    edit.add_argument("--strict", action="store_true", help="锁定状态未知时也禁止修改")
+    edit.add_argument("--approve", action=Once)
+    electrical = command("electrical", "按有单位的独立约束核对供电、复位、顺序及接口")
+    electrical.add_argument("file")
+    electrical.add_argument("--design", required=True, action=Once)
+    electrical.add_argument("--drawing", action=Once, help="复核已关闭的原生多页工程及其网表")
     draw = command("draw", "默认离线预览，--approve 完整摘要才在真实 EDA 新建工程")
     draw.add_argument("file")
     draw.add_argument("--expected", required=True, action=Once)
@@ -248,6 +258,20 @@ def main(argv=None):
             result = execute(read_request(args.file)[0], read_request(args.expected)[0],
                              [read_request(s)[0] for s in args.symbols], args.approve,
                              read_request(args.observed)[0] if args.observed else None)
+        elif args.command == "folio-edit":
+            from .folio_edit import execute
+            from .contract import fields
+            changes = None
+            if args.changes is not None:
+                data = read_request(args.changes)[0]
+                fields(data, ("changes",))
+                changes = data["changes"]
+                if type(changes) is not list:
+                    raise ValueError("修改清单需要列表")
+            result = execute(args.base, args.current, changes, args.approve, args.strict)
+        elif args.command == "electrical":
+            from .electrical import assess
+            result = assess(read_request(args.file)[0], read_request(args.design)[0], args.drawing)
         elif args.command == "draw":
             result = _draw(args)
         elif args.command in ("capture", "revise", "locks"):
