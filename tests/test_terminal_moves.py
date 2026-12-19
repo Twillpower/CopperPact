@@ -13,6 +13,7 @@ from copperpact.revision import normalized, translate
 from copperpact.sheet import leads, prepare
 from copperpact.terminals import check_tracks, guard_from_page
 from tests.test_sheet import fixture, readback
+from tests.test_recovery import PNG_BASE64
 
 
 def graph():
@@ -142,7 +143,7 @@ class TerminalMoveTests(unittest.TestCase):
         project = Mock(folder=root)
         project.opened.return_value = nullcontext()
         expected = dict(readback(),page="sheet",reopened=True)
-        obs = dict(expected,preview="iVBORw0KGgo=")
+        obs = dict(expected,preview=PNG_BASE64)
         receipt = dict(page="sheet",ids={p["ref"]:p["primitive"] for p in obs["parts"]})
         with patch("copperpact.drawing.invoke",return_value=obs), \
                 patch("copperpact.terminals.saved_guard",return_value={"locked":["changed"]}) as read:

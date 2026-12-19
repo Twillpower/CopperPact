@@ -1,9 +1,10 @@
 """Three-way merge for component translations on managed single-sheet projects."""
 from collections import Counter
 from copy import deepcopy
+from warnings import warn
 
 from .contract import digest, fields
-from .drawing import invoke, reopen, store
+from .drawing import check_receipt, invoke, reopen, store
 from .library import EdaError
 from .native_locks import check_writable, lock_report
 from .notes import note_edits, read_notes
@@ -13,23 +14,49 @@ from .preservation import check_saved, edit_details, outside, protected_edits, t
 from .reroute import move_terminals
 from .shorten import moved_guard, route
 from .sheet import ensure, leads, position, verify
+from .sheet_preview import saved_preview
 from .terminals import check_anchors, check_clearance, crossings, edges, ends, saved_guard
 from .wire_quality import quality
 from .workspace import clone, files_of, fingerprint, run_folder
 
 
-def snapshot(folder):
-    root = run_folder(folder)
+def _evidence(root):
+    """Check the saved run separately from the user's current Circuit files."""
     def read(name):
         file = root / (name + ".json")
         ensure(file.resolve() == file, "记录重定向")
         return read_request(file)[0]
 
-    job, obs, receipt, report = map(read, ("drawing", "observed", "receipt", "report"))
-    ensure(report["input_sha256"] == digest(job) and report["observed_sha256"] == digest(obs)
-           and receipt["page"] == obs["page"] and receipt["ids"] ==
-           {p["ref"]: p["primitive"] for p in obs["parts"]}, "工程记录身份不匹配")
-    ensure(report.get("consistent") is True and verify(job, obs)["consistent"], "工程证据不完整")
+    ensure((root/"report.json").is_file(), "本次工程未完成核验，请从上次核验版重新预览")
+    report = read("report")
+    ensure(report.get("consistent") is True, "工程未通过核验，请从上次核验版重新预览")
+    job, obs, receipt = map(read, ("drawing", "observed", "receipt"))
+    try:
+        check_receipt(obs, receipt)
+        preview = saved_preview(root)
+    except EdaError as error:
+        raise ValueError("工程证据不完整 · " + str(error)) from error
+    if "preview_sha256" in report or "receipt_sha256" in report:
+        ensure(report.get("preview_sha256") == preview and report.get("receipt_sha256") == digest(receipt),
+               "工程预览或回执与本次报告不符")
+        original = report.get("project_sha256")
+        ensure(type(original) is str and len(original) == 64 and
+               all(c in "0123456789abcdef" for c in original), "缺少有效的原工程摘要")
+    else:
+        warn("历史报告未绑定预览摘要，仅能检查 PNG 完整性，无法确认图片来源。", RuntimeWarning)
+    verified = verify(job, obs)
+    ensure(verified["consistent"] and all(report.get(k) == v for k,v in verified.items()),
+           "工程记录身份或核验结果不匹配")
+    proposal = root / "proposal.json"
+    if proposal.exists() or proposal.is_symlink():
+        ensure(report.get("retained_sha256") == read("proposal").get("retained_sha256"),
+               "改版记录缺失或核验未通过")
+    return job, obs, receipt, report
+
+
+def snapshot(folder):
+    root = run_folder(folder)
+    job, obs, receipt, report = _evidence(root)
     sha = fingerprint(root)
     ensure(sha == report.get("project_sha256"), "工程已修改，请先在副本重新回读")
     return job, obs, receipt, sha
@@ -280,21 +307,9 @@ def revise(base, current, change, approval=None):
 def capture(folder):
     """Refresh a manually saved user version by opening an independent clone only."""
     root = run_folder(folder)
-    def read(name):
-        path = root / (name + ".json")
-        ensure(path.resolve() == path, "记录重定向")
-        return read_request(path)[0]
-    # A failed reopen may have written a receipt, preview and observed data.
-    # Do not let capture turn that partial revision into a new trusted baseline.
-    proposal = root / "proposal.json"
-    if proposal.exists() or proposal.is_symlink():
-        ensure((root / "report.json").is_file(), "改版未完成核验，请从上次核验版重新预览")
-        report = read("report")
-        ensure(report.get("consistent") is True and
-               report.get("retained_sha256") == read("proposal").get("retained_sha256") and
-               report.get("input_sha256") == digest(read("drawing")) and
-               report.get("observed_sha256") == digest(read("observed")), "改版记录缺失或核验未通过")
-    job, receipt = read("drawing"), read("receipt")
+    # The saved evidence must be complete even for a first draw or capture.
+    # A user edit legitimately changes Circuit, so clone its *current* bytes.
+    job, _, receipt, _ = _evidence(root)
     before = fingerprint(root)
     retained = (page_state(root,receipt["page"])
                 if job.get("page",{}).get("style") == "functional.v3" else None)

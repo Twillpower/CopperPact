@@ -92,7 +92,8 @@ class RerouteTests(unittest.TestCase):
         project = Mock(folder=root)
         project.opened.return_value = nullcontext()
         proof = dict(page="paper",ids={p["ref"]:p["primitive"] for p in self.obs["parts"]})
-        obs = dict(self.obs,preview="iVBORw0KGgo=")
+        from tests.test_recovery import PNG_BASE64
+        obs = dict(self.obs,preview=PNG_BASE64)
         with patch("copperpact.drawing.invoke",return_value=obs), \
                 patch("copperpact.pageguard.page_state",return_value={"art":"changed"}):
             with self.assertRaisesRegex(EdaError,"原生改动"):

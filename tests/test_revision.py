@@ -14,6 +14,7 @@ from copperpact.revision import merge, revise, translate
 from copperpact.sheet import prepare, verify
 from copperpact.workspace import fingerprint
 from tests.test_sheet import fixture, readback
+from tests.test_recovery import PNG, PNG_BASE64
 
 
 def request(**changes):
@@ -122,6 +123,7 @@ class RevisionTests(unittest.TestCase):
         obs = dict(readback(), page="sheet")
         receipt = dict(page="sheet", ids={p["ref"]:p["primitive"] for p in obs["parts"]})
         report = dict(verify(job, obs), project_sha256=fingerprint(root))
+        (root / "sheet.png").write_bytes(PNG)
         for name, data in [("drawing",job), ("observed",obs), ("receipt",receipt), ("report",report)]:
             store(root, name+".json", data)
         store(Path.cwd(), "move.json", request())
@@ -145,7 +147,7 @@ class RevisionTests(unittest.TestCase):
             project = Mock(folder=root)
             project.opened.return_value = nullcontext()
             obs = deepcopy(expected)
-            obs.update(page="sheet", preview="iVBORw0KGgo=")
+            obs.update(page="sheet", preview=PNG_BASE64)
             obs["wires"][0].update(fault)
             with self.subTest(fault=fault), patch("copperpact.drawing.invoke", return_value=obs):
                 with self.assertRaises((ValueError, EdaError)):

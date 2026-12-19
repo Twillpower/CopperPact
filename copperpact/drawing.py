@@ -1,14 +1,14 @@
 """LCEDA sessions are explicit. Only packaged JavaScript can be invoked."""
 
-from base64 import b64decode
 from importlib.resources import as_file, files
 import json
 
 from .contract import digest
 from .routing import preview_routes, route
 from .workspace import fingerprint
-from .library import Project, require
+from .library import EdaError, Project, require
 from .sheet import design_check, ensure, verify
+from .sheet_preview import save_preview, saved_preview
 from .placement import attributes, text_width
 
 
@@ -40,21 +40,45 @@ def right_edges(job):
     return edges
 
 
-def reopen(project, job, receipt, version, *, expected=None, capture=False, sources=(), guard=None,
-           retained=None, authorized=frozenset()):
+def check_receipt(observed, receipt):
+    """Use the same page and identity checks on the live and archived readback."""
+    require(type(receipt) is dict and type(receipt.get("page")) is str and receipt["page"].strip()
+            and observed.get("page") == receipt["page"] and type(observed.get("pages")) is int
+            and observed["pages"] == 1, "重开图页缺失或不匹配")
+    require(type(observed.get("drc")) is list, "缺少原生规则结果")
+    parts = observed.get("parts")
+    require(type(parts) is list and parts and all(
+        type(p) is dict and all(type(p.get(k)) is str and p[k].strip() for k in ("ref","primitive"))
+        for p in parts), "缺少原生器件身份")
+    ids = {p["ref"]:p["primitive"] for p in parts}
+    require(len(parts) == len(ids) == len(set(ids.values())) and receipt.get("ids") == ids,
+            "图元身份变化")
+
+
+def reopen(project, job, receipt, version, **checks):
+    """Publish evidence only for a fresh run. Keep failed copies for diagnosis."""
+    folder = project.folder
+    try:
+        for name in ("sheet.png", "observed.json", "report.json"):
+            path = folder / name
+            require(not path.exists() and not path.is_symlink(), "拒绝复用已有证据 " + name)
+        return _reopen(project, job, receipt, version, **checks)
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as error:
+        raise EdaError(f"重开核验失败 · {folder.name} 仅供排查，请从已确认输入或上次核验版重试 · {error}") from error
+
+
+def _reopen(project, job, receipt, version, *, expected=None, capture=False, sources=(), guard=None,
+            retained=None, authorized=frozenset()):
     with project.opened():
         page = job.get("page", {})
         observed = invoke(project, "read", titles=bool(page.get("titles")),
                           rightAligned=list(right_edges(job)),
                           orientation=page.get("style") == "functional.v3")
-    observed["reopened"] = True
-    png = b64decode(observed.pop("preview", ""), validate=True)
-    require(png.startswith(b"\x89PNG\r\n\x1a\n"), "预览导出失败")
+    observed = dict(observed, reopened=True)
     folder = project.folder
-    (folder / "sheet.png").write_bytes(png)
+    preview = save_preview(folder, observed.pop("preview", None))
+    check_receipt(observed, receipt)
     store(folder, "observed.json", observed)
-    require(receipt.get("page") and observed.get("page") == receipt["page"], "重开图页不匹配")
-    require(receipt.get("ids") == {p["ref"]: p["primitive"] for p in observed["parts"]}, "图元身份变化")
     if capture:
         by_ref = {p["ref"]: p for p in observed["parts"]}
         for part in job["parts"].values():
@@ -76,7 +100,9 @@ def reopen(project, job, receipt, version, *, expected=None, capture=False, sour
         report.update(retained_sha256=digest(saved),retained_groups=len(saved))
     for source, original in sources:
         require(fingerprint(source) == original, "原件摘要已变化")
-    report.update(bridge=version, folder=folder.as_posix(), project_sha256=fingerprint(folder))
+    require(saved_preview(folder) == preview, "预览落盘核对失败")
+    report.update(bridge=version, folder=folder.as_posix(), project_sha256=fingerprint(folder),
+                  preview_sha256=preview, receipt_sha256=digest(receipt))
     store(folder, "report.json", report)
     return report
 
