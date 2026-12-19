@@ -14,7 +14,7 @@ CopperPact 算出需要 **48 W**，超出上限 **18 W**，会拒绝这项要求
 
 多层板可先[检查层序、分区和参考面](docs/pcb-stack.md)，再规划[接入电源和地平面的引出线与过孔](docs/pcb-fanout.md)，对剩余连通组[批量布线](docs/pcb-batch.md)。加入新过孔后须重建覆铜，重新核对连续性、工艺及实际飞线。
 
-可以先[规划时钟与成对线路](docs/pcb-coupled.md)，固定这些受约束的铜线后[预留出口并重布允许修改的网络](docs/pcb-reroute.md)，最后[检查电源线局部加宽空间](docs/pcb-widen.md)。还可[按叠层和阻焊预检阻抗截面](docs/pcb-impedance.md)。重布与阻抗预览另需 Node.js 22 或更高版本。
+可以先[规划时钟与成对线路](docs/pcb-coupled.md)，固定这些受约束的铜线后[预留出口并重布允许修改的网络](docs/pcb-reroute.md)，最后[检查电源线局部加宽空间](docs/pcb-widen.md)。还可[按叠层和阻焊预检阻抗截面](docs/pcb-impedance.md)。[工艺与回流复核](docs/pcb-fabrication.md)支持逐脚图样比较、局部阻焊开窗和整网退步检查。重布与阻抗预览另需 Node.js 22 或更高版本。
 
 在仓库根目录使用 Python 3.11+ 和 PowerShell。以下命令只用标准库，离线运行，无需模型或 EDA。
 
