@@ -45,6 +45,13 @@ def _evidence(root):
     else:
         warn("历史报告未绑定预览摘要，仅能检查 PNG 完整性，无法确认图片来源。", RuntimeWarning)
     verified = verify(job, obs)
+    if "dividers" in job:
+        from .dividers import validate, verify_labels
+        checks = validate(job["dividers"], job["parts"])
+        names = saved_guard(root, obs)["display_names"]
+        ensure(checks == job.get("divider_checks") == report.get("divider_checks") and
+               verify_labels(job["dividers"], obs, names) == report.get("divider_labels"),
+               "分压断言或实际阻值不符")
     if verified["observation_identity"] == "unbound" and "observation_identity" not in report:
         # Before observation binding, the report still covered both full digests.
         del verified["observation_identity"]

@@ -74,7 +74,8 @@ def prepare(data, expected, library, *, shapes=None):
         data["parts"] = {k:[v[0],1,1,v[1]] for k,v in data["parts"].items()}
         data["schema"] = "copperpact.sheet.v1"
     fields(data, ("schema", "name", "project_id", "source", "parts", "nets", "nc"))
-    fields(expected, ("schema", "project_id", "source", "pins"))
+    fields(expected, {"schema", "project_id", "source", "pins"} |
+           ({"dividers"} if type(expected) is dict and "dividers" in expected else set()))
     fields(library, ("schema", "source", "parts"))
     ensure(data["schema"] == "copperpact.sheet.v1" and expected["schema"] == "copperpact.expected.v1"
            and library["schema"] == "copperpact.bindings.v1", "未知图纸或证据版本")
@@ -129,6 +130,11 @@ def prepare(data, expected, library, *, shapes=None):
         ensure(type(row) is list and len(row) >= 2 and match(r"C[1-9][0-9]*", row[0]), "预期缺编号")
         ensure(all(v is None or match(r"[\w.+-]+", v) for v in row[1:]), "预期网络无效")
         oracle[ref] = dict(code=row[0], pins=[v.upper() if v else None for v in row[1:]])
+    extra = {}
+    if "dividers" in expected:
+        from .dividers import validate
+        specs = expected["dividers"]
+        extra = dict(dividers=specs, divider_checks=validate(specs, parts))
     page = compose(parts, style, modules, shapes=shapes)
     if shapes:
         base = data["name"].split("·")[0].strip()
@@ -136,7 +142,7 @@ def prepare(data, expected, library, *, shapes=None):
             page["titles"] = dict(sheet="SCH_"+base, board="BD_"+data["project_id"])
     return dict(page=page, schema="copperpact.drawing.v2", project_id=data["project_id"], name=data["name"],
                 design=digest(data), expected=digest(expected), library=digest(library),
-                parts=parts, oracle=oracle)
+                parts=parts, oracle=oracle, **extra)
 
 
 def endpoint_errors(expected, actual):

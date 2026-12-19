@@ -15,4 +15,20 @@
 
 ```powershell
 python -B -X utf8 -S -m unittest tests.test_cross_project tests.test_signal_constraints tests.test_observation_identity tests.test_peripherals -v
+python -B -X utf8 -S -m unittest tests.test_dividers -v
 ```
+
+## 可选的分压量程断言
+
+逐脚连接正确也可能因阻值错误而超量程。针对正向、无负载、参考端为零电位的双电阻分压器，可在独立预期 JSON 的 `dividers` 数组中逐路提供如下对象。示例中的料号仅演示字段结构，使用前替换为实际库证据。
+
+```json
+{
+  "input": "SIGNAL", "tap": "SENSE", "return": "RET",
+  "input_max_mv": 6000, "tap_limit_mv": 2400,
+  "upper": {"ref": "R11", "code": "C101", "ohms": 27000, "tolerance_ppm": 10000},
+  "lower": {"ref": "R12", "code": "C102", "ohms": 12000, "tolerance_ppm": 10000}
+}
+```
+
+从独立物料资料确认阻值、容差和可用输入上限，核查上下臂料号与所连网络。容差单位为百万分之一。用上臂最小、下臂最大计算输出上界，超过限值则预览失败。重开后核对工程实际显示的电阻值，缺失、不可识别或不符时停止。无断言时不会推断量程。此检查未覆盖输入保护、掉电、负载、漏电、温漂和动态误差。

@@ -159,7 +159,8 @@ def _draw(args):
         return dict(mode="preview", status="rejected" if errors else "review_required",
                     input_sha256=digest(job), page=job["page"], changes=job["parts"],
                     routes=planned, checks={"design_reference":errors},
-                    release_allowed=False)
+                    release_allowed=False, **({"divider_checks": job["divider_checks"]}
+                                             if "divider_checks" in job else {}))
     result["status"] = "review_required" if result["consistent"] else "rejected"
     return result
 

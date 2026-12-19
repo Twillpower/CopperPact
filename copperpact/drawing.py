@@ -88,6 +88,12 @@ def _reopen(project, job, receipt, version, *, expected=None, capture=False, sou
     observed = {**observation_key(job), **observed}
     store(folder, "observed.json", observed)
     report = verify(job, observed)
+    if "dividers" in job:
+        from .dividers import verify_labels
+        from .terminals import saved_guard
+        names = saved_guard(folder, observed)["display_names"]
+        report["divider_labels"] = verify_labels(job["dividers"], observed, names)
+        report["divider_checks"] = job["divider_checks"]
     if expected is not None:
         from .revision import normalized
         require(normalized(expected) == normalized(sheet_content(observed)), "存在未授权差异，保留副本待查")
