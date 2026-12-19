@@ -143,11 +143,48 @@ def _images(encoded, names):
         raise EdaError("原生多页预览包无效") from e
 
 
+def _assemble(project, key, codes, width, row):
+    """Re-read ranges of a native multi-page ZIP without sharing mutable editor state."""
+    data = bytearray()
+    header = {k:v for k,v in row.items() if k not in ("segment","preview")}
+    require(header.get("id")==key["page"] and header.get("name")==key["name"],
+            "预览分段不属于当前图页")
+    total = None
+    for part in range(32):
+        require(type(row) is dict and set(row)==header.keys() | {"segment","preview"}
+                and all(row[k]==v for k,v in header.items()), "预览分段元数据发生变化")
+        segment = row["segment"]
+        require(type(segment) is dict and set(segment)=={"offset","total"} and
+                type(segment["offset"]) is int and segment["offset"]==len(data) and
+                type(segment["total"]) is int and 0<segment["total"]<=129_000_000 and
+                (total is None or total==segment["total"]), "预览分段偏移或长度不符")
+        total = segment["total"]
+        try:
+            require(type(row["preview"]) is str, "预览分段编码错误")
+            block = b64decode(row["preview"], validate=True)
+        except ValueError as exc:
+            raise EdaError("预览分段编码错误") from exc
+        require(block and len(data)+len(block)<=total, "预览分段为空或越界")
+        data.extend(block)
+        if len(data)==total:
+            require(data.startswith(b"PK\x03\x04"), "分段导出需要原生多页预览包")
+            # _images checks all names, sizes and per-file CRCs before use.
+            return dict(header, preview=b64encode(data).decode("ascii"))
+        if part == 31:
+            break
+        row = _invoke(project, "read", **key, codes=codes, exportPages=True,
+                      previewWidth=width, offset=len(data))
+    raise EdaError("预览分段超过次数上限")
+
+
 def _read_page(project, key, codes, export):
     """Retry only an explicit size refusal, never a failed or mutating action."""
     width = 2400
     for attempt in range(3):
         row = _invoke(project, "read", **key, codes=codes, exportPages=export, previewWidth=width)
+        if "segment" in row:
+            require(export and key["i"]>0, "非末页或单页不应返回分段")
+            return _assemble(project, key, codes, width, row)
         if "oversize" not in row:
             return row
         encoded, budget = row.get("encoded"), row.get("budget")

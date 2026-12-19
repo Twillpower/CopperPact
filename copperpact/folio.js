@@ -177,10 +177,19 @@ async function readPage() {
   const budget=8*1024*1024-65536-3*JSON.stringify(row).length;
   check(budget>0,"page metadata exceeds response limit");
   const encoded=4*Math.ceil(data.length/3);
-  if(encoded>budget)return {oversize:true,encoded,budget};
+  // Large drawings arrive as a ZIP. Each request is read-only and bound
+  // to the same schematic. Keep the final native directory and all CRCs.
+  const zip=data.length>=4 && data[0]===80 && data[1]===75 && data[2]===3 && data[3]===4;
+  const offset=a.offset??0;
+  check(Number.isSafeInteger(offset) && offset>=0 && offset<data.length,"invalid preview offset");
+  if(encoded>budget && !zip)return {oversize:true,encoded,budget};
+  const count=3*Math.floor(budget/4);
+  check(count>0 && (!offset || zip),"invalid preview segment");
+  const end=Math.min(data.length,offset+count);
   let raw="";
-  for(let i=0;i<data.length;i+=8192)raw+=String.fromCharCode(...data.subarray(i,i+8192));
+  for(let i=offset;i<end;i+=8192)raw+=String.fromCharCode(...data.subarray(i,Math.min(end,i+8192)));
   row.preview=btoa(raw);
+  if(offset || end<data.length)row.segment={offset,total:data.length};
   return row;
 }
 async function netlist() {
