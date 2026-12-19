@@ -45,35 +45,64 @@ def _warning(item, parts, values, forbidden, nets, delay):
         warning_us=delay-elapsed, closed_ppm=closed-vih, open_ppm=vil-opened)
 
 
-def _precharge(spec, parts, values, source, start, capacity, leak, nets):
-    pre, store = nets
-    branches = _names(spec["resistors"])
+def _bank(refs, nets, parts, values):
+    branches = _names(refs)
     shunts = {name for name, part in parts.items()
-              if len(part["pins"]) == 2 and set(part["pins"].values()) == {pre, store}}
+              if len(part["pins"]) == 2 and set(part["pins"].values()) == set(nets)}
     ensure(shunts == set(branches), "预充支路未完整覆盖")
     bounds = [_resistor(name, nets, parts, values) for name in branches]
     fast, slow = (1/sum(1/r for r in corner) for corner in zip(*bounds))
+    return fast, slow, min(pair[0] for pair in bounds)
+
+
+def _charge_time(initial, target, final, resistance, capacity):
+    """Right rectangles bound the time integral. Round each step up to µs."""
+    if final <= target:
+        return None
+    step = (target-initial)/256
+    elapsed = F(0)
+    for i in range(1,257):
+        us = resistance * capacity * 1000 * step / (final-initial-step*i)
+        elapsed += -(-us // 1)
+    return elapsed / PPM
+
+
+def _precharge(spec, parts, values, source, start, capacity, leak, nets):
+    fast, slow, smallest = _bank(spec["resistors"], nets, parts, values)
     supply_min, supply_max = source
     peak = supply_max / fast / 1000
-    hottest = supply_max**2 / min(pair[0] for pair in bounds) / PPM
-    # µA × ohm = µV. Integrate dt = R*C*dV/(Vfinal - V) with a conservative
-    # upper rectangle on each interval. Empty start, fixed path-loss bound.
-    final = supply_min - _num(spec["charge_loss_uv"]) - leak * slow
-    computed = dict(charge_peak_ma=peak, resistor_peak_uw=hottest, charge_final_uv=final)
-    margins = dict(charge_ma=_num(spec["charge_limit_ma"], 1)-peak,
+    hottest = supply_max**2 / smallest / PPM
+    loss = _num(spec["charge_loss_uv"])
+    final = supply_min - loss - leak * slow
+    watts = supply_max**2 / fast / PPM
+    computed, margins = {}, {}
+    split = F(0)
+    first = F(0)
+    if "acceleration" in spec:
+        from .staged import stage
+        data, checks = stage(spec["acceleration"], nets, parts, values,
+                             (fast, slow), supply_max, spec)
+        computed.update(data)
+        margins.update(checks)
+        fast = data["parallel_min_ohm"]
+        peak = max(peak, data["second_peak_ma"])
+        watts = max(watts, data["second_peak_uw"])
+        hottest = max(hottest, data["second_resistor_uw"])
+        split = min(start, data["late_uv"])
+        first = _charge_time(0, split, final, slow, capacity)
+        if split < start:
+            slow = data["parallel_max_ohm"]
+            final = supply_min - loss - leak * slow
+    computed.update(charge_peak_ma=peak, resistor_peak_uw=hottest, charge_final_uv=final,
+                    charge_peak_uw=watts, charge_min_ohm=fast)
+    margins.update(charge_ma=_num(spec["charge_limit_ma"], 1)-peak,
                    resistor_uw=_num(spec["resistor_limit_uw"], 1)-hottest)
     deadline = _num(spec["ready_max_s"], 1)
-    if final <= start:
-        # The asymptote is never reached in finite time, even at equality.
+    last = _charge_time(split, start, final, slow, capacity)
+    if first is None or last is None:
         margins["ready_s"] = -deadline
     else:
-        step = start / 256
-        # Round each term up to a microsecond to bound denominator growth.
-        elapsed = F(0)
-        for i in range(1, 257):
-            us = slow * capacity * 1000 * step / (final - step*i)
-            elapsed += -(-us // 1)
-        computed["ready_s"] = elapsed / PPM
+        computed["ready_s"] = first + last
         margins["ready_s"] = deadline - computed["ready_s"]
     return computed, margins
 
@@ -102,7 +131,8 @@ def evaluate(rule, values, parts, buffer_nf, off_us):
                   "source_limit_ma source_limit_mw extra_ma "
                   "series_uohm esr_uohm trigger_uv recovery_us reverse_ma block_us "
                   "reverse_limit_nc gate warning light_ma light_delta_uv buffer_max_nf").split()
-           + (["qualification"] if local else []))
+           + sorted({"qualification","acceleration","online"} & spec.keys()))
+    ensure("online" not in spec or local, "在线检测不能替代启动带载试验")
     source = _interval(transfer["selector"]["primary_uv"])
     feed, ground, fault = (_net(parts, paths[k][0]) for k in ("feed","return","fault"))
     primary, backup = (_net(parts, transfer[k][0]) for k in ("primary","backup"))
@@ -154,7 +184,7 @@ def evaluate(rule, values, parts, buffer_nf, off_us):
             if values[ref]["unit"] == "nF":
                 full += _limits(values[ref])[1]
     ensure(light <= load and maximum >= full, "轻载或并联容量上界不符")
-    demand = load + charged["charge_peak_ma"] + _num(spec["extra_ma"])
+    demand = load + charged.get("stuck_ma",charged["charge_peak_ma"]) + _num(spec["extra_ma"])
     watts = demand * source[1] / PPM
     computed.update(source_ma=demand, source_mw=watts)
     margins.update(source_ma=_num(spec["source_limit_ma"], 1)-demand,
@@ -175,6 +205,20 @@ def evaluate(rule, values, parts, buffer_nf, off_us):
     path = load * (_num(spec["series_uohm"], 1) + _num(spec["esr_uohm"], 1)) / 1000
     end = ready - loss - path - transfer["reserve_uv"]
     required = transfer["minimum_uv"] + transfer.get("min_margin_uv", 0)
+    if "online" in spec:
+        from .online import monitor
+        results, checks = monitor(rule, parts, values, (feed,ground,fault,store,primary,backup),
+                                  charged["charge_min_ohm"])
+        computed.update(results)
+        margins.update(checks)
+        # A stuck diagnostic load is fed by the reservoir, not the bus
+        # buffer. Charge it for the entire hold time and the full path.
+        probe = max(results["online_peak_ua"], _num(spec["online"]["current_ua"][1]))
+        headroom = probe * (spec["series_uohm"] + spec["esr_uohm"]) / PPM
+        depletion = probe * rule["hold_min_us"] / (1000*cmin)
+        low -= headroom
+        end -= headroom + depletion
+        computed.update(probe_budget_ua=probe, probe_drop_uv=headroom, probe_loss_uv=depletion)
     computed.update(passive_us=passive, reverse_nc=charge, handoff_uv=low,
                     storage_loss_uv=loss, storage_path_uv=path, storage_end_uv=end,
                     enable_required_uv=rise, sustain_required_uv=fall)
