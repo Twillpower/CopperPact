@@ -28,9 +28,9 @@ class Project:
     def __init__(self, *, drawing=False):
         self.exe = shutil.which("lceda-pro.exe")
         require(self.exe, "找不到 lceda-pro.exe")
-        root = Path.cwd() / "runs"
+        root = Path.cwd().resolve(strict=True) / "runs"
         root.mkdir(exist_ok=True)
-        require(root.resolve() == root, "runs 不可为外部链接")
+        require(root.resolve(strict=True) == root, "runs 不可为外部链接")
         self.folder = Path(tempfile.mkdtemp(dir=root, prefix="drawing-" if drawing else "lookup-"))
         name = "Circuit" if drawing else "LibraryProbe"
         self.path = self.folder / name / (name + ".eprj3")

@@ -1,6 +1,20 @@
 # Windows 临时目录中的存档回归
 
-> 历史版本记录。复跑下文请使用 [b41940b 源码](https://github.com/Twillpower/CopperPact/tree/b41940b)或文中指定的提交。当前用法见[首次体验](try.md)。
+## 单页工程路径回归
+
+在 [dbda5cb 的自动测试](https://github.com/Twillpower/CopperPact/actions/runs/50440761893)中，Ubuntu 两组通过，两组 Windows 各有 8 项错误和 2 项失败。临时工作目录使用 8.3 短名时，读取工程比较了未展开的目录和完整目录。创建副本也会误报 `runs` 被重定向。可在支持短名的临时工作目录下创建单页工程替身，分别传相对路径、短名绝对路径和完整绝对路径重现。
+
+只展开工作目录本身。在其下新建独立目录、读取或复制同一工程时必须得到一致的源摘要。拒绝重定向的 `runs`、替换过的工程目录和越出本地范围的路径。在仓库根目录运行以下离线回归，预期退出 0。
+
+```powershell
+python -B -X utf8 -S -m unittest tests.test_workspace tests.test_recovery tests.test_batch_moves tests.test_revision tests.test_library -q
+```
+
+本地在普通目录和使用真实 8.3 短名的临时目录分别通过 34 项专项验证。相对路径、短名绝对路径和完整路径读取同一工程，独立副本摘要与原件一致。对重定向目录的回归不依赖建立系统链接的权限。
+
+## 历史存档问题
+
+> 复跑下文请使用 [b41940b 源码](https://github.com/Twillpower/CopperPact/tree/b41940b)或文中指定的提交。当前用法见[首次体验](try.md)。
 
 [首推工作流](https://github.com/Twillpower/CopperPact/actions/runs/50338015121) 对应 fdd64f7，Ubuntu 两组通过。Windows 的 Python 3.11 和 3.14 均在 test_real_cli_roundtrip 和 test_reply_and_archive 返回 4，分别应返回 0 和 3。二者均会在临时目录执行 wish --save。公开仓库重新克隆后，常规本机路径下 79 项通过。
 

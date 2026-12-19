@@ -35,6 +35,6 @@ python -B -X utf8 -m unittest regression.test_install -q
 node regression/move_adapter.mjs
 ```
 
-本轮 Windows 复跑依次通过 242 项测试、2 项独立输入测试、1 项安装测试与 49 项编辑器替身检查，退出码均为 0。仅保留核心包、测试和包元数据时，242 项测试同样通过。失败时保留首个错误和输入，核对依赖与当前版本后重跑，不将模拟结果记作真实客户端结果。
+本轮 Windows 复跑依次通过 244 项测试、2 项独立输入测试、1 项安装测试与 49 项编辑器替身检查，退出码均为 0。仅保留核心包、测试和包元数据时，244 项测试同样通过。使用 [Windows 短路径](windows-archive.md)作为临时目录也通过 244 项。失败时保留首个错误和输入，核对依赖与当前版本后重跑，不将模拟结果记作真实客户端结果。
 
 [整项验收目标](acceptance.md) · [交付规范](hardware-delivery.md) · [返回项目](../README.md)

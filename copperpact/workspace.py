@@ -10,10 +10,17 @@ from .sheet import ensure
 
 
 def run_folder(value):
-    root = Path.cwd().resolve() / "runs"
-    folder = Path(value).absolute()
-    ensure(folder.parent == root and re.fullmatch(r"drawing-[a-z0-9_-]+", folder.name)
-           and folder.resolve(strict=True) == folder and folder.is_dir(), "需要本地 runs 下的独立绘图目录")
+    # Windows may spell the working directory using an 8.3 alias. Normalize
+    # only that prefix, never a redirected runs directory or a project link.
+    cwd = Path.cwd()
+    root = cwd.resolve(strict=True) / "runs"
+    requested = cwd / value
+    message = "需要本地 runs 下的独立绘图目录"
+    ensure(requested.parent in (cwd / "runs", root)
+           and re.fullmatch(r"drawing-[a-z0-9_-]+", requested.name), message)
+    folder = root / requested.name
+    ensure(root.resolve(strict=True) == root and folder.resolve(strict=True) == folder
+           and folder.is_dir(), message)
     return folder
 
 

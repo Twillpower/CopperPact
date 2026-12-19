@@ -145,7 +145,8 @@ class RecoveryTests(unittest.TestCase):
         with patch("copperpact.revision.clone", return_value=dest) as clone, \
                 patch("copperpact.drawing.invoke", return_value=self.obs):
             result = capture(self.root)
-        clone.assert_called_once_with(self.root, current)
+        clone.assert_called_once_with(self.root.resolve(strict=True), current)
+        self.assertEqual(result["folder"], dest.folder.resolve(strict=True).as_posix())
         self.assertEqual(result["project_sha256"], current)
         self.assertEqual(snapshot(dest.folder)[-1], current)
         self.assertEqual(source.read_text(), "manual edit")

@@ -18,7 +18,9 @@ runs/
 /artifacts/
 *.eprj3
 *.esch2
+*.ecfg
 *.epcb2
+*.epan2
 *.epro
 *.epro2
 *.epro3

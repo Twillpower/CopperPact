@@ -5,7 +5,7 @@ import json
 
 from .contract import digest
 from .routing import preview_routes, route
-from .workspace import fingerprint
+from .workspace import fingerprint, run_folder
 from .library import EdaError, Project, require
 from .sheet import design_check, ensure, verify
 from .sheet_preview import save_preview, saved_preview
@@ -100,6 +100,7 @@ def _reopen(project, job, receipt, version, *, expected=None, capture=False, sou
         report.update(retained_sha256=digest(saved),retained_groups=len(saved))
     for source, original in sources:
         require(fingerprint(source) == original, "原件摘要已变化")
+    folder = run_folder(folder)
     require(saved_preview(folder) == preview, "预览落盘核对失败")
     report.update(bridge=version, folder=folder.as_posix(), project_sha256=fingerprint(folder),
                   preview_sha256=preview, receipt_sha256=digest(receipt))
