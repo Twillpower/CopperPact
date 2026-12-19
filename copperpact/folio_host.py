@@ -143,12 +143,28 @@ def _images(encoded, names):
         raise EdaError("原生多页预览包无效") from e
 
 
+def _read_page(project, key, codes, export):
+    """Retry only an explicit size refusal, never a failed or mutating action."""
+    width = 2400
+    for attempt in range(3):
+        row = _invoke(project, "read", **key, codes=codes, exportPages=export, previewWidth=width)
+        if "oversize" not in row:
+            return row
+        encoded, budget = row.get("encoded"), row.get("budget")
+        require(export and row["oversize"] is True and set(row) == {"oversize","encoded","budget"}
+                and type(encoded) is int and type(budget) is int and 0 < budget < encoded,
+                "无效的预览大小回执")
+        require(width > 1200 and attempt < 2, "整套图页预览超出 CLI 返回容量，请减少单次图页内容")
+        # Grid density and text can prevent compressed size from scaling as area.
+        width = max(1200, min(width * 5 // 6, int(width * 0.95 * (budget / encoded)**0.5)))
+
+
 def _read(project, job, receipt):
     pages, pictures, raw = [], [], []
     for i,page in enumerate(job["layout"]):
         ids = receipt["units"][i]
         codes = {ids[c["unit"]]:c["code"] for c in page["units"]}
-        current = _invoke(project,"read",**_key(page,i,receipt),codes=codes,exportPages=i+1==len(job["layout"]))
+        current = _read_page(project, _key(page,i,receipt), codes, i+1==len(job["layout"]))
         image = current.pop("preview")
         require(current.get("paper")=="Drawing-Symbol_"+page.get("paper","A4"), "重开后图框不符")
         store(project.folder,f"read-{i+1:02}.json",current)

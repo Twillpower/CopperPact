@@ -163,16 +163,25 @@ async function readPage() {
     return Array.from({length:line.length/4},(_,i)=>[w.getState_Net(),line.slice(4*i,4*i+4)]);
   });
   const texts=(await eda.sch_PrimitiveText.getAll()).map(t=>[t.getState_X(),t.getState_Y(),t.getState_Content()]);
-  let raw="";
-  if(a.exportPages) {
-    const file=await eda.sch_ManufactureData.getPngFile("drawing.png",{width:2400});
-    const data=new Uint8Array(await file.arrayBuffer());
-    for(let i=0;i<data.length;i+=8192)raw+=String.fromCharCode(...data.subarray(i,i+8192));
-  }
   const sheets=await eda.sch_PrimitiveComponent.getAll("sheet",false);
   check(sheets.length===1,"paper count");
-  return {items,wires,texts,preview:btoa(raw),name:page.name,id:page.uuid,paper:sheets[0].getState_Symbol().name,
+  const row={items,wires,texts,preview:"",name:page.name,id:page.uuid,paper:sheets[0].getState_Symbol().name,
     title:(await tree.getSchematicPageInfo(page.uuid)).showTitleBlock};
+  if(!a.exportPages)return row;
+  const width=a.previewWidth;
+  check(Number.isInteger(width) && width>=1200 && width<=2400,"preview width");
+  const file=await eda.sch_ManufactureData.getPngFile("drawing.png",{width});
+  const data=new Uint8Array(await file.arrayBuffer());
+  check(data.length>0,"empty drawing");
+  // Reserve the CLI envelope and at most three UTF-8 bytes per UTF-16 code unit.
+  const budget=8*1024*1024-65536-3*JSON.stringify(row).length;
+  check(budget>0,"page metadata exceeds response limit");
+  const encoded=4*Math.ceil(data.length/3);
+  if(encoded>budget)return {oversize:true,encoded,budget};
+  let raw="";
+  for(let i=0;i<data.length;i+=8192)raw+=String.fromCharCode(...data.subarray(i,i+8192));
+  row.preview=btoa(raw);
+  return row;
 }
 async function netlist() {
   check(sch.page.length===a.ids.length && sch.page.every((p,i)=>p.uuid===a.ids[i]),"page list");
