@@ -79,6 +79,57 @@ def _actual(folder, design, values):
     return evidence,stamp
 
 
+def _cap_bank(rule, values, parts):
+    """Bound local usable capacitance and the entire directly connected bank."""
+    required = "id kind source rail return supply_pin return_pin local derating_ppm min_local_nf"
+    optional = {"remote", "shunts", "startup", "max_total_nf"}
+    fields(rule, set(required.split()) | (optional & rule.keys()))
+    ensure("startup" in rule or "max_total_nf" in rule, "缺少总容量上限或启动约束")
+    rail, ground = rule["rail"], rule["return"]
+    supply, ret = rule["supply_pin"], rule["return_pin"]
+    for name in (rail, ground, supply, ret):
+        string(name)
+    ref = supply.partition(".")[0]
+    ensure(rail != ground and ref == ret.partition(".")[0] and ref not in values
+           and _net(parts, supply) == rail and _net(parts, ret) == ground,
+           "电容组供回端点不符")
+    local = _names(rule["local"])
+    remote = _names(rule["remote"]) if "remote" in rule else []
+    shunts = _names(rule["shunts"]) if "shunts" in rule else []
+    members = _names(local + remote + shunts)
+    connected = {name for name, item in parts.items()
+                 if len(item["pins"]) == 2 and set(item["pins"].values()) == {rail, ground}}
+    ensure(connected == set(members), "跨接电源和回流的两端器件不符 " +
+           ", ".join(sorted(connected.symmetric_difference(members))))
+    for name in members:
+        unit = "ohm" if name in shunts else "nF"
+        ensure(name in values and values[name]["unit"] == unit, "电容组数值缺失或单位不符 " + name)
+
+    # Do not credit a reduction under bias when bounding cold-start current.
+    lower = sum(_limits(values[name])[0] for name in local)
+    effective = lower * (1 - _num(rule["derating_ppm"], 0, PPM-1) / PPM)
+    total = sum(_limits(values[name])[1] for name in local + remote)
+    computed = dict(local_min_nf=effective, total_max_nf=total)
+    margins = dict(local_nf=effective - _num(rule["min_local_nf"], 1))
+    if "max_total_nf" in rule:
+        margins["total_nf"] = _num(rule["max_total_nf"], 1) - total
+    if "startup" in rule:
+        start = rule["startup"]
+        keys = ["slew_v_s", "load_ua", "limit_ua"]
+        if "source_uv" in start or "limit_mw" in start:
+            keys += ["source_uv", "limit_mw"]
+        fields(start, keys)
+        charge = total * _num(start["slew_v_s"], 1) / 1000
+        current = charge + _num(start["load_ua"])
+        computed.update(charge_ua=charge, startup_ua=current)
+        margins["startup_ua"] = _num(start["limit_ua"], 1) - current
+        if "source_uv" in start:
+            power = current * _num(start["source_uv"], 1) / 10**9
+            computed["startup_mw"] = power
+            margins["startup_mw"] = _num(start["limit_mw"], 1) - power
+    return computed, margins
+
+
 def _rail_budget(rule, values, rails, returns, parts):
     """Estimated envelope at the load, using only caller-supplied upper bounds."""
     required = ("id kind source rail load return_load capacitors derating_ppm min_cap_nf "
@@ -146,9 +197,76 @@ def _rail_budget(rule, values, rails, returns, parts):
     }
 
 
+def _selector(item, mux, ground, parts, values):
+    """Compare two unloaded divider taps over the same input bounds as the gap."""
+    spec = item["selector"]
+    fields(spec, ("primary", "backup", "primary_uv", "backup_max_uv",
+                  "offset_uv", "noise_uv", "sense_uv"))
+    pre, backup = item["pre_uv"], item["backup_uv"]
+    normal, maximum = _interval(spec["primary_uv"])
+    standby = _num(spec["backup_max_uv"], 1)
+    ensure(pre < normal and backup <= standby, "选源范围与切换触发电压不符")
+    floor, ceiling = _interval(spec["sense_uv"])
+    offsets = spec["offset_uv"]
+    ensure(type(offsets) is list and len(offsets)==2, "应分别给出主优先及备用接管偏移")
+    priority, takeover = map(_num, offsets)
+    noise = _num(spec["noise_uv"])
+    measured, margins = {}, {}
+    used = {p.partition(".")[0] for role in ("primary","backup") for p in item[role]}
+
+    def divider(role):
+        branch = spec[role]
+        fields(branch, ("top", "bottom", "sense", "leakage_na"))
+        sense = branch["sense"]
+        string(sense)
+        ensure(sense.partition(".")[0]==mux, "比较端未接同一选择器 " + role)
+        tap = _net(parts, sense)
+        source = _net(parts, item[role][0])
+        count = sum(net==tap for part in parts.values() for net in part["pins"].values())
+        ensure(tap not in (source,ground) and count==3,
+               "分压中点应仅连接两臂和一个比较脚 " + role)
+        bounds = []
+        for arm, terminal in (("top",source), ("bottom",ground)):
+            ref = branch[arm]
+            string(ref)
+            ensure(ref not in used and ref in values and values[ref]["unit"]=="ohm",
+                   "选源分压电阻缺失、单位错误或重复 " + ref)
+            used.add(ref)
+            ensure(set(parts[ref]["pins"].values())=={terminal,tap}, "选源电阻接线不符 " + ref)
+            bounds.append(_limits(values[ref]))
+        leak = _num(branch["leakage_na"])/1000  # µA × Ω = µV
+
+        def voltage(v):
+            # Linear-fractional in each resistance, so all extrema are at corners.
+            samples = [(v+i*a)*b/(a+b) for a,b,i in product(*bounds, (-leak,leak))]
+            return min(samples), max(samples)
+
+        return voltage
+
+    primary_tap, backup_tap = divider("primary"), divider("backup")
+    primary_min, trigger_max = primary_tap(pre)
+    normal_min, _ = primary_tap(normal)
+    _, primary_max = primary_tap(maximum)
+    backup_min, _ = backup_tap(backup)
+    _, backup_max = backup_tap(standby)
+    for role, lowest, highest in (("primary",primary_min,primary_max),
+                                  ("backup",backup_min,backup_max)):
+        measured[role+"_sense_min_uv"] = lowest
+        measured[role+"_sense_max_uv"] = highest
+        margins[role+"_sense_low_uv"] = lowest - floor
+        margins[role+"_sense_high_uv"] = ceiling - highest
+
+    measured.update(normal_sense_min_uv=normal_min, trigger_sense_max_uv=trigger_max)
+    # Worst errors can have opposite signs on the two independent dividers.
+    margins.update(priority_uv=normal_min-backup_max-priority-noise,
+                   takeover_uv=backup_min-trigger_max-takeover-noise)
+    return measured, margins
+
+
 def _transfer(item, paths, parts, values, load):
-    fields(item, ("primary backup pre_uv backup_uv minimum_uv path_uohm current_ma "
-                  "capacitors derating_ppm gap_ns esr_uohm reserve_uv").split())
+    keys = ("primary backup pre_uv backup_uv minimum_uv path_uohm current_ma "
+            "capacitors derating_ppm gap_ns esr_uohm reserve_uv").split()
+    fields(item, set(keys) | ({"min_margin_uv","selector"} & item.keys()))
     def owners(pair):
         return {pin.partition(".")[0] for pin in pair}
 
@@ -183,10 +301,19 @@ def _transfer(item, paths, parts, values, load):
     extra = _num(item["reserve_uv"])
     trough = _num(item["pre_uv"],1)-path-gap-step-extra
     after = _num(item["backup_uv"],1)-path-extra
-    return (dict(buffer_nf=cap, path_drop_uv=path, gap_drop_uv=gap, esr_drop_uv=step,
-                 transfer_min_uv=trough, backup_min_uv=after),
-            dict(transfer_uv=trough-target, backup_uv=after-target,
-                 current_budget_mw=current*target/PPM-load))
+    measured = dict(buffer_nf=cap, path_drop_uv=path, gap_drop_uv=gap, esr_drop_uv=step,
+                    transfer_min_uv=trough, backup_min_uv=after)
+    margins = dict(transfer_uv=trough-target, backup_uv=after-target,
+                   current_budget_mw=current*target/PPM-load)
+    if "min_margin_uv" in item:
+        minimum = _num(item["min_margin_uv"])
+        margins.update(transfer_margin_uv=trough-target-minimum,
+                       backup_margin_uv=after-target-minimum)
+    if "selector" in item:
+        readings, limits = _selector(item, selector, ground, parts, values)
+        measured.update(readings)
+        margins.update(limits)
+    return measured, margins
 
 
 def _hold_up(rule, timings, parts, values):
@@ -271,6 +398,8 @@ def _evaluate(rule, values, rails, parts, returns, timings):
         string(rule["rail"])
         ensure(rule["rail"] in rails, "未声明受监控电源")
         return rails[rule["rail"]]
+    if kind=="cap_bank":
+        return _cap_bank(rule, values, parts)
     if kind=="rail_budget":
         return _rail_budget(rule, values, rails, returns, parts)
     if kind=="hold_up":
