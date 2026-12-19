@@ -12,6 +12,8 @@ CopperPact 算出需要 **48 W**，超出上限 **18 W**，会拒绝这项要求
 
 有器件外廓和机械约束时，先做 [PCB 顶层初排与坐标复核](docs/pcb-place.md)。再按实际焊盘[优化位置和方向](docs/pcb-refine.md)，为选定连接[生成短线与成对过孔](docs/pcb-route.md)，并[检查隔离和制造约束](docs/pcb-rules.md)。这些离线工具不会直接修改工程，仍须核对原生读回、全板连通与工艺。
 
+多层板可先[检查层序、分区和参考面](docs/pcb-stack.md)，再规划[接入电源和地平面的引出线与过孔](docs/pcb-fanout.md)，对剩余连通组[批量布线](docs/pcb-batch.md)。加入新过孔后须重建覆铜，重新核对连续性、工艺及实际飞线。
+
 在仓库根目录使用 Python 3.11+ 和 PowerShell。以下命令只用标准库，离线运行，无需模型或 EDA。
 
 ```powershell

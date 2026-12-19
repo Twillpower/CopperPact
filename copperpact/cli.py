@@ -76,6 +76,9 @@ def parser():
     refine.add_argument("request")
     command("pcb-route", "按优先级生成短线及获准的过孔候选").add_argument("file")
     command("pcb-rules", "核对 PCB 制造约束与隔离带").add_argument("file")
+    command("pcb-fanout", "规划焊盘至内层分区的接入").add_argument("file")
+    command("pcb-batch", "分网络规划外层增量走线和过孔").add_argument("file")
+    command("pcb-stack", "预检内层供电分区、铜颈和参考面").add_argument("file")
     sync = command("pcb-check", "核对原理图物理引脚、PCB 网表和实际焊盘")
     sync.add_argument("source")
     sync.add_argument("board")
@@ -314,6 +317,15 @@ def main(argv=None):
         elif args.command == "pcb-rules":
             from .pcb_rules import check_rules
             result = dict(check_rules(read_request(args.file)[0]), mode="offline")
+        elif args.command == "pcb-fanout":
+            from .pcb_fanout import fanout
+            result = fanout(read_request(args.file)[0])
+        elif args.command == "pcb-batch":
+            from .pcb_batch import batch
+            result = batch(read_request(args.file)[0])
+        elif args.command == "pcb-stack":
+            from .pcb_stack import check_stack
+            result = check_stack(read_request(args.file)[0])
         elif args.command == "pcb-check":
             from .pcb_check import compare_pads
             result = compare_pads(read_request(args.source)[0], read_request(args.board)[0])
