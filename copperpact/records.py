@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import uuid
 
-from .contract import INTENT, decode
+from .contract import INTENT, PLAN, decode
 
 
 def read_request(filename: str) -> tuple[dict, str]:
@@ -21,9 +21,9 @@ def read_request(filename: str) -> tuple[dict, str]:
 
 
 def save(report: dict) -> Path:
-    if report["schema"] != INTENT:
+    if report["schema"] not in (INTENT, PLAN):
         raise ValueError("未知的输出类型")
-    kind, name = "wish", "intent.json"
+    kind, name = ("wish", "intent.json") if report["schema"] == INTENT else ("plan", "plan.json")
     # 模型和用户文本均不参与路径拼接。每次新建目录，用临时文件避免暴露半份结果。
     root = Path("runs")
     root.mkdir(exist_ok=True)

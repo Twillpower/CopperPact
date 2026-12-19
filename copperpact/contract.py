@@ -7,6 +7,7 @@ import re
 
 KINDS = ("function", "interface", "supply", "must", "preference", "preserve", "condition")
 REQUEST = "copperpact.request.v2"
+PLAN = "copperpact.plan.v1"
 INTENT = "copperpact.intent.v2"
 
 

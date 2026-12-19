@@ -10,7 +10,7 @@ from .intent import analyze, reply, request, restore
 from .legacy import import_v1
 from .records import read_request, save
 
-EXIT = {"screened": 0, "rejected": 1, "clarify": 3, "unsupported": 6}
+EXIT = {"screened": 0, "rejected": 1, "clarify": 3, "review_required": 5, "unsupported": 6}
 
 
 class Once(argparse.Action):
@@ -22,7 +22,7 @@ class Once(argparse.Action):
 
 def parser():
     root = argparse.ArgumentParser(prog="copperpact", allow_abbrev=False,
-                                   description="CopperPact 铜契 · 硬件需求分析，未授权工程操作")
+                                   description="CopperPact 铜契 · 硬件需求和模块方案分析，不写工程")
     root.add_argument("--version", action="version", version=f"CopperPact {__version__}")
     commands = root.add_subparsers(dest="command", required=True)
 
@@ -43,12 +43,18 @@ def parser():
     wish.add_argument("--revision", action=Once, help="续答所依据的完整需求摘要")
     wish.add_argument("--reply", action="append", default=[], help="追加回答，可重复")
     wish.add_argument("--save", action="store_true", help="将含原话的报告另存为 runs 下的新文件")
-    command("preview", "离线重算并展示指定的 v2 记录").add_argument("file")
+    command("preview", "离线重算需求或方案报告").add_argument("file")
+    plan = command("plan", "离线重算需求并组合模块，输出待审方案")
+    plan.add_argument("file")
+    plan.add_argument("--save", action="store_true", help="另存完整报告到 runs")
+    compare = command("compare", "复算同一项目的两份方案报告，比较器件和端点")
+    compare.add_argument("before")
+    compare.add_argument("after")
     power = command("power", "给定单个持续工况，按显式上限计算")
     for key in ("voltage", "current", "max-voltage", "limit"):
         power.add_argument("--" + key, action=Once)
     for key in ("design", "schematic"):
-        cmd = command(key, "当前版本仅分析需求，未提供工程执行能力")
+        cmd = command(key, "方案使用 plan，未提供工程执行能力")
         cmd.add_argument("file")
         if key == "schematic":
             cmd.add_argument("--stage", action=Once)
@@ -112,6 +118,32 @@ def watts(uw):
 
 
 def render(result):
+    if result.get("schema") in ("copperpact.plan.v1", "copperpact.comparison.v1"):
+        lines = [f"CopperPact · {result['status']} · {result['project_id']} · 仅供评审"]
+        for key in ("selected", "rail", "removed", "added", "changed", "direction", "retained", "nets"):
+            if key in result:
+                lines.append(key + " · " + json.dumps(result[key], ensure_ascii=False))
+        if result.get("cost"):
+            cost = result["cost"]
+            amount = "暂无可用报价" if cost["known_fen"] is None else f"模块已知小计 {cost['known_fen']} 分"
+            lines.append(amount + " · 缺价 " + (", ".join(cost["missing"]) or "无"))
+        for check in result.get("checks", []):
+            margin = check["margin_uw"]
+            lines.append(watts(check["power_uw"]) + (" · 未指定上限" if margin is None else " · 余量 " + watts(margin)))
+        for key, rows in result.get("candidates", {}).items():
+            for row in rows:
+                if row["excluded"]:
+                    lines.append(f"{key} · {row['code']} · 排除 " + ", ".join(row["excluded"]))
+        lines.extend(c["reason"] for c in result.get("conflicts", []))
+        reasons = {"data_isolation": "缺少信号隔离能力", "isolated_power": "缺少隔离供电能力",
+                   "single_domain": "需要电平转换或独立供电域", "conversion": "缺少接口转换路径",
+                   "resources": "请核对上游需要的引脚资源", "exclusive_pins": "外部引脚重复占用",
+                   "current_budget": "分配电流超过可用电流", "allocations": "电流分配与选用模块不一致",
+                   "direction": "缺少匹配的方向控制", "supply": "供电来源与上游不匹配",
+                   "ambiguous_or_unknown_conversion": "请明确单个上游和下游接口及转换方向"}
+        lines.extend(result["questions"])
+        lines.extend(reasons.get(g, g) for g in result["gaps"])
+        return "\n".join(lines)
     lines = [f"CopperPact · {result['status']} · 仅需求分析"]
     if "project_id" in result:
         lines.append(f"{result['name']} · {result['project_id']} · {result['revision']}")
@@ -142,12 +174,23 @@ def main(argv=None):
             if args.save:
                 print(save(result).as_posix(), file=sys.stderr)
         elif args.command == "preview":
-            result = restore(read_request(args.file)[0])
+            from .contract import PLAN
+            from .planning import replay
+            record = read_request(args.file)[0]
+            result = replay(record) if record.get("schema") == PLAN else restore(record)
+        elif args.command == "plan":
+            from .planning import plan
+            result = plan(read_request(args.file)[0])
+            if args.save:
+                print(save(result).as_posix(), file=sys.stderr)
+        elif args.command == "compare":
+            from .planning import compare
+            result = compare(read_request(args.before)[0], read_request(args.after)[0])
         elif args.command == "power":
             result = _power(args)
         else:
             result = dict(status="unsupported", release_allowed=False,
-                          gaps=["R1 仅分析需求，旧版复跑见 docs/r0.md。未操作工程。"])
+                          gaps=["方案使用 plan，旧版复跑见 docs/r0.md。未操作工程。"])
         print(json.dumps(result, ensure_ascii=False) if args.json else render(result))
         return EXIT[result["status"]]
     except (ValueError, RecursionError) as exc:

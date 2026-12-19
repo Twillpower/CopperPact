@@ -51,5 +51,17 @@ class InstalledTests(unittest.TestCase):
         saved = first.stderr.strip()
         self.assertEqual(json.loads(run(3, "preview", saved, "--json").stdout), json.loads(first.stdout))
         run(1, "wish", "负载功率上限 24W，20V 持续 2A")
+        job = {"schema": "copperpact.planning.v1",
+               "request": {"schema": "copperpact.request.v2", "project_id": "blank", "name": "other",
+                           "turns": ["USB 转 UART，USB 供电，非隔离，自动方向，9600 bps"]},
+               "parameters": {"mv": 5000, "logic_mv": 5000, "available_ma": 90,
+                              "allocations_ma": {"bridge": 35}, "resources": {}}}
+        (work / "job.json").write_text(json.dumps(job), encoding="utf8")
+        planned = run(5, "plan", "job.json", "--json", "--save")
+        self.assertEqual(json.loads(planned.stdout)["modules"], ["bridge"])
+        saved_plan = planned.stderr.strip()
+        self.assertEqual(json.loads(run(5, "preview", saved_plan, "--json").stdout), json.loads(planned.stdout))
+        diff = run(5, "compare", saved_plan, saved_plan, "--json")
+        self.assertEqual(json.loads(diff.stdout)["nets"], {})
         run(6, "design", "not-opened")
         run(6, "schematic", "not-opened")

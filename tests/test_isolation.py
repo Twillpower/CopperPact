@@ -35,6 +35,11 @@ except SystemExit as exc:
     assert exc.code == 0
 assert main(['wish', 'USB 转 RS485', '--project', 'demo', '--json']) == 3
 assert main(['wish', '24V 输入，5V 输出，持续供电 2A', '--project', 'next', '--json']) == 0
+from copperpact.planning import plan
+record = plan({"schema":"copperpact.planning.v1","request":{"schema":"copperpact.request.v2","project_id":"serial","name":"接口评审","turns":["已有 UART 转 RS485，外部供电，两线半双工，无隔离，250 kbps，硬件方向控制，外部终端电阻"]},"parameters":{"mv":3300,"logic_mv":3300,"available_ma":150,"allocations_ma":{"line":80},"resources":{"tx":"TX1","rx":"RX1","enable":"DIR1"}}})
+assert record['status'] == 'review_required'
+print(json.dumps(record, sort_keys=True))
+assert 'copperpact.library' not in sys.modules
 assert 'copperpact.codex' not in sys.modules and 'copperpact.eda' not in sys.modules
 """
 
