@@ -10,7 +10,7 @@ CopperPact 算出需要 **48 W**，超出上限 **18 W**，会拒绝这项要求
 
 [首次体验](docs/try.md) · [模块选型与比较](docs/plan.md) · [原理图生成与改版](docs/schematic.md) · [多页原理图](docs/folio.md) · [电气约束复核](docs/electrical.md) · [多页手改保护](docs/folio-guard.md) · [版本记录](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md) · [授权](LICENSING.md)
 
-支持[三路混合电源](docs/assistant.md#三路混合电源)和[保留电源图手工标注](docs/assistant.md#保留电源图手工标注)。可在新副本调整位号、名称的位置，回到对话确认差异，再改接线性稳压支路。
+支持[三路共源启动仿真](docs/coupling.md)和[保留手工调整](docs/assistant.md#保留电源图手工调整)。可在新副本平移器件、调整导线和文字，回到对话确认差异，再改接线性稳压支路。
 
 ## Quickstart
 

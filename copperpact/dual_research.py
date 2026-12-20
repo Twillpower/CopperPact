@@ -66,10 +66,12 @@ def research(spec,simulator,folder,prior=None):
     with project.opened():
         items,data,libs,ranking = discover(project,spec,folder)
         calc = tune(spec,data,libs,simulator,prior)
-        joint.validate(simulator,spec,calc,data,libs)
-        items.update(passives(project,calc))
         if spec.get("mixed"):
             mixed.research(project,spec,calc,items,simulator,folder,prior)
+        joint.validate(simulator,spec,calc,data,libs)
+        if spec.get("mixed"):
+            calc.update(mixed.budget(spec,calc,calc["buck"]["runs"]))
+        items.update(passives(project,calc))
         codes = list(dict.fromkeys([p["code"] for p in items.values()]+[ports()[0]["code"]]))
         rows = project.query(codes)
     ensure([r.get("code") for r in rows]==codes and all(map(complete,rows)),"实际器件身份、焊盘或符号缺失")
@@ -82,9 +84,12 @@ def verify(spec,data,c,items,*,legacy=False):
     screen(spec)
     if not legacy or "joint" in c or spec.get("mixed"):
         ensure(c.get("joint"),"缺少双路联合仿真")
-        joint.check(spec,c,data,c["joint"])
+        context = c
+        if legacy and spec.get("mixed") and "dcr_mohm" not in c["buck"]:
+            context = {k:v for k,v in c.items() if k!="buck"}
+        joint.check(spec,context,data,c["joint"])
     if spec.get("mixed"):
-        mixed.verify(spec,c,items)
+        mixed.verify(spec,c,items,legacy=legacy)
     ensure(all(c[k]==v for k,v in feedback(spec,data).items()) and c["iterations"][-1]["passed"]
            and c["iterations"][-1]["cout_nf"]==c["cout_nf"]==items["cout"]["nf"]
            and c["iterations"][-1]["ripple_mv"]<=spec["ripple_mv"]
@@ -168,12 +173,14 @@ def build(project_id,spec,proposal,provider,items,data,calc,ranking,report):
 
 def summary(study):
     c,items = study["calculation"],study["selected"]
+    coupled = "dcr_mohm" in c.get("buck",{})
+    rails = "三路" if coupled else "A/B"
     trace = " → ".join(f"{x['cout_nf']/1000:g} µF / {x['ripple_mv']:.2f} mV" for x in c["iterations"])
     return (f"{items['regulator']['mpn']} + {items['ldo']['mpn']}。"
             f"低端直供 B {c['direct'][0]['vmean']:.3f} V，{c['reason']}，选 {c['feed']} 供电。"
             f"\nTI 分级仿真，C2 / 最差纹波 {trace}。"
             f"R1/R2 {c['upper']}/{c['lower']} Ω，L1 {c['uh']} µH。"
             f"\n联合启动及带载复核，A 最差纹波 {max(x['app'] for x in c['joint'])*1000:.2f} mV，"
-            f"B {c['joint'][0]['bmean']:.3f} V，A/B 输入峰值 {max(-r['imax'] for r in c['joint'])*1000:.2f} mA。"
+            f"B {c['joint'][0]['bmean']:.3f} V，{rails}输入峰值 {max(-r['imax'] for r in c['joint'])*1000:.2f} mA。"
             "仅覆盖指定上升时间，降额、热和实板仍需复核。"
-            + (mixed.summary(c,items) if study["spec"].get("mixed") else ""))
+            + (mixed.summary(c,items,study["spec"]["ripple_mv"]) if coupled else ""))

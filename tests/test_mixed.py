@@ -3,9 +3,9 @@ from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from copperpact import dual_dialog, mixed
+from copperpact import dual_dialog, dual_spice, mixed
 from copperpact.contract import digest
-from copperpact.manual_power import restore_marks, translations
+from copperpact.manual_power import editor_defaults, project_edits, restore_marks, translations, wire_defaults
 
 
 class Mixed(unittest.TestCase):
@@ -60,9 +60,79 @@ class Mixed(unittest.TestCase):
         self.assertEqual(mixed.budget(dict(available_ma=850),c,[buck]),dict(input_ua=230000,peak_ua=850000))
         with self.assertRaises(ValueError):
             mixed.budget(dict(available_ma=849),c,[buck])
+        c.update(buck=dict(dcr_mohm=90),joint=[dict(imax=-.55,ibus=-.26,restmin=-.42)])
+        self.assertEqual(mixed.budget(dict(available_ma=820),c,[buck]),dict(input_ua=260000,peak_ua=820000))
+        with self.assertRaises(ValueError):
+            mixed.budget(dict(available_ma=819),c,[buck])
+
+    def test_extra_reserve_only_for_new_design(self):
+        s = self.parse(self.intent)
+        data = dict(ldo=dict(drop_mv=300,vin_mv=[1500,5500]),boost=dict(ilim_ma=[450]))
+        def simulate(path,s,c,data,libs,stage,vin):
+            v = s["aux_mv" if stage=="ldo" else "out_mv"]/1000
+            pp = .055 if c.get("cout_nf",0)<10000 else .038
+            return dict(vearly=v,vmean=v,vmin=v-pp/2,vmax=v+pp/2,ripple=pp,peak=.32,ibus=-.015,startmax=v+.03)
+        with patch.object(dual_spice,"feedback",side_effect=lambda *_:dict(local_nf=2200)), \
+             patch.object(dual_spice,"simulate",simulate):
+            result = dual_spice.tune(s,data,{},None)
+            self.assertEqual(result["cout_nf"],10000)
+            self.assertTrue(result["iterations"][0]["passed"])
+            old = dict(cout_nf=4700)
+            self.assertEqual(dual_spice.tune(s,data,{},None,old)["cout_nf"],4700)
+            with self.assertRaises(ValueError):
+                dual_spice.tune(dict(s,ripple_mv=45),data,{},None,old)
 
 
 class Markings(unittest.TestCase):
+    def test_editor_materialization_is_not_permission_to_replace(self):
+        parts = {"J6":dict(binding=dict(name="Terminal"))}
+        root = dict(x=50,y=95,attrs=dict(DeviceName=None))
+        old = {"p":{"p":(dict(type="COMPONENT"),root),
+                    "d":(dict(type="ATTR"),dict(parentId="p",key="Device",value="local",zIndex=-2))}}
+        current = deepcopy(old)
+        current["p"]["p"][1].update(x=60,attrs=dict(isSwitchClose=False,
+            DeviceName='{"name":"Terminal","uuid":"local","source":""}'))
+        current["p"]["d"][1].update(zIndex=1,strikeout=False)
+        comparison,notes = editor_defaults(old,current,parts,{"p":"J6"})
+        self.assertEqual(comparison["p"]["d"],old["p"]["d"])
+        self.assertEqual(len(notes["J6"]),4)
+        for token in ("Terminal","local"):
+            fake = deepcopy(current)
+            attrs = fake["p"]["p"][1]["attrs"]
+            attrs["DeviceName"] = attrs["DeviceName"].replace(token,"foreign")
+            with self.assertRaises(ValueError):
+                editor_defaults(old,fake,parts,{"p":"J6"})
+        wire = {"w":(dict(type="WIRE"),dict(groupId=""))}
+        for value in ("[1]","NET","[]"):
+            edited = dict(wire,extra=(dict(type="ATTR",id="extra"),dict(key="Relevance",value=value,
+                                parentId="w",valueVisible=True)))
+            with self.assertRaises(ValueError):
+                wire_defaults("w",wire,edited)
+
+    def test_terminal_follows_original_lead(self):
+        job = dict(parts=dict(port=dict(ref="J6",at=[60,50])))
+        obs = dict(parts=[dict(ref="J6",primitive="p",pins=["VA"],at=[60,50],points=[[50,50]])],
+                   wires=[dict(id="w",line=[30,50,50,50],net="VA")])
+        source = {"p":{"p":(dict(type="COMPONENT"),dict(x=60,y=50))},
+                  "w":{"w":(dict(type="WIRE"),dict(locked=False)),
+                       "l":(dict(type="LINE"),dict(lineGroup="w",startX=30,startY=50,endX=50,endY=50))}}
+        target = deepcopy(source)
+        target["p"]["p"][1]["x"] = 75
+        target["w"]["l"][1]["endX"] = 65
+        j,o,m = project_edits(job,obs,source,target,[])
+        self.assertEqual((j["parts"]["port"]["at"],o["parts"][0]["points"]),([75,50],[[65,50]]))
+        self.assertEqual(len(m),2)
+        self.assertEqual(j["retained_refs"],["J6"])
+        self.assertEqual(obs["wires"][0]["line"],[30,50,50,50])
+        for lock in (["p"],["w"]):
+            with self.assertRaises(ValueError):
+                project_edits(job,obs,source,target,lock)
+        for bad in (dict(endX=55),dict(endX=64),dict(startX=35),dict(strokeWidth=10)):
+            changed = deepcopy(target)
+            changed["w"]["l"][1].update(bad)
+            with self.assertRaises(ValueError):
+                project_edits(job,obs,source,changed,[])
+
     def test_restore_protects_shifted_mark(self):
         chat = SimpleNamespace(profile={},view={})
         job = dict(project_id="new",oracle={"R3":dict(code="C123",pins=["VA","GND"])},

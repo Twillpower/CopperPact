@@ -28,6 +28,9 @@ def manual(pages, family):
            "五脚封装定义不完整")
     low,high = one("supply",r"^VIN Input voltage ([\d.]+) ([\d.]+) V$")
     imax, = one("load",r"^IOUT Output current 0 ([\d.]+) A$")
+    # The neighbouring DDC and DRL packages have a different startup time.
+    startup, = one("startup",r"^TLV62569DBV (\d+)\ntSS Soft startup time [^\n]+ µs$")
+    ensure(startup=="800" and sources["startup"]==4,"DBV 软启动时间与审核版本不符")
     fb = one("feedback",r"^VFB Feedback regulation voltage ([\d.]+) ([\d.]+) ([\d.]+) V$")
     ron = one("bridge",r"High-side FET on resistance (\d+)\nRDS\(on\) mΩ\nLow-side FET on resistance (\d+)")
     freq, = one("clock",r"^fSW Switching frequency VOUT = [\d.]+ V ([\d.]+) MHz$")
@@ -45,7 +48,7 @@ def manual(pages, family):
            "手册订货项、LC 或介质不符")
     def milli(v):
         return round(float(v)*1000)
-    return dict(edition="SLVSDG1C",pages=sources,pins=pins,orders=orders,
+    return dict(edition="SLVSDG1C",pages=sources,pins=pins,orders=orders,startup_us=int(startup),
                 vin_mv=[milli(low),milli(high)],max_ma=milli(imax),fb_mv=list(map(milli,fb)),
                 ron_mohm=list(map(int,ron)),hz=round(float(freq)*1e6),cin_nf=milli(cin),
                 uh=float(inductance),lower_max=int(rmax)*1000,min_l=1-int(dl)/100,min_c=1-int(dc)/100)

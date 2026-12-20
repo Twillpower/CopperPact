@@ -535,7 +535,7 @@ class Conversation:
             self.note(("改图副本" if self.pending else "新工程") +
                       "已保存并重开，逐脚、封装、连线和原生规则核验通过。仍需人工审图。" +
                       ("可继续增删欠压保护、外部使能或状态指示灯。" if self.modular else
-                       "可继续修改 A 路输出电压或输入范围。"+("输入「打开手工副本」可手调标注。" if self.foreground else "") if self.dual else
+                       "可继续修改 A 路输出电压或输入范围。"+("输入「打开手工副本」可调整器件、导线和标注。" if self.foreground else "") if self.dual else
                        "可继续指定新的输出电压。" if self.power else "可继续输入位号和移动距离。"))
         else:
             self.view["output"] = output_summary(report, False)

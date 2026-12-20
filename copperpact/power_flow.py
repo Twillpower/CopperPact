@@ -141,7 +141,8 @@ def send(chat, text, model):
     if chat.dual:
         extra = (f"\nC 路从输入同步降压至 {spec['third_mv']} mV / {spec['third_ma']} mA，"
                  f"纹波 ≤ {spec['third_ripple']} mV，效率目标 {spec['third_eff']}%。"
-                 "C 路独立做简化 PWM 及降额筛查，不含 C 路启动。" if spec.get("mixed") else "")
+                 "三路共源 0.1 Ω，C 路平均模型软启动 800 µs，1100～1200 µs 加载。"
+                 "另做简化 PWM 及降额筛查。" if spec.get("mixed") else "")
         chat.note("Codex 提案 · "+proposal["summary"]+
                   f"\nA {spec['out_mv']} mV / {spec['load_ma']} mA，B {spec['aux_mv']} mV / {spec['aux_ma']} mA。"
                   f"输入 {spec['in_mv']}～{spec['max_mv']} mV，稳态 ±{spec['tolerance_pct']}%，"
@@ -183,7 +184,18 @@ def preview(chat):
         job,study,reference = build(chat.project,spec,chat.input["proposal"],chat.input["provider"],
                                     parts,data,excluded,lib,upper)
     calc = study["calculation"]
-    proof = preview_sheet(job,reference["source"])
+    observed = None
+    if prior:
+        from .revision import snapshot
+        original,observed,_,sha = snapshot(prior["folder"])
+        ensure(sha==prior["sha256"] and digest(original)==prior["job_sha256"],"原图已变更")
+        if "retained_refs" in original:
+            job["retained_refs"] = original["retained_refs"]
+        for key,p in job["parts"].items():
+            old_part = original["parts"].get(key)
+            ensure(old_part and p["ref"]==old_part["ref"],"器件身份不符")
+            p["at"] = old_part["at"]
+    proof = preview_sheet(job,reference["source"],observed=observed)
     note = ""
     approval = digest(job)
     if prior:
@@ -205,7 +217,7 @@ def preview(chat):
         chat.view["edit"] = note
         if prior["power_view"].get("protected_refs"):
             chat.view["protected_refs"] = prior["power_view"]["protected_refs"]
-            chat.view["edit"] += " 保留手工标注 "+ "、".join(chat.view["protected_refs"])+"。"
+            chat.view["edit"] += " 保留手调位置 "+ "、".join(chat.view["protected_refs"])+"。"
     chat.job = job
     chat.profile["reference"] = reference
     selected = selection(study)

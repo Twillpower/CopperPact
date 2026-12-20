@@ -26,6 +26,8 @@ def targets(old, updated):
         part["pins"][index] = trial["oracle"][ref]["pins"][index] = after
         pins.append([ref,index])
     ensure(trial==updated,"路径改版涉及其他引脚、器件、封装或布局")
+    ensure(not set(old.get("retained_refs",[])).intersection(ref for ref,_ in pins),
+           "供电改接与手调器件或导线冲突，请从未冲突的核验版继续")
     return before,after,pins
 
 

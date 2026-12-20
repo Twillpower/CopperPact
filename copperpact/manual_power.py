@@ -1,16 +1,16 @@
-"""Hand off a fresh copy, then admit only reviewed native label translations."""
+"""Compare a hand-edited copy with the last verified electrical design."""
 from copy import deepcopy
 import math
 
-from .contract import digest
+from .contract import decode, digest
 from .drawing import invoke, reopen, store
 from .pageguard import page_state
 from .placement import attributes
 from .preservation import check_saved, protected_edits
 from .rail_change import page
-from .revision import snapshot
+from .revision import normalized, snapshot
 from .sheet import ensure, sheet_content
-from .terminals import saved_guard, check_clearance
+from .terminals import edges, saved_guard, check_clearance
 from .visual import region
 from .workspace import clone, files_of, fingerprint
 
@@ -25,13 +25,14 @@ def restore_marks(chat,job,obs,folder,source):
         return
     guard = saved_guard(folder,obs)
     by_ref = {p["ref"]:p["primitive"] for p in obs["parts"]}
-    protected = []
+    protected = set(job.get("retained_refs",[]))
+    ensure(protected<=by_ref.keys(),"手调对象与实际位号不符")
     for p in job["parts"].values():
         x,y = p["at"]
         original = attributes(p,job["page"]["shapes"][p["code"]])
         current = guard["attributes"].get(by_ref[p["ref"]],{})
         if any(current.get(k,{}).get("offset")!=[u-x,v-y] for k,(u,v) in zip(("Designator","Name"),original)):
-            protected.append(p["ref"])
+            protected.add(p["ref"])
     if protected:
         chat.view["protected_refs"] = sorted(protected)
 
@@ -59,19 +60,162 @@ def translations(before,after,refs,locked):
                 ensure(all(type(i) is int and 0<=i<=len(group) for i in levels),"标注层次超出局部范围")
                 original["zIndex"] = levels[0]
                 order["levels"] = levels
-            ensure(head==header and head["type"]=="ATTR" and key in ("Designator","Name")
-                   and old.get("parentId")==owner and old.get("valueVisible") is True
+            body = ident==owner and head["type"]=="COMPONENT"
+            label = (head["type"]=="ATTR" and key in ("Designator","Name") and
+                     old.get("parentId")==owner and old.get("valueVisible") is True)
+            ensure(head==header and (label or body and not order)
                    and digest(original)==digest(old),
-                   "仅可调整可见位号或名称的位置，请核对 "+refs[owner])
+                   "仅可平移器件或可见标注，请核对 "+refs[owner])
             a,b = ([row.get("x"),row.get("y")] for row in (old,new))
             ensure(a!=b and all(type(x) in (int,float) and math.isfinite(x) for x in a+b)
                    and 0<=b[0]<=1150 and 0<=b[1]<=815,"标注位置超出支持范围")
-            shifts.append(dict(ref=refs[owner],key=key,old=a,at=b,**order))
-    ensure(shifts,"未发现已保存的标注移动")
+            shifts.append(dict(ref=refs[owner],key="器件" if body else key,old=a,at=b,**order))
     return shifts
 
 
-def prepare(chat,kind):
+def editor_defaults(before,after,parts,refs):
+    """Validate metadata materialized by native drags, only on the moving body.
+
+    Normalize a throwaway comparison copy. Retain the original saved payload
+    in the approval fingerprint and compare it in full when the copy reopens.
+    """
+    comparison = deepcopy(after)
+    notes = {}
+    for owner,ref in refs.items():
+        source,group = before[owner],comparison[owner]
+        ensure(group.keys()==source.keys(),"器件子项身份变化 "+ref)
+        old,new = source[owner][1],group[owner][1]
+        if [new.get("x"),new.get("y")]==[old.get("x"),old.get("y")]:
+            continue
+        changes = []
+        attrs = new.get("attrs",{})
+        prior = old.get("attrs",{})
+        if attrs.get("DeviceName")!=prior.get("DeviceName"):
+            devices = [row["value"] for h,row in source.values() if h["type"]=="ATTR"
+                       and row.get("key")=="Device" and row.get("parentId")==owner]
+            ensure(len(devices)==1 and "DeviceName" in prior and prior["DeviceName"] is None and
+                   type(attrs.get("DeviceName")) is str and decode(attrs["DeviceName"])==
+                   dict(name=parts[ref]["binding"]["name"],uuid=devices[0],source=""),
+                   "器件显示名称或本地身份不符 "+ref)
+            attrs["DeviceName"] = None
+            changes.append("器件显示名")
+        if "isSwitchClose" not in prior and attrs.get("isSwitchClose") is False:
+            del attrs["isSwitchClose"]
+            changes.append("默认开关标记")
+        for ident,(head,row) in group.items():
+            key = row.get("key")
+            if head["type"]!="ATTR" or key not in ("Device","Symbol") or row.get("parentId")!=owner:
+                continue
+            original = source[ident][1]
+            if row.get("valueVisible") or row.get("keyVisible"):
+                continue
+            if "strikeout" not in original and row.get("strikeout") is False:
+                del row["strikeout"]
+                changes.append(key+" 默认字形")
+            a,b = original.get("zIndex"),row.get("zIndex")
+            if a!=b:
+                ensure(type(a) is type(b) is int and 0<=b<=len(group),"器件属性层次异常")
+                row["zIndex"] = a
+                changes.append(f"{key} 层次 {a} → {b}")
+        if changes:
+            notes[ref] = changes
+    return comparison,notes
+
+
+def wire_defaults(owner,source,group):
+    """A dragged wire may acquire one empty, invisible Relevance child."""
+    changed = []
+    old,new = source[owner][1],group[owner][1]
+    if old.get("groupId")=="" and "groupId" not in new:
+        new["groupId"] = ""
+        changed.append("空分组")
+    added = group.keys()-source.keys()
+    if added:
+        ensure(len(added)==1 and not any(row.get("key")=="Relevance" for _,row in source.values()),
+               "导线子项重复或增加")
+        ident, = added
+        head,row = group.pop(ident)
+        empty = dict.fromkeys("x y rotation color fontFamily fontSize fontWeight italic underline align "
+                              "keyVisible valueVisible fillColor".split())
+        empty.update(parentId=owner,key="Relevance",value="[]",zIndex=0,yAxisDirection="up")
+        ensure(head==dict(type="ATTR",id=ident) and digest(row)==digest(empty),"导线新增非空关联或网标")
+        changed.append("空关联")
+    return changed
+
+
+def line_geometry(group):
+    lines,other = [],{}
+    for ident,(head,row) in group.items():
+        if head["type"]!="LINE":
+            other[ident] = (head,row)
+            continue
+        style = dict(row)
+        for key in ("startX","startY","endX","endY"):
+            v = style.pop(key)
+            ensure(type(v) in (float,int) and math.isfinite(v) and v%5==0,"线段不在网格")
+            lines.append(v)
+        other[ident] = (head,style)
+    return lines,other
+
+
+def project_edits(job,obs,before,after,locked):
+    """Predict the complete readback before opening any copy in the host."""
+    ensure(before.keys()==after.keys(),"手工版图元增删，停止合并")
+    result,expected = deepcopy(job),deepcopy(obs)
+    refs = {p["primitive"]:p["ref"] for p in obs["parts"]}
+    parts = {p["ref"]:p for p in result["parts"].values()}
+    rows = {p["ref"]:p for p in expected["parts"]}
+    wires = {w["id"]:w for w in expected["wires"]}
+    def fixed(groups):
+        return {k:g for k,g in groups.items() if k not in wires}
+    comparison,notes = editor_defaults(fixed(before),fixed(after),parts,refs)
+    moves = translations(fixed(before),comparison,refs,locked)
+    for m in moves:
+        if m["key"]!="器件":
+            continue
+        ref = m["ref"]
+        if ref in notes:
+            m["defaults"] = notes[ref]
+        p = rows[ref]
+        ensure(p["at"]==parts[ref]["at"]==m["old"],"器件原点不一致")
+        dx,dy = (b-a for a,b in zip(m["old"],m["at"]))
+        p["at"] = parts[ref]["at"] = m["at"]
+        p["points"] = [[x+dx,y+dy] for x,y in p["points"]]
+    pins = {tuple(pt):p["ref"] for p in obs["parts"] for pt in p["points"]}
+    for owner,w in wires.items():
+        if digest(before[owner])==digest(after[owner]):
+            continue
+        a,left = line_geometry(before[owner])
+        group = deepcopy(after[owner])
+        defaults = wire_defaults(owner,before[owner],group)
+        b,right = line_geometry(group)
+        ensure(owner not in locked and digest(left)==digest(right) and
+               edges(a)==edges(w["line"]) and edges(a)!=edges(b),"导线身份、锁定或样式变化")
+        touched = {pins[p] for pair in edges(a) for p in pair if p in pins}
+        ensure(touched,"导线无可追溯的器件端点")
+        w["line"] = b
+        for ref in sorted(touched):
+            moves.append(dict(ref=ref,key="导线",old=a,at=b,defaults=defaults))
+    ensure(moves,"未发现已保存的位置调整")
+    affected = check_saved(sheet_content(obs),sheet_content(expected))
+    ensure(not affected.intersection(locked),"涉及锁定器件或导线")
+    # Keep this veto bound to the verified job across engine restarts and
+    # subsequent electrical revisions, even when relative label offsets match.
+    result["retained_refs"] = sorted(set(job.get("retained_refs",[])) | {m["ref"] for m in moves})
+    return result,expected,moves
+
+
+def reviewed(root,folder,job,obs):
+    guard = saved_guard(root,obs)
+    result,expected,moves = project_edits(job,obs,page(root,obs["page"]),page(folder,obs["page"]),
+                                          guard["locked"])
+    now = saved_guard(folder,expected)
+    protected_edits(page_state(root,obs["page"]),page_state(folder,obs["page"]),guard,now)
+    check_clearance(result,expected,now)
+    return result,expected,moves
+
+
+def prepare(chat,kind,*,render=False):
     saved = chat.saved
     root = saved["folder"]
     job,obs,receipt,sha = snapshot(root)
@@ -79,7 +223,7 @@ def prepare(chat,kind):
     change = dict(kind=kind,base=sha,job=digest(job),receipt=digest(receipt))
     if kind=="manual_open":
         ensure(chat.hand is None,"已有手工副本待核对")
-        note = "仅打开独立手工副本。请只拖动器件位号或名称，保存后回到本对话输入「核对手改」。"
+        note = "仅打开独立手工副本。可平移器件、标注或调整原导线，保持接线，保存后输入「核对手改」。"
     else:
         ensure(kind=="manual_read" and chat.hand is not None,"没有待核对的手工副本")
         folder = chat.hand
@@ -87,15 +231,19 @@ def prepare(chat,kind):
         original,edited = files_of(root),files_of(folder)
         ensure(original.keys()==edited.keys() and all(original[k]==edited[k] for k in original
                if not k.endswith((".esch2",".eprj3"))),"手工版存在其他文件变更")
-        refs = {v:k for k,v in receipt["ids"].items()}
-        changes = translations(page(root,obs["page"]),page(folder,obs["page"]),refs,
-                               saved_guard(root,obs)["locked"])
+        target,expected,changes = reviewed(root,folder,job,obs)
         ensure(fingerprint(folder)==current,"核对期间手工副本发生变化")
-        change.update(source=folder.name,current=current,moves=changes)
-        note = "保留手工标注（坐标单位 10 mil）"+"、".join(
+        change.update(source=folder.name,current=current,moves=changes,target=digest(target),
+                      retained_refs=target["retained_refs"],
+                      geometry=digest(normalized(sheet_content(expected))))
+        if render:
+            from .assistant import preview_sheet
+            chat.view["preview"] = preview_sheet(target,chat.profile["reference"]["source"],observed=expected)
+        note = "保留手调（坐标单位 10 mil）"+"、".join(
             f"{m['ref']} {m['key']} {m['old']} → {m['at']}"+
-            (f" 显示层次 {m['levels'][0]} → {m['levels'][1]}" if "levels" in m else "") for m in changes)
-        note += "。缩略图只示意电气连接。确认后在另一副本重开核验。"
+            (f" 显示层次 {m['levels'][0]} → {m['levels'][1]}" if "levels" in m else "")+
+            (" 编辑器补写 "+"、".join(m["defaults"]) if m.get("defaults") else "") for m in changes)
+        note += "。确认后在另一副本重开核验。"
     return change,note
 
 
@@ -126,7 +274,7 @@ def plan(chat,text):
         chat.hand = None
         chat.note("保留手工副本，后续从原核验版继续。")
         return True
-    change,note = prepare(chat,"manual_open" if command=="打开手工副本" else "manual_read")
+    change,note = prepare(chat,"manual_open" if command=="打开手工副本" else "manual_read",render=True)
     chat.pending = change
     chat.view.pop("output",None)
     chat.view.update(edit=note,approval=digest(change))
@@ -154,7 +302,7 @@ def execute(chat,approval):
         chat.stage = "verified"
         chat.view = deepcopy(saved["power_view"])
         chat.view.pop("output",None)
-        chat.note(f"已交接 {project.folder.name}。只调整位号或名称的位置，保存后输入「核对手改」。"
+        chat.note(f"已交接 {project.folder.name}。可平移器件、标注和调整原导线，保存后输入「核对手改」。"
                   "输入「放弃合并」可回到原核验版。")
         return None
     folder = chat.hand
@@ -164,18 +312,23 @@ def execute(chat,approval):
     store(project.folder,"receipt.json",receipt)
     store(project.folder,"manual.json",change)
     project.verify_visible = True
-    report = reopen(project,deepcopy(job),receipt,version,capture=True,retained=retained,
+    target = dict(deepcopy(job),retained_refs=change["retained_refs"])
+    report = reopen(project,target,receipt,version,capture=True,retained=retained,
                     sources=[(root,sha),(folder,change["current"])])
     ensure(report["consistent"] and report["observation_identity"]=="matched","手工图页核验失败")
     actual,now,ids,_ = snapshot(project.folder)
-    ensure(actual==job and ids==receipt,"手工版改变了器件或图页身份")
+    ensure(digest(actual)==change["target"] and ids==receipt and
+           digest(normalized(sheet_content(now)))==change["geometry"],"手工版重开结果与预览不符")
     check_saved(sheet_content(obs),sheet_content(now))
     guard = saved_guard(project.folder,now)
     protected_edits(page_state(root,obs["page"]),retained,saved_guard(root,obs),guard)
     check_clearance(actual,now,guard)
+    from .assistant import preview_sheet
+    chat.job = actual
     chat.view = deepcopy(saved["power_view"])
+    chat.view["preview"] = preview_sheet(actual,chat.profile["reference"]["source"],observed=now)
     chat.view["protected_refs"] = sorted(set(saved["power_view"].get("protected_refs",[])) |
                                          {m["ref"] for m in change["moves"]})
-    chat.note("已重新核对手工标注，后续修改将保留这些位置。")
+    chat.note("已重新核对器件和导线，后续修改将保留手调位置。")
     chat.hand = None
     return report

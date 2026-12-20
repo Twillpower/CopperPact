@@ -10,6 +10,7 @@ from .sheet import ensure
 from .spice import executable, _number, _run
 
 CAPS = (2200,4700,10000)
+RESERVE = 15
 E24 = (10,11,12,13,15,16,18,20,22,24,27,30,33,36,39,43,47,51,56,62,68,75,82,91)
 
 
@@ -138,6 +139,9 @@ def tune(s,data,libs,path,prior=None):
              ("直供仿真输出越界" if not regulated(s,"aux_mv",direct) else "直供压差不足"))
     ensure(works or s["out_mv"]/1000>headroom,"两条路径都缺少 LDO 压差")
     nf = prior["cout_nf"] if prior else CAPS[0]
+    # Extra ripple headroom is a design preference. Never relax the user's
+    # ceiling or silently replace parts in an already accepted schematic.
+    goal = s["ripple_mv"]*(1-RESERVE/100) if s.get("mixed") and not prior else s["ripple_mv"]
     while True:
         c["cout_nf"] = nf
         runs = sweep("boost",inputs)
@@ -146,7 +150,7 @@ def tune(s,data,libs,path,prior=None):
         c["iterations"].append(dict(cout_nf=nf,cases=runs,ripple_mv=round(ripple,5),passed=ok))
         ensure(max(r["peak"] for r in runs)*1000<=data["boost"]["ilim_ma"][-1],
                "电感峰值超出已核对的开关电流范围")
-        if ok:
+        if ok and (ripple<=goal or nf==CAPS[-1]):
             break
         ensure(not prior and nf<CAPS[-1],f"输出或纹波未达标，末轮 {nf} nF、{ripple:.2f} mV，停止出图")
         # First-order C proportional to 1/ripple. Snap up to an available value

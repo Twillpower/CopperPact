@@ -18,6 +18,37 @@ SAMPLE = dict(peak=.42, imax=-.5, ibus=-.032, feedmin=4.65, feedmax=4.8,
 
 
 class Joint(unittest.TestCase):
+    def test_coupled_source(self):
+        s = dict(SPEC,third_mv=1500,third_ma=310)
+        chip = dict(edition="SLVSDG1C",ron_mohm=[100,60],fb_mv=[588,600,612],
+                    cin_nf=4700,uh=2.2,vin_mv=[2500,5500],max_ma=2000)
+        c = dict(CALC,buck=dict(chip=chip,cout_nf=22000,dcr_mohm=70,
+                                runs=[dict(upper=150000,lower=100000)]))
+        sample = dict(SAMPLE,ibus=-.23,restmin=-.44,cmean=1.5,cmin=1.499,cmax=1.501,
+                      cearly=1.5,cstart=1.51,crise=.001,cpp=.002,cpeak=.36,busmin=2.7)
+        log = "\n".join(f"{k} = {v}" for k,v in sample.items())
+        self.assertEqual(joint.measurements(log,True),sample)
+        with self.assertRaises(ValueError):
+            joint.measurements(log.replace("crise","missing"),True)
+        runs = []
+        for vin in (2.8,3.2):
+            deck = joint.circuit(s,c,NAMES,vin)
+            self.assertIn("Bdraw vin 0 i=v(duty)*i(L2)",deck)
+            self.assertIn("Ithird vc 0 pwl(0 0 1100u 0 1200u 310m)",deck)
+            self.assertIn("C7 co 0 22000n",deck)
+            runs.append(dict(sample,vin=vin,step_ns=100,deck=deck,
+                             sha256=sha256(deck.encode()).hexdigest(),models=dict(boost="a",ldo="b")))
+        joint.check(s,c,DATA,runs)
+        for bad in (dict(cpeak=2.1),dict(busmin=2.4),dict(cearly=1.47),dict(cstart=1.59),
+                    dict(ibus=-.001),dict(imax=-.61),dict(deck=runs[1]["deck"])):
+            with self.assertRaises(ValueError):
+                joint.check(s,c,DATA,[dict(runs[0],**bad),runs[1]])
+        with self.assertRaises(ValueError):
+            joint.check(dict(s,third_ma=360),c,DATA,runs)
+        chip["startup_us"] = 900
+        with self.assertRaisesRegex(ValueError,"软启动"):
+            joint.circuit(s,c,NAMES,2.8)
+
     def test_measurements(self):
         log = "\n".join(f"{k} = {v}" for k,v in SAMPLE.items())
         self.assertEqual(joint.measurements(log), SAMPLE)
@@ -63,6 +94,8 @@ class Joint(unittest.TestCase):
         a, b = job("VIN"), job("VHI")
         self.assertEqual(rail_change.targets(a,b),("VIN","VHI",[["U7",0],["U7",2],["C8",0]]))
         self.assertEqual(rail_change.targets(b,a)[0],"VHI")
+        with self.assertRaisesRegex(ValueError,"手调"):
+            rail_change.targets(dict(a,retained_refs=["U7"]),dict(b,retained_refs=["U7"]))
         for trial in (job("VIN"),job("VHI")):
             if trial==b:
                 trial["parts"]["ldo"]["pins"][4] = "VHI"
