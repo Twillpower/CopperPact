@@ -238,6 +238,10 @@ class Conversation:
             from .dual_dialog import recognize as dual
             if (action=="send" and not self.power and not self.saved and not self.profile
                     and not self.turns and isinstance(body["text"],str)):
+                if re.match(r"\s*(?:请)?查阅\s*TI",body["text"],re.I):
+                    from .part_review import lookup
+                    lookup(self,body["text"])
+                    return
                 if dual(body["text"]):
                     self.dual = self.power = True
                 elif switching(body["text"]):
@@ -480,7 +484,9 @@ class Conversation:
         self.stage = "failed"
         if self.pending and self.power:
             from .power_change import replacement
-            report = replacement(self.saved,self.job,approval)
+            from .rail_change import refeed
+            apply = refeed if self.pending.get("kind")=="refeed" else replacement
+            report = apply(self.saved,self.job,approval)
         elif self.pending:
             folder = self.saved["folder"]
             report = revise(folder, folder, self.pending, approval)
@@ -497,7 +503,8 @@ class Conversation:
             self._verified(report, job)
             self.note(("改图副本" if self.pending else "新工程") +
                       "已保存并重开，逐脚、封装、连线和原生规则核验通过。仍需人工审图。" +
-                      ("可继续指定新的输出电压。" if self.power else "可继续输入位号和移动距离。"))
+                      ("可继续修改 A 路输出电压或输入范围。" if self.dual else
+                       "可继续指定新的输出电压。" if self.power else "可继续输入位号和移动距离。"))
         else:
             self.view["output"] = output_summary(report, False)
             self.note("重开核验发现差异，已保留现场。禁止复用此次确认。")

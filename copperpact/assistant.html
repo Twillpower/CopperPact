@@ -193,7 +193,17 @@ function review(s) {
     for (const t of d.iterations)
       sweep("C2 "+t.cout_nf/1000+" µF · "+(t.passed ? "通过标称筛查" : "输出越界，重新选容"),t.cases);
     if (d.feed==="VHI") sweep("B 路按升压纹波上下界复核",d.linear);
-    el(sim,"small","ngspice "+d.direct[0].version+" · 分级恒载，不覆盖联合启动、热和容差角。");
+    if (d.joint) {
+      el(sim,"h2","两路联合启动与加载");
+      el(sim,"small","输入在 300 µs 内升至目标值。800～900 µs 加至额定负载。");
+      for (const r of d.joint) {
+        el(sim,"p",r.vin.toFixed(3)+" V 输入 · 峰值 "+(-1000*r.imax).toFixed(1)+" mA");
+        facts(sim,["a","b"].map(k=>[k.toUpperCase()+" 路",r[k+"mean"].toFixed(4)+" V · "+
+          (1000*r[k+"pp"]).toFixed(3)+" mVpp · "+(1e6*r[k+"rise"]).toFixed(1)+" µs 达目标的 90%"]));
+        el(sim,"small","ngspice "+r.version+" · "+r.sha256);
+      }
+      el(sim,"small","仅标称模型，未验证其他上升时间、热和元件容差。");
+    } else el(sim,"small","旧版分级筛查记录，未验证联合启动。");
     const evidence = details(card,"原厂模型与数据手册");
     for (const m of Object.values(s.study.manual)) {
       el(evidence,"h2",m.order+" · "+m.edition);

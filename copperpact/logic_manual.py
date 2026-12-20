@@ -130,7 +130,7 @@ def consult(mpn):
     return dict(unpack(pages, mpn), **evidence)
 
 
-def ti_pages(family):
+def ti_pages(family, *, ordered=True):
     ensure(re.fullmatch(r"[A-Z0-9]{3,24}", family), "手册系列名称不合法")
     url = "https://www.ti.com/lit/ds/symlink/" + family.lower() + ".pdf"
     raw = bytearray()
@@ -144,5 +144,5 @@ def ti_pages(family):
                 ensure(monotonic() <= deadline, "手册下载超过 120 秒")
     except (HTTPException, OSError) as exc:
         raise ValueError("未能读取 TI 公开 PDF，本轮不沿用历史手册。") from exc
-    ensure(raw.startswith(b"%PDF-"), "手册响应不是 PDF")
-    return read_pdf(raw), dict(url=url, sha256=sha256(raw).hexdigest())
+    ensure(raw.startswith(b"%PDF-") and raw.rstrip().endswith(b"%%EOF"), "手册 PDF 格式异常或不完整")
+    return read_pdf(raw, ordered=ordered), dict(url=url, sha256=sha256(raw).hexdigest())

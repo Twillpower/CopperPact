@@ -1,0 +1,126 @@
+"""Reassign only isolated, labelled input leads of an existing LDO branch."""
+from copy import deepcopy
+
+from .contract import digest
+from .drawing import invoke, reopen, store
+from .native_locks import check_writable
+from .pageguard import page_groups
+from .revision import snapshot
+from .sheet import design_check, ensure, sheet_content
+from .terminals import edges, saved_guard
+from .workspace import clone, files_of, fingerprint
+
+
+def targets(old, updated):
+    before = old["parts"]["ldo"]["pins"][0]
+    after = updated["parts"]["ldo"]["pins"][0]
+    ensure({before,after}=={"VIN","VHI"},"新工况没有产生可执行的供电路径变化")
+    trial = deepcopy(old)
+    for field in ("design","library","expected"):
+        trial[field] = updated[field]
+    pins = []
+    for role,index in (("ldo",0),("ldo",2),("ldoin",0)):
+        part = trial["parts"][role]
+        ref = part["ref"]
+        ensure(part["pins"][index]==trial["oracle"][ref]["pins"][index]==before,"原图的 LDO 供电不一致")
+        part["pins"][index] = trial["oracle"][ref]["pins"][index] = after
+        pins.append([ref,index])
+    ensure(trial==updated,"路径改版涉及其他引脚、器件、封装或布局")
+    return before,after,pins
+
+
+def page(folder,page_id):
+    raw, = [v for k,v in files_of(folder).items() if k.endswith(".esch2")]
+    return page_groups(raw,page_id)
+
+
+def label_style(root, attr, key):
+    # EDA 4.1 materializes inherited flag text at the symbol anchor plus
+    # ten units and assigns local label layers on modify. Predict the
+    # exact payload before approval. Never mask differences on readback.
+    if key=="NET":
+        attr["zIndex"] = 3
+        return
+    ensure(root["rotation"]==0 and not root["isMirror"] and root["yAxisDirection"]=="up"
+           and attr["align"]=="CENTER_BOTTOM" and attr["valueVisible"]==(key=="Name"),
+           "不支持此电源标志的方向或标签样式")
+    style = dict(x=root["x"],y=root["y"]+10,rotation=0,strikeout=False)
+    ensure(all(attr.get(k) is None or attr[k]==v for k,v in style.items()),"电源标志已自定义排版")
+    attr.update(style,zIndex=4 if key=="Name" else 5)
+
+
+def edits(groups,obs,expected,old,new,pins):
+    # Resolve by the observed physical pin, not by searching for a matching rail name.
+    points = {(p["ref"],i):tuple(xy) for p in obs["parts"] for i,xy in enumerate(p["points"])}
+    parts = {p["ref"]:p for p in expected["parts"]}
+    wires = {w["id"]:w for w in expected["wires"]}
+    links = {i:[p for edge in edges(w["line"]) for p in edge] for i,w in wires.items()}
+    owners,fields,protected = set(),[],set()
+    for ref,index in pins:
+        start = points[ref,index]
+        part = parts[ref]
+        ensure(part["pins"][index]==old,"原生引脚网络已变化")
+        part["pins"][index] = new
+        matches = [k for k,v in links.items() if start in v]
+        ensure(len(matches)==1,"供电引脚缺少独立导线")
+        wire = matches[0]
+        protected.update((part["primitive"],wire))
+        nodes = links[wire]
+        ends = [n for n in set(nodes) if nodes.count(n)==1 and n!=start]
+        ensure(len(ends)==1 and nodes.count(start)==1 and all(nodes.count(n)<=2 for n in nodes)
+               and all(n==start or n not in points.values() for n in nodes)
+               and not any(set(nodes).intersection(v) for k,v in links.items() if k!=wire),
+               "改动力涉及分支、共享引脚或接点，请人工审图")
+        if wires[wire]["net"]:
+            ensure(wires[wire]["net"]==old,"导线网标冲突")
+            owner,keys = wire,["NET"]
+            wires[wire]["net"] = new
+        else:
+            flags = [k for k,g in groups.items() if g[k][0]["type"]=="COMPONENT"
+                     and (g[k][1].get("x"),g[k][1].get("y"))==ends[0]]
+            ensure(len(flags)==1,"电源标志身份不唯一")
+            owner,keys = flags[0],["Global Net Name","Name"]
+            ensure(owner not in {p["primitive"] for p in obs["parts"]},"电源标志与实体器件重叠")
+        ensure(owner not in owners,"重复的供电标记")
+        owners.add(owner)
+        for key in keys:
+            found = [(i,r) for i,(h,r) in groups[owner].items()
+                     if h["type"]=="ATTR" and r.get("parentId")==owner and r.get("key")==key]
+            ensure(len(found)==1 and found[0][1].get("value")==old,"网名与预期不符 "+key)
+            ident,item = found[0]
+            item["value"] = new
+            label_style(groups[owner][owner][1],item,key)
+            fields.append(dict(owner=owner,id=ident,key=key))
+    return fields,protected|owners
+
+
+def refeed(saved,updated,approval=None):
+    root = saved["folder"]
+    old,obs,receipt,sha = snapshot(root)
+    ensure(sha==saved["sha256"] and digest(old)==saved["job_sha256"] and
+           not design_check(updated),"源图或提案已变化")
+    before,after,pins = targets(old,updated)
+    groups = page(root,obs["page"])
+    expected = deepcopy(sheet_content(obs))
+    fields,protected = edits(groups,obs,expected,before,after,pins)
+    guard = saved_guard(root,obs)
+    check_writable(guard,protected)
+    # Compare all groups, including target labels, to the precomputed payload.
+    retained = {k:digest(v) for k,v in groups.items()}
+    change = dict(kind="refeed",base=sha,input_sha256=digest(old),target_sha256=digest(updated),
+                  observed=digest(obs),native=digest(guard),retained_sha256=digest(retained),
+                  before=before,after=after,fields=fields,pins=[f"{k}.{n+1}" for k,n in pins])
+    token = digest(change)
+    if approval is None:
+        return change,token
+    ensure(token==approval,"供电改图预览过期")
+    project = clone(root,sha)
+    version = project.check_host()
+    ensure(fingerprint(root)==sha,"原图已变化")
+    store(project.folder,"drawing.json",updated)
+    store(project.folder,"proposal.json",change)
+    with project.opened():
+        result = invoke(project,"refeed",ids=receipt["ids"],fields=fields,before=before,after=after)
+        ensure(result==receipt,"图页或器件身份被改动")
+    store(project.folder,"receipt.json",result)
+    return reopen(project,updated,result,version,retained=retained,expected=expected,sources=[(root,sha)])

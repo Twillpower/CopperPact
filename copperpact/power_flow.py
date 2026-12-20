@@ -40,7 +40,7 @@ def resume(chat, job, obs, report, study, source):
     spec, calc = study["spec"], study["calculation"]
     if spec.get("dual"):
         from .dual_research import verify
-        verify(spec,study["manual"],calc,study["selected"])
+        verify(spec,study["manual"],calc,study["selected"],legacy=True)
         chat.dual = True
     elif "topology" in spec:
         from .buck import calculate
@@ -62,7 +62,8 @@ def resume(chat, job, obs, report, study, source):
                      selected=selection(study),rail=dict(allocated_ma=calc["input_ua"]/1000),
                      codes=sorted(p["code"] for p in job["parts"].values()))
     chat._verified(report,job)
-    chat.note("已从本机恢复电源核验版。选择 Codex，指定新输出电压后重新查库，只修改副本。")
+    chat.note("已从本机恢复电源核验版。选择 Codex，指定新输出电压" +
+              ("或输入范围" if chat.dual else "") + "后重新查库，只修改副本。")
 
 
 def send(chat, text, model):
@@ -111,13 +112,15 @@ def send(chat, text, model):
                       codes=[],selected={"regulator":spec.get("topology","可调正稳压")},
                       approval=digest([chat.layout,chat.profile]))
     if saved:
-        chat.view["edit"] = "重新核对反馈电阻和输出电压"
+        chat.view["edit"] = ("重新核对输入范围和 LDO 供电路径" if chat.dual and proposal["out_mv"]==0
+                             else "重新核对反馈电阻和输出电压")
     chat.stage = "plan"
     if chat.dual:
         chat.note("Codex 提案 · "+proposal["summary"]+
                   f"\nA {spec['out_mv']} mV / {spec['load_ma']} mA，B {spec['aux_mv']} mV / {spec['aux_ma']} mA。"
                   f"输入 {spec['in_mv']}～{spec['max_mv']} mV，稳态 ±{spec['tolerance_pct']}%，"
-                  f"A 纹波 ≤ {spec['ripple_mv']} mV。将查库、核对 TI 手册并用原厂模型分级仿真，比较直供和级联。")
+                  f"A 纹波 ≤ {spec['ripple_mv']} mV。将查库、核对 TI 手册并用原厂模型比较直供和级联，"
+                  "按输入 300 µs 上升、800～900 µs 加载进行联合仿真。")
         return
     if chat.converter:
         chat.note("Codex 提案 · "+proposal["summary"]+"\n"+why+
@@ -159,13 +162,20 @@ def preview(chat):
     approval = digest(job)
     if prior:
         ensure(old["manual"]==data, "原厂手册已变更，请先重新审查")
-        change, approval = replacement(prior,job)
-        proof["routes"] = deepcopy(prior["preview"]["routes"])
+        if chat.dual and chat.input["proposal"]["out_mv"]==0:
+            from .rail_change import refeed
+            change, approval = refeed(prior,job)
+            note = (f"输入改为 {spec['in_mv']}～{spec['max_mv']} mV。"
+                    f"仅改接 {', '.join(change['pins'])}，{change['before']} → {change['after']}。"
+                    "只改副本，保留元件、布局与导线几何。编辑器会写入网标的默认位置和显示层次。")
+        else:
+            change, approval = replacement(prior,job)
+            proof["routes"] = deepcopy(prior["preview"]["routes"])
+            arm = "upper" if chat.converter or chat.dual else "lower"
+            note = (f"输出 {old['spec']['out_mv']/1000:g} → {spec['out_mv']/1000:g} V。"
+                    f"仅替换 {change['ref']}，{old['calculation'][arm]} Ω ({change['before']}) → "
+                    f"{calc[arm]} Ω ({change['after']})，原图、其他物料和连线保持不变。")
         chat.pending = change
-        arm = "upper" if chat.converter or chat.dual else "lower"
-        note = (f"输出 {old['spec']['out_mv']/1000:g} → {spec['out_mv']/1000:g} V。"
-                f"仅替换 {change['ref']}，{old['calculation'][arm]} Ω ({change['before']}) → "
-                f"{calc[arm]} Ω ({change['after']})，原图、其他物料和连线保持不变。")
         chat.view["edit"] = note
     chat.job = job
     chat.profile["reference"] = reference

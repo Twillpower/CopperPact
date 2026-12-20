@@ -7,6 +7,7 @@ from .converter_research import ceramic, resistor
 from .datasheets import check_connectors
 from .dual_dialog import screen
 from .dual_spice import feedback, tune
+from . import joint
 from .library import Project, complete, search, symbol_shapes
 from .power_research import connectors, matched, passive
 from .sheet import prepare, design_check, ensure
@@ -62,6 +63,7 @@ def research(spec,simulator,folder,prior=None):
     with project.opened():
         items,data,libs,ranking = discover(project,spec,folder)
         calc = tune(spec,data,libs,simulator,prior)
+        joint.validate(simulator,spec,calc,data,libs)
         items.update(passives(project,calc))
         codes = list(dict.fromkeys([p["code"] for p in items.values()]+[ports()[0]["code"]]))
         rows = project.query(codes)
@@ -71,8 +73,11 @@ def research(spec,simulator,folder,prior=None):
     return items,data,calc,ranking,dict(report,sha256=digest(report))
 
 
-def verify(spec,data,c,items):
+def verify(spec,data,c,items,*,legacy=False):
     screen(spec)
+    if not legacy or "joint" in c:
+        ensure(c.get("joint"),"缺少双路联合仿真")
+        joint.check(spec,c,data,c["joint"])
     ensure(all(c[k]==v for k,v in feedback(spec,data).items()) and c["iterations"][-1]["passed"]
            and c["iterations"][-1]["cout_nf"]==c["cout_nf"]==items["cout"]["nf"]
            and c["iterations"][-1]["ripple_mv"]<=spec["ripple_mv"]
@@ -147,5 +152,6 @@ def summary(study):
             f"低端直供 B {c['direct'][0]['vmean']:.3f} V，{c['reason']}，选 {c['feed']} 供电。"
             f"\nTI 分级仿真，C2 / 最差纹波 {trace}。"
             f"R1/R2 {c['upper']}/{c['lower']} Ω，L1 {c['uh']} µH。"
-            f"B 路复核 {c['linear'][0]['vmean']:.3f} V。"
-            "仅标称恒载，联合启动、降额、热和实板仍需复核。")
+            f"\n联合启动及带载复核，A 最差纹波 {max(x['app'] for x in c['joint'])*1000:.2f} mV，"
+            f"B {c['joint'][0]['bmean']:.3f} V，输入峰值 {c['peak_ua']/1000:g} mA。"
+            "仅覆盖指定上升时间，降额、热和实板仍需复核。")

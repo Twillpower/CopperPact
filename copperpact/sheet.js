@@ -325,6 +325,35 @@ async function revise() {
   for (const lead of labeled) await netLabel(lead,"after",styles.get(lead.id));
   return args.ids;
 }
+async function refeed() {
+  const {fields,before,after,ids} = args;
+  assert(before !== after && [before,after].every(n=>["VHI","VIN"].includes(n)) &&
+    fields.length >= 3 && fields.length <= 6 && new Set(fields.map(x=>x.id)).size === fields.length,
+    "rail scope");
+  await activate();
+  async function current({owner,id,key}) {
+    const attrs = await eda.sch_PrimitiveAttribute.getAll(owner);
+    const found = attrs.filter(a=>a.getState_PrimitiveId()===id);
+    assert(found.length===1 && found[0].getState_ParentPrimitiveId()===owner &&
+      (found[0].getState_Key()===key || (key==="NET" && found[0].getState_Key()==="Name")),
+      "rail identity "+key);
+    return found[0].getState_Value();
+  }
+  for (const f of fields) assert(await current(f)===before, "rail changed "+f.key);
+  for (const f of fields) {
+    // The host can mirror a flag's global net into its visible name.
+    const value = await current(f);
+    if (value===after) continue;
+    assert(value===before, "unexpected rail "+f.key);
+    const result = f.key==="NET" ?
+      await eda.sch_PrimitiveWire.modify(f.owner,{net:after}) :
+      await eda.sch_PrimitiveAttribute.modify(f.id,{value:after});
+    assert(result, "rail update "+f.key);
+    await syncSheet();
+  }
+  for (const f of fields) assert(await current(f)===after,"rail result "+f.key);
+  return ids;
+}
 async function replacePart() {
   const {part, before, ids} = args;
   const oldId = ids[part.ref], lib = await library(part.code), d = lib.d;
@@ -403,8 +432,9 @@ async function read() {
 try {
   if (args.action === "read") return await read();
   if (args.action === "place") return await create();
-  assert(["connect","move","replace"].includes(args.action),"unknown action");
+  assert(["connect","move","replace","refeed"].includes(args.action),"unknown action");
   const ids = args.action === "connect" ? await connect() :
+    args.action === "refeed" ? await refeed() :
     args.action === "replace" ? await replacePart() : await revise();
   assert(await eda.sch_Document.save(),"save");
   await persist();

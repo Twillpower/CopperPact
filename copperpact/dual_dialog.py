@@ -1,4 +1,5 @@
 """Bound the model's dual-rail proposal to the user's literal operating points."""
+from decimal import Decimal
 import re
 
 from .power_dialog import check, one_value, propose, retarget, units
@@ -11,6 +12,8 @@ PROMPT = """为共地常开双路直流电源提出候选设计，仅返回结�
 in_mv 和 max_mv 是输入上下限，out_mv 和 aux_mv 分别为 A 和 B 的输出电压，均为整数毫伏。
 设计用 design。缺关键工况用 clarify 并一次性追问，未知数填 0。不要追问由工具核实的物料和接线。
 已有原理图仅修改 A 路电压用 retarget，只有 out_mv 填新值，其余数值填 0，保留路径候选，不追问。
+已有原理图仅修改输入电压范围也用 retarget，in_mv 和 max_mv 填新上下限，out_mv 与 aux_mv 均填 0。
+保留 VIN、VHI 两种候选，由工具复核原设计是否需改接 LDO 输入，不追问未改变的原有条件。
 不支持的要求用 reject。summary 用一句中文说明理由，禁止虚构型号、仿真结果或通过结论。
 用户数组
 """
@@ -38,14 +41,30 @@ def screen(s):
     ensure(s["available_ma"]>=450,"输入供电能力需覆盖开关限流峰值，另请复核启动浪涌")
 
 
+def input_range(text,q,old):
+    match = re.fullmatch(r"(?:请)?(?:把|将)?输入(?:电压)?范围(?:改|调|修改|调整)(?:为|到|成)"
+                         r"(\d+(?:\.\d{1,3})?)(m?V)(?:到|至|～|~|-)(\d+(?:\.\d{1,3})?)(m?V)"
+                         r"(?:[，,]?(?:其他|其余)(?:条件|参数)?(?:保持)?不变)?[。！!]?",text,re.I)
+    ensure(match,"请仅指定输入范围，两端都标明电压单位")
+    values = [Decimal(match[i])*(1000 if match[i+1].lower()=="v" else 1) for i in (1,3)]
+    ensure(q["mode"]=="retarget" and all(type(q[k]) is int for k in ("max_mv","aux_mv"))
+           and q["out_mv"]==q["aux_mv"]==0 and values==[q["in_mv"],q["max_mv"]]
+           and values!=[old["in_mv"],old["max_mv"]],"输入范围与模型不符或未改变")
+    result = dict(old,in_mv=q["in_mv"],max_mv=q["max_mv"])
+    screen(result)
+    return result
+
+
 def interpret(turns,q,old=None):
     check(q,schema())
     if q["questions"]:
         return dict(questions=q["questions"])
     ensure(q["sources"] in (["VIN","VHI"],["VHI","VIN"]),"缺少两条候选供电路径")
     if old:
-        compact = re.sub(r"\s+","",turns[-1])
-        ensure(re.search("A路输出",compact,re.I),"仅支持单独修改 A 路输出电压")
+        compact = re.sub(r"\s+","",units(turns[-1]))
+        if "输入" in compact:
+            return input_range(compact,q,old)
+        ensure(re.search("A路输出",compact,re.I),"仅支持单独修改 A 路输出电压或输入范围")
         s = retarget(re.sub("A路输出","输出",compact,flags=re.I),q,old,contract=schema())
         ensure(q["max_mv"]==q["aux_mv"]==0,"改版提案包含额外工况")
         screen(s)
