@@ -103,7 +103,7 @@ class Engine:
 
     def image(self, revision):
         state = self.state()
-        if state["stage"] != "complete" or state["revision"] != revision or state["busy"]:
+        if state["stage"] not in ("complete", "verified") or state["revision"] != revision or state["busy"]:
             raise ValueError("没有匹配的重开图")
         folder = Path(state["output"]["folder"])
         from .sheet_preview import read_preview
@@ -195,14 +195,20 @@ def server(chat, port=PORT):
 def main():
     parser = argparse.ArgumentParser(description="铜契本地助手，默认禁用模型和 EDA")
     parser.add_argument("--constraints", help="独立准备的工程约束与核对表")
+    parser.add_argument("--resume", help="从 runs 下已核验的逻辑模块目录继续改图")
     parser.add_argument("--symbols", action="append", default=[], help="已有的查库报告，可重复")
     parser.add_argument("--eda", action="store_true", help="允许用户在界面分别确认查库和新建工程")
-    parser.add_argument("--datasheets", action="store_true", help="Codex 自动选型时联网核对公开器件手册")
+    parser.add_argument("--datasheets", action="store_true", help="允许检索并核对公开器件手册")
     parser.add_argument("--codex-calls", type=int, choices=range(4), default=0, help="本进程模型请求上限")
     args = parser.parse_args()
     chat = Conversation(profile=read_request(args.constraints)[0] if args.constraints else None,
                         reports=[read_request(name)[0] for name in args.symbols],
                         allow_eda=args.eda, model_calls=args.codex_calls, online=args.datasheets)
+    if args.resume:
+        try:
+            chat.resume(args.resume)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            parser.error(f"无法恢复已核验的逻辑图 · {exc}")
     with server(chat) as http:
         print(f"铜契 · http://{HOST}:{PORT}/   配对码 {http.key}", flush=True)
         print("仅限本机。配对码请勿外发。Ctrl+C 停止服务。", flush=True)

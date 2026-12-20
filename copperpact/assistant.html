@@ -51,9 +51,9 @@ dialog::backdrop{background:#0007}dialog img,dialog canvas{width:auto;max-width:
 <div class="row"><input id="key" type="password" aria-label="本机配对码" autocomplete="off" placeholder="本机配对码"><button id="connect" class="strong">连接</button></div>
 <small>本机端口 47631 · 在 EDA 中请启用扩展的外部交互权限。</small>
 </section>
-<section id="welcome" hidden><h1>想设计什么接口？</h1>
-<p>描述信号从哪里来、要转换成什么，以及供电或速率要求。我会先核对缺少的条件。</p>
-<p class="hint" style="margin-top:14px">支持 USB、UART 和 RS485 的部分转换组合。仅新建单页原理图，不改动已打开的工程。</p></section>
+<section id="welcome" hidden><h1>想设计什么电路？</h1>
+<p>描述输入、期望输出和供电条件。可以从双输入逻辑或 USB、UART、RS485 接口开始。</p>
+<p class="hint" style="margin-top:14px">先查资料和检查接线，确认后生成独立图页。核验完成后可继续描述要移动的器件。</p></section>
 <div id="messages"></div><section id="cards"></section>
 </main>
 <div id="busy" role="status" hidden></div><div id="notice" role="alert"></div>
@@ -163,12 +163,22 @@ function review(s) {
   facts(card, [
     ["最高速率", spec.rate_bps.toLocaleString() + " bps"],
     ["供电 · 逻辑", spec.mv+" mV · "+spec.logic_mv+" mV"],
-    ["已分配 / 可用", s.rail.allocated_ma+" / "+spec.available_ma+" mA"],
+    [s.kind === "logic" ? "静态 / 可用" : "已分配 / 可用", s.rail.allocated_ma+" / "+spec.available_ma+" mA"],
     ["模块",Object.values(s.selected).join("  /  ")],
     ...s.profile.connectors.map((c,i) => ["J"+(i+1)+" · "+c.code, c.ports.join(" → ")])
   ]);
+  if (s.kind === "logic" && s.study) {
+    const m = s.study.manual;
+    const evidence = details(card,"数据手册 · "+m.edition);
+    facts(evidence, [["器件",m.mpn+" · "+m.package],["推荐供电",m.mv.join("～")+" mV"],
+      ["引脚 · p."+m.pages.pins,Object.entries(m.pins).map(([k,v])=>k+" "+v).join(" / ")],
+      ["输出 · p."+m.pages.truth,"00、01、10、11 → "+m.truth],["去耦",m.bypass_nf+" nF"]]);
+    el(evidence,"code",m.url);
+    el(evidence,"p","仅核静态电流，时序、信号完整性与负载待审。","hint");
+  }
   if (s.stage === "plan") {
-    el(card,"small","按输入分配电流，未核实实际耗流。涉及的料号为 "+s.codes.join("、")+"。");
+    el(card,"small",s.kind === "logic" ? "在 EDA 系统库搜索，联网解析 TI 数据手册并检查真值表。" :
+      "按输入分配电流，未核实实际耗流。涉及的料号为 "+s.codes.join("、")+"。");
     if (s.cached || s.eda) actionButton(card, s.cached ? "用已有报告预览" : "允许临时工程查库并预览", "lookup", s.approval);
     else el(card,"p","未启用 EDA。请重启引擎并指定查库报告或启用 EDA。");
   }
@@ -185,8 +195,9 @@ function review(s) {
     el(table,"code",part.pins.map((pin,i) => (i+1)+"  "+part.roles[i]+"  →  "+(pin ?? "NC")).join("\n"));
   }
   if (s.stage === "preview") {
+    if (s.edit) el(proof,"p",s.edit);
     el(proof,"small","本次确认 "+s.approval.slice(0,12)+" · 新建独立工程，保存、关闭后重开核验。");
-    if (s.eda) actionButton(proof,"确认并新建 EDA 副本","create",s.approval);
+    if (s.eda) actionButton(proof,s.edit ? "确认在副本上修改" : "确认并新建 EDA 副本","create",s.approval);
     else el(proof,"p","只读预览 · 未启用工程写入");
   }
   if (s.output) {
@@ -214,7 +225,7 @@ function review(s) {
 }
 function privacy() {
   $("privacy").textContent = $("mode").value === "codex"
-    ? "本轮将发送本次对话全部原话，可能消耗额度 · 剩余 "+state.model_calls+" 次"
+    ? (state.output || state.edit ? "仅发送本次改图指令" : "发送本次对话全部原话")+"，可能消耗额度 · 剩余 "+state.model_calls+" 次"
     : "本地规则 · 不调用模型 · Shift + Enter 换行";
 }
 function render(s) {
@@ -223,12 +234,14 @@ function render(s) {
   $("status").textContent = "已连接 · "+s.project.slice(-6);
   $("welcome").hidden = s.history.length > 0;
   $("editor").hidden = ["failed","complete"].includes(s.stage);
+  $("profile").hidden = s.stage === "verified" || !!s.edit;
+  $("text").placeholder = $("profile").hidden ? "继续修改，如「把 J1 向右移动 100 mil」" : "描述需求或补充条件…";
   $("profile").textContent = s.profile ? "✓ "+s.profile.name+"  ›" : "＋ 工程约束";
   $("profile").title = s.profile ? "更换工程约束并重新核对" : "选择工程约束 JSON";
   $("mode").lastElementChild.disabled = !s.model_calls;
   if (!s.model_calls) $("mode").value = "local";
   privacy();
-  const steps = {start:1,input:1,blocked:1,plan:2,preview:3,failed:3,complete:4};
+  const steps = {start:1,input:1,blocked:1,plan:2,preview:3,failed:3,complete:4,verified:4};
   [...$("progress").children].forEach((node,i) => node.classList.toggle("done",i<steps[s.stage]));
   $("messages").replaceChildren();
   for (const msg of s.history) {

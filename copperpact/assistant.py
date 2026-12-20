@@ -85,8 +85,6 @@ def binding_table(result, layout):
 
 def compile_sheet(result, layout, reference, reports):
     from .library import complete, symbol_shapes
-    from .routing import preview_routes
-    from .placement import bounds, pins_at
 
     parts = binding_table(result, layout)
     for report in reports:
@@ -108,15 +106,24 @@ def compile_sheet(result, layout, reference, reports):
     if errors:
         bad = errors[0]
         raise ValueError(f"独立预期有 {len(errors)} 处不符，首项 {bad['ref']}，脚号 {bad.get('pin', '料号')}")
-    routes = preview_routes(job)
+    return job, preview_sheet(job, reference["source"])
+
+
+def preview_sheet(job, source, *, observed=None):
+    from .routing import preview_routes
+    from .placement import bounds, pins_at
+    from .chat_revision import segments
+    shapes = job["page"]["shapes"]
+    routes = (preview_routes(job) if observed is None else
+              segments({w["id"]:w["line"] for w in observed["wires"]}))
     items = []
     for part in job["parts"].values():
         shape = shapes[part["code"]]
         items.append(dict(ref=part["ref"], code=part["code"], name=part["binding"]["name"],
                           pins=part["pins"], roles=part["binding"]["roles"], at=part["at"],
                           box=list(bounds(part, shape)), contacts=list(pins_at(part, shape))))
-    return job, dict(parts=items, frames=job["page"]["frames"], routes=routes,
-                     pin_count=sum(len(p["pins"]) for p in items), source=reference["source"])
+    return dict(parts=items, frames=job["page"]["frames"], routes=routes,
+                pin_count=sum(len(p["pins"]) for p in items), source=source)
 
 
 def _questions(result):
@@ -181,6 +188,7 @@ class Conversation:
 
     def reset(self):
         self.project = secrets.token_hex(6)
+        self.saved = self.pending = None
         self.history = []
         self.turns = []
         self.input = None
@@ -192,6 +200,7 @@ class Conversation:
         if getattr(self, "automatic", False):
             self.profile = None
         self.automatic = False
+        self.gate = None
         self.revision = secrets.token_hex(16)
         self.stage = "input"
         self.job = self.result = self.layout = None
@@ -216,6 +225,14 @@ class Conversation:
         ensure(body["revision"] == self.revision, "对话已变化，请重新连接查看最新进度")
         if action == "reset":
             self.reset()
+            return
+        if self.saved and self.stage != "failed":
+            if action == "send":
+                self._edit(body["text"], body["model"])
+                return
+            ensure(action == "create" and self.allow_eda and self.stage == "preview" and self.pending
+                   and body["approval"] == self.view["approval"], "请在当前预览确认改图或开始新对话")
+            self._create()
             return
         ensure(self.stage not in ("complete", "failed"), "请新建独立任务，禁止重复执行")
         if action == "create":
@@ -257,6 +274,17 @@ class Conversation:
 
     def _plan(self):
         study = None
+        if self.profile is None:
+            from .gates import intent
+            try:
+                gate = intent(self.input)
+            except ValueError as exc:
+                self.stage = "blocked"
+                self.note(str(exc))
+                return
+            if gate:
+                self._gate_plan(gate)
+                return
         if self.profile is None and self.input["provider"]:
             from .autodesign import propose_design
             try:
@@ -294,9 +322,50 @@ class Conversation:
                 self.note(summary(study))
             self.note("已完成选型。请检查电源分配和端子脚序，再核对库中符号与封装。")
 
+    def _gate_plan(self, gate):
+        from .gates import terminals
+        if gate.get("questions"):
+            self.note("\n".join(gate["questions"]))
+            return
+        ensure(self.online and self.allow_eda and not self.reports, "搜索新器件需要 --eda --datasheets 和实时库。")
+        self.automatic = True
+        self.gate = gate
+        self.profile = dict(name="逻辑选型", parameters=gate, connectors=terminals())
+        self.layout = dict(project_id=self.project, search=gate)
+        self.view = dict(kind="logic", codes=[], selected={"logic": gate["function"]},
+                         spec=dict(gate, logic_mv=gate["mv"], source="A、B", target="Y"),
+                         rail=dict(allocated_ma="待核"), approval=digest([self.layout,self.profile]))
+        self.stage = "plan"
+        self.note(f"按 00、01、10、11 顺序，{gate['function']}的预期输出为 {gate['truth']}。"
+                  "确认后搜索 TI 单门器件，解析原厂手册并核对实测符号。")
+
+    def _gate_selection(self, job, study, source, preview):
+        manual = study["manual"]
+        self.profile["reference"] = dict(source=source, pins={
+            ref:[row["code"], *row["pins"]] for ref,row in job["oracle"].items()})
+        self.job = job
+        self.view.update(preview=preview, approval=digest(job), study=study,
+                         codes=sorted(p["code"] for p in job["parts"].values()),
+                         selected={"logic":manual["mpn"]}, rail=dict(allocated_ma=f"静态 {manual['idle_ua']/1000:g}"))
+
+    def _gate_preview(self):
+        from .gates import research, synthesize
+        job, study, source = synthesize(self.project, self.gate, *research(self.gate))
+        self._gate_selection(job, study, source, preview_sheet(job, source))
+        manual = study["manual"]
+        candidate = study["candidate"]
+        self.stage = "preview"
+        self.note(f"查到 {manual['mpn']} · {candidate['code']} · {manual['package']}。"
+                  f"手册 {manual['edition']} 第 {manual['pages']['truth']} 页真值表 {manual['truth']}，"
+                  f"推荐供电 {manual['mv'][0]}～{manual['mv'][1]} mV，去耦 {manual['bypass_nf']} nF。"
+                  "仅核对静态电流，动态负载和时序待审。请核对针序和布局后确认新建副本。")
+
     def _preview(self):
         codes = self.view["codes"]
         self.revise_preview()
+        if self.gate:
+            self._gate_preview()
+            return
         reports = self.reports
         if not reports:
             from .library import lookup
@@ -315,27 +384,89 @@ class Conversation:
         self.stage = "input"
         self.view.pop("approval", None)
 
+    def _edit(self, text, model):
+        from .chat_revision import movement, project_change
+        ensure(model in ("local", "codex"), "模型选择无效")
+        validate_turns([text])
+        self.revise_preview()
+        self.pending = None
+        self.stage = "verified"
+        self.view.update(output=self.saved["output"], preview=self.saved["preview"])
+        self.view.pop("edit", None)
+        ref, _, _ = movement(text)
+        provider = None
+        if model == "codex":
+            from .codex import propose
+            ensure(self.remaining > 0, "模型调用已用完，可用本地规则移动器件。")
+            self.remaining -= 1
+            proposal, provider = propose([text])
+            ensure(any(ref in f["quote"].upper() for f in proposal["facts"]), "模型未引用目标位号，请核对。")
+        self.history.append(dict(role="user", text=text, provider=provider))
+        change, preview, approval, note = project_change(self.saved, text)
+        self.pending = change
+        self.view.pop("output", None)
+        self.view.update(edit=note, preview=preview, approval=approval)
+        self.stage = "preview"
+        self.note(note)
+
+    def resume(self, folder):
+        """Restore only a host-selected verified run. No client-supplied paths."""
+        from .chat_revision import baseline
+        from .gates import terminals
+        ensure(self.stage == "start" and not self.profile and not self.reports and self.allow_eda,
+               "恢复需要 --eda，不能混用工程约束或离线库。")
+        job, obs, report, study, source = baseline(folder)
+        preview = preview_sheet(job, source, observed=obs)
+        self.project = job["project_id"]
+        self.automatic = True
+        self.gate = gate = study["spec"]
+        self.profile = dict(name="逻辑选型", parameters=gate, connectors=terminals())
+        self.view = dict(kind="logic", spec=dict(gate, logic_mv=gate["mv"], source="A、B", target="Y"))
+        self._gate_selection(job, study, source, preview)
+        self.view.pop("approval")
+        self._verified(report, job)
+        self.note("已从本机恢复核验版。可指定单个位号、方向和距离，在副本上修改。")
+
+    def _verified(self, report, job):
+        self.job = job
+        self.view["output"] = output_summary(report, True)
+        self.saved = dict(folder=report["folder"], sha256=report["project_sha256"], job_sha256=digest(job),
+                          output=self.view["output"], preview=self.view["preview"])
+        self.stage = "verified"
+
     def _create(self):
         from .drawing import draw
+        from .revision import revise, snapshot
         # Consume approval before any I/O, including a timed-out or interrupted call.
         approval = self.view["approval"]
         self.revise_preview()
         self.stage = "failed"
-        report = draw(self.job, approval)
-        ok = report["consistent"] and report["observation_identity"] == "matched"
-        self.view["output"] = dict(folder=report["folder"], checks={k: len(v) for k, v in report["checks"].items()},
-                                   verified=ok, bridge=report["bridge"], sha256=report["project_sha256"],
-                                   preview_sha256=report["preview_sha256"])
-        if ok:
-            self.stage = "complete"
-            self.note("新工程已保存并重开，逐脚、封装、连线和原生规则核验通过。仍需人工审图。")
+        if self.pending:
+            folder = self.saved["folder"]
+            report = revise(folder, folder, self.pending, approval)
         else:
+            report = draw(self.job, approval)
+        ok = report["consistent"] and report["observation_identity"] == "matched"
+        if ok:
+            job, _, _, sha = snapshot(report["folder"])
+            ensure(sha == report["project_sha256"], "重开后工程发生变动")
+            self._verified(report, job)
+            self.note(("改图副本" if self.pending else "新工程") +
+                      "已保存并重开，逐脚、封装、连线和原生规则核验通过。仍需人工审图。可继续输入位号和移动距离。")
+        else:
+            self.view["output"] = output_summary(report, False)
             self.note("重开核验发现差异，已保留现场。禁止复用此次确认。")
         if self.automatic:
             from .drawing import store
             from .workspace import run_folder
             # Keep the original quotes and model transcript out of the EDA project.
             store(run_folder(report["folder"]), "selection.json", dict(
-                schema="copperpact.selection.v1", project_id=self.project, drawing_sha256=approval,
+                schema="copperpact.selection.v1", project_id=self.project, drawing_sha256=digest(self.job),
                 study=self.view["study"], reference=self.profile["reference"],
                 connectors=self.profile["connectors"], release_allowed=False))
+
+
+def output_summary(report, ok):
+    return dict(folder=report["folder"], checks={k:len(v) for k,v in report["checks"].items()},
+                verified=ok, bridge=report["bridge"], sha256=report["project_sha256"],
+                preview_sha256=report["preview_sha256"])
