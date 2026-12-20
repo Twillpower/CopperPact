@@ -82,6 +82,10 @@ from copperpact.autodesign import propose_design
 from copperpact.chat_revision import movement
 from copperpact.gates import intent
 from copperpact.intent import request
+from copperpact.power_dialog import recognize
+from copperpact.power_flow import connectors
+from copperpact.regulator import feedback
+assert recognize("一块可调稳压模块") and len(connectors()) == 2 and callable(feedback)
 assert movement('将 R3 向上平移 150 mil') == ('R3', 0, 15)
 assert intent(request(['与非门，电源 5 V，输入同电平，可用电流 6 mA，4800 bps，高阻输入']))['truth'] == '1110'
 turn = 'USB 转 UART，USB 供电，电源 5 V，可用电流 55 mA，自动方向，非隔离，38400 bps'

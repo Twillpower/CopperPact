@@ -13,7 +13,8 @@ def device_attributes(raw):
     for line in raw.decode("utf-8-sig").split("\n"):
         if not line.strip():
             continue
-        header,_,payload = line.strip().removesuffix("|").partition("||")
+        header,_,payload = line.strip().partition("||")
+        payload = payload.removesuffix("|")
         kind = decode(header)["type"]
         if kind=="DOCHEAD":
             doc = decode(payload)
@@ -34,10 +35,15 @@ def page_state(folder, page):
 def _records(raw, page):
     active = found = False
     seen = set()
-    for line in raw.decode("utf-8-sig").split("\n"):
+    retired = defaultdict(list)
+    lines = raw.decode("utf-8-sig").rstrip().split("\n")
+    for index,line in enumerate(lines):
         line = line.strip()
         if not line:
             continue
+        # The final empty record can end at the field separator, without '|'.
+        if index == len(lines)-1 and line.endswith("}||") and line.count("||")==1:
+            line += "|"
         header, sep, payload = line.removesuffix("|").partition("||")
         ensure(sep, "原生记录结构不完整")
         head = decode(header)
@@ -56,9 +62,19 @@ def _records(raw, page):
             # A changed wire can leave a tombstone for a retired child segment.
             if kind == "LINE" and not payload and line.endswith("|||"):
                 continue
+            # Native replace retires an intermediate component and its attributes
+            # in one ticket. Keep the IDs reserved. Live owners are still required
+            # by the readback and every non-target group must match the source.
+            if kind in ("COMPONENT", "ATTR") and not payload and line.endswith("|||"):
+                ensure(set(head) == {"type","ticket","id"} and type(head["ticket"]) is int
+                       and head["ticket"] > 0, "换料删除记录无效")
+                retired[head["ticket"]].append(kind)
+                continue
             head.pop("ticket", None)
             yield ident, (head, decode(payload))
     ensure(found, "缺原生图页")
+    ensure(all(kinds.count("COMPONENT")==1 and "ATTR" in kinds for kinds in retired.values()),
+           "换料删除记录不成组")
 
 
 def _parent(records, ident):

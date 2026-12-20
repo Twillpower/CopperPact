@@ -58,6 +58,19 @@ class PageGuardTests(unittest.TestCase):
         with patch("copperpact.pageguard.files_of", return_value={"a.esch2": full}):
             self.assertEqual(page_state("folder", "target"), raw_state(source, "target"))
 
+    def test_replaced_device_retires_one_temporary_group(self):
+        part = '{"type":"COMPONENT","ticket":8,"id":"temporary"}|||'
+        attr = '{"type":"ATTR","ticket":8,"id":"temp-name"}|||'
+        live = row("COMPONENT","real",x=7)
+        expected = raw_state(page(live),"target")
+        self.assertEqual(raw_state(page(attr,live,part),"target"),expected)
+        self.assertEqual(raw_state(page(live,part,attr[:-1]),"target"),expected)
+        self.assertNotEqual(raw_state(page(part,attr),"target"),expected)
+        for records in [(attr,), (part,), (part,attr,attr), (part,attr.replace("8","9")),
+                        (part,attr.replace("temp-name","real")), (part,attr,part.replace("temporary","other"))]:
+            with self.subTest(records=records),self.assertRaises(ValueError):
+                raw_state(page(live,*records),"target")
+
     def test_ambiguous_records_stop_comparison(self):
         text = row("TEXT", "t", value="same")
         for data in (page(text, text), page(text) + b"\n" + page(text),

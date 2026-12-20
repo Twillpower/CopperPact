@@ -9,6 +9,7 @@ from .sheet import ensure
 
 def baseline(folder):
     from .gates import terminals
+    from .power_research import connectors
     from .records import read_request
     from .workspace import run_folder
     root = run_folder(folder)
@@ -17,9 +18,10 @@ def baseline(folder):
     ensure(path.is_file() and path.resolve() == path and path.stat().st_nlink == 1, "缺少本地选型记录")
     data = read_request(path)[0]
     study, ref = data["study"], data["reference"]
+    ports = connectors() if "calculation" in study else terminals()
     ensure(data["schema"] == "copperpact.selection.v1" and data["release_allowed"] is False and
            data["project_id"] == job["project_id"] and data["drawing_sha256"] == digest(job)
-           and "manual" in study and data["connectors"] == terminals(), "需要对应的逻辑图和选型记录")
+           and "manual" in study and data["connectors"] == ports, "需要对应的图纸和选型记录")
     expected = dict(schema="copperpact.expected.v1", project_id=job["project_id"], **ref)
     ensure(digest(expected) == job["expected"] and ref["source"].endswith(" · " + digest(study)),
            "选型记录与独立预期不匹配")

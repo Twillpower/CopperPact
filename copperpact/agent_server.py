@@ -195,7 +195,7 @@ def server(chat, port=PORT):
 def main():
     parser = argparse.ArgumentParser(description="铜契本地助手，默认禁用模型和 EDA")
     parser.add_argument("--constraints", help="独立准备的工程约束与核对表")
-    parser.add_argument("--resume", help="从 runs 下已核验的逻辑模块目录继续改图")
+    parser.add_argument("--resume", help="从 runs 下已核验的逻辑或电源模块目录继续改图")
     parser.add_argument("--symbols", action="append", default=[], help="已有的查库报告，可重复")
     parser.add_argument("--eda", action="store_true", help="允许用户在界面分别确认查库和新建工程")
     parser.add_argument("--datasheets", action="store_true", help="允许检索并核对公开器件手册")
@@ -208,7 +208,7 @@ def main():
         try:
             chat.resume(args.resume)
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
-            parser.error(f"无法恢复已核验的逻辑图 · {exc}")
+            parser.error(f"无法恢复已核验的原理图 · {exc}")
     with server(chat) as http:
         print(f"铜契 · http://{HOST}:{PORT}/   配对码 {http.key}", flush=True)
         print("仅限本机。配对码请勿外发。Ctrl+C 停止服务。", flush=True)

@@ -1,7 +1,6 @@
 """Search an EDA system library and compile a two-input combinational module."""
 
 from datetime import datetime, timezone
-import json
 import re
 
 from .autodesign import normalize
@@ -9,7 +8,7 @@ from .catalog import BYPASS, OBSERVED
 from .contract import digest
 from .datasheets import CONNECTORS, check_connectors
 from .interfaces import inspect
-from .library import Project, complete, symbol_shapes
+from .library import Project, complete, search, symbol_shapes
 from .logic_manual import FAMILY, ORDER, consult
 from .modules import evidence
 from .planning import rate
@@ -23,11 +22,6 @@ FUNCTIONS = {
     "或门": ("0111", r"(?<!异)或门|\bOR\s+gate\b|任一(?:路|输入)?为?高(?:电平)?时?[，, ]?输出为?高"),
     "与门": ("0001", r"与门|\bAND\s+gate\b|(?:都|均|同时)为?高(?:电平)?时?[，, ]?输出才?为?高"),
 }
-SEARCH = """
-const rows=await eda.lib_Device.search(__CLI__.args.key,undefined,undefined,undefined,100,__CLI__.args.page);
-return rows.map(d=>({name:d.name,brand:d.manufacturer,code:d.supplierId,mpn:d.manufacturerId,
-  package:d.footprintName,description:d.description,device:d.uuid,footprint:d.footprintUuid,symbol:d.symbolUuid}));
-"""
 
 
 def functions(text):
@@ -91,11 +85,7 @@ def intent(data):
 
 def page_search(project, key, page):
     ensure(re.fullmatch(FAMILY + r"\d{0,3}", key), "搜索词越界")
-    project.guard()
-    result = project.call("invoke", "--session", project.sid, "--timeout", "120000",
-                          "--code", SEARCH, "--args", json.dumps(dict(key=key, page=page)))
-    ensure(type(result) is list and len(result) <= 100, "器件搜索返回异常")
-    return result
+    return search(project,key,page)
 
 
 def candidates(project, function, queries, required=None):

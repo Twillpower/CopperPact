@@ -24,6 +24,24 @@ def require(condition, message):
         raise EdaError(message)
 
 
+SEARCH = """
+const rows=await eda.lib_Device.search(__CLI__.args.key,undefined,undefined,undefined,100,__CLI__.args.page);
+return rows.map(d=>({name:d.name,brand:d.manufacturer,code:d.supplierId,mpn:d.manufacturerId,
+  package:d.footprintName,description:d.description,device:d.uuid,footprint:d.footprintUuid,symbol:d.symbolUuid}));
+"""
+
+
+def search(project, key, page=1):
+    """Query a bounded public catalog page. Never evaluate catalog text or follow its URLs."""
+    require(isinstance(key,str) and re.fullmatch(r"[A-Z0-9]{3,24}",key)
+            and type(page) is int and 1 <= page <= 6, "检索词或页码超出范围")
+    project.guard()
+    rows = project.call("invoke","--session",project.sid,"--timeout","120000","--code",SEARCH,
+                        "--args",json.dumps(dict(key=key,page=page)))
+    require(type(rows) is list and len(rows)<=100 and all(type(r) is dict for r in rows), "系统库响应异常")
+    return rows
+
+
 class Project:
     def __init__(self, *, drawing=False):
         self.exe = shutil.which("lceda-pro.exe")

@@ -201,6 +201,7 @@ class Conversation:
             self.profile = None
         self.automatic = False
         self.gate = None
+        self.power = False
         self.revision = secrets.token_hex(16)
         self.stage = "input"
         self.job = self.result = self.layout = None
@@ -226,6 +227,23 @@ class Conversation:
         if action == "reset":
             self.reset()
             return
+        if self.stage not in ("failed", "complete"):
+            from .power_dialog import recognize
+            if action == "send" and (self.power or
+                    (not self.saved and not self.profile and not self.turns and
+                     isinstance(body["text"],str) and recognize(body["text"]))):
+                from .power_flow import send
+                send(self,body["text"],body["model"])
+                return
+            if self.power and action == "lookup":
+                from .power_flow import preview
+                ensure(self.allow_eda and self.online and self.stage == "plan" and
+                       body["approval"] == self.view["approval"] == digest([self.layout,self.profile]),
+                       "缺当前电源查库确认")
+                preview(self)
+                return
+            if self.power:
+                ensure(action == "create", "请开始新对话或继续电源设计")
         if self.saved and self.stage != "failed":
             if action == "send":
                 self._edit(body["text"], body["model"])
@@ -416,6 +434,10 @@ class Conversation:
         ensure(self.stage == "start" and not self.profile and not self.reports and self.allow_eda,
                "恢复需要 --eda，不能混用工程约束或离线库。")
         job, obs, report, study, source = baseline(folder)
+        if "calculation" in study:
+            from .power_flow import resume
+            resume(self,job,obs,report,study,source)
+            return
         preview = preview_sheet(job, source, observed=obs)
         self.project = job["project_id"]
         self.automatic = True
@@ -432,6 +454,8 @@ class Conversation:
         self.view["output"] = output_summary(report, True)
         self.saved = dict(folder=report["folder"], sha256=report["project_sha256"], job_sha256=digest(job),
                           output=self.view["output"], preview=self.view["preview"])
+        if self.power:
+            self.saved.update(power_view=deepcopy(self.view),job=job,profile=self.profile)
         self.stage = "verified"
 
     def _create(self):
@@ -441,7 +465,10 @@ class Conversation:
         approval = self.view["approval"]
         self.revise_preview()
         self.stage = "failed"
-        if self.pending:
+        if self.pending and self.power:
+            from .power_change import replacement
+            report = replacement(self.saved,self.job,approval)
+        elif self.pending:
             folder = self.saved["folder"]
             report = revise(folder, folder, self.pending, approval)
         else:
@@ -450,9 +477,14 @@ class Conversation:
         if ok:
             job, _, _, sha = snapshot(report["folder"])
             ensure(sha == report["project_sha256"], "重开后工程发生变动")
+            if self.power:
+                from .power_change import check_values
+                ensure(job==self.job, "保存的电源方案与预览不符")
+                self.view["feedback"] = check_values(report["folder"],self.view["study"])
             self._verified(report, job)
             self.note(("改图副本" if self.pending else "新工程") +
-                      "已保存并重开，逐脚、封装、连线和原生规则核验通过。仍需人工审图。可继续输入位号和移动距离。")
+                      "已保存并重开，逐脚、封装、连线和原生规则核验通过。仍需人工审图。" +
+                      ("可继续指定新的输出电压。" if self.power else "可继续输入位号和移动距离。"))
         else:
             self.view["output"] = output_summary(report, False)
             self.note("重开核验发现差异，已保留现场。禁止复用此次确认。")

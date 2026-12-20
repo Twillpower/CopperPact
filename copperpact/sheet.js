@@ -325,6 +325,30 @@ async function revise() {
   for (const lead of labeled) await netLabel(lead,"after",styles.get(lead.id));
   return args.ids;
 }
+async function replacePart() {
+  const {part, before, ids} = args;
+  const oldId = ids[part.ref], lib = await library(part.code), d = lib.d;
+  assert(oldId && before !== part.code && d.uuid === part.binding.device &&
+    d.name === part.binding.name && d.footprint.uuid === part.binding.footprint &&
+    equal(lib.roles,part.binding.roles), "replacement binding");
+  const geometry = id => eda.sch_SourcePin.getGeometry({...key, primitiveId:id});
+  const points = pins => pins.map(p=>[p.pinNumber,p.pinName,p.x,p.y,p.side]).sort();
+  const initial = points(checked(await geometry(oldId)));
+  assert(initial.length === 2, "two-terminal replacement required");
+  const {primitiveId} = checked(await eda.sch_SourcePrimitiveComponent.replace({
+    ...key, primitiveId:oldId, name:d.name, libraryUuid:d.libraryUuid
+  }));
+  assert(primitiveId && equal(initial,points(checked(await geometry(primitiveId)))), "replacement pin shift");
+  for (const [i,[x,y]] of part.anchors.entries()) {
+    checked(await eda.sch_SourcePrimitiveComponent.updateAttribute({
+      ...key, primitiveId, key:i ? "Name" : "Designator", keyVisible:false, valueVisible:true,
+      x,y, rotation:0
+    }));
+  }
+  await persist();
+  await activate();
+  return {...ids,[part.ref]:primitiveId};
+}
 async function read() {
   await activate();
   const file = await eda.sch_ManufactureData.getNetlistFile("circuit.enet","JLCEDA");
@@ -379,8 +403,9 @@ async function read() {
 try {
   if (args.action === "read") return await read();
   if (args.action === "place") return await create();
-  assert(["connect","move"].includes(args.action),"unknown action");
-  const ids = args.action === "connect" ? await connect() : await revise();
+  assert(["connect","move","replace"].includes(args.action),"unknown action");
+  const ids = args.action === "connect" ? await connect() :
+    args.action === "replace" ? await replacePart() : await revise();
   assert(await eda.sch_Document.save(),"save");
   await persist();
   if (args.action === "connect" && args.title) {

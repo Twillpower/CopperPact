@@ -52,8 +52,8 @@ dialog::backdrop{background:#0007}dialog img,dialog canvas{width:auto;max-width:
 <small>本机端口 47631 · 在 EDA 中请启用扩展的外部交互权限。</small>
 </section>
 <section id="welcome" hidden><h1>想设计什么电路？</h1>
-<p>描述输入、期望输出和供电条件。可以从双输入逻辑或 USB、UART、RS485 接口开始。</p>
-<p class="hint" style="margin-top:14px">先查资料和检查接线，确认后生成独立图页。核验完成后可继续描述要移动的器件。</p></section>
+<p>描述输入、期望输出和供电条件。可以设计组合逻辑、串行接口，或选择 Codex 设计可调线性稳压电源。</p>
+<p class="hint" style="margin-top:14px">先查资料和检查接线，确认后生成独立图页。核验后可修改电源的输出电压，或移动逻辑图中的器件。</p></section>
 <div id="messages"></div><section id="cards"></section>
 </main>
 <div id="busy" role="status" hidden></div><div id="notice" role="alert"></div>
@@ -133,10 +133,12 @@ function plot(parent, preview) {
   }
   ctx.strokeStyle="#22796b";
   for (const row of preview.routes) {
-    const line = row.line;
-    ctx.beginPath();
-    for (let i=0; i<line.length; i+=2) ctx.lineTo(line[i],-line[i+1]);
-    ctx.stroke();
+    for (const line of [row.line, ...(row.branches || [])]) {
+      ctx.beginPath();
+      ctx.moveTo(line[0],-line[1]);
+      for (let i=2; i<line.length; i+=2) ctx.lineTo(line[i],-line[i+1]);
+      ctx.stroke();
+    }
   }
   for (const part of preview.parts) {
     const [l,b,r,t] = part.box;
@@ -160,13 +162,41 @@ function review(s) {
   const spec = s.spec;
   const card = el(parent, "div", null, "card");
   el(card, "h2", spec.source.toUpperCase() + " → " + spec.target.toUpperCase());
-  facts(card, [
+  const power = s.kind === "power";
+  facts(card, power ? [
+    ["负载上限",spec.load_ma+" mA"],["环境温度",spec.ambient_c+" ℃"],
+    ["输出容差","±"+spec.tolerance_pct+"%"],
+    ["输入 / 可用",s.rail.allocated_ma+" / "+spec.available_ma+" mA"],
+    ["方案",Object.values(s.selected).join(" · ")],
+    ...s.profile.connectors.map((c,i) => ["J"+(i+1)+" · "+c.code, c.ports.join(" → ")])
+  ] : [
     ["最高速率", spec.rate_bps.toLocaleString() + " bps"],
     ["供电 · 逻辑", spec.mv+" mV · "+spec.logic_mv+" mV"],
     [s.kind === "logic" ? "静态 / 可用" : "已分配 / 可用", s.rail.allocated_ma+" / "+spec.available_ma+" mA"],
     ["模块",Object.values(s.selected).join("  /  ")],
     ...s.profile.connectors.map((c,i) => ["J"+(i+1)+" · "+c.code, c.ports.join(" → ")])
   ]);
+  if (power && s.study) {
+    const m = s.study.manual, d = s.study.calculation;
+    const evidence = details(card,"计算与手册 · "+m.edition);
+    el(evidence,"code","Vout = Vref × (1 + R2/R1) + Iadj × R2");
+    facts(evidence,[
+      ["直流估算",d.range_mv.join("～")+" mV"],
+      ["典型值计算",m.reference_mv[1]+" mV · "+m.adj_ua[0]+" µA"],
+      ["基准范围",m.reference_mv[0]+"～"+m.reference_mv[2]+" mV"],
+      ["调节电流上限",m.adj_ua[1]+" µA"],
+      ["核算压差",m.delta_mv.join("～")+" mV"],
+      ["最低负载要求",m.current_ma[0]+" mA"],
+      ["空载分流下限",d.min_load_ua/1000+" mA"],
+      ["稳压器功耗",d.dissipation_mw+" mW"],["估算结温",d.junction_c+" ℃"],
+      ["R1 / R2 功耗",d.resistor_mw.join(" / ")+" mW"],["输入 / 输出",m.caps_nf.join(" / ")+" nF"],
+      ["引脚 · p."+m.pages.pins,Object.entries(m.pins).map(([k,v])=>k+" "+v).join(" / ")],
+      ["计算依据","p."+m.pages.reference+" · p."+m.pages.equation]]);
+    for (const row of s.study.excluded) el(evidence,"p",row.mpn+" · "+row.reason);
+    el(evidence,"code",m.url);
+    el(evidence,"small","PDF SHA-256 · "+m.sha256);
+    el(evidence,"small","估算需复核输入稳定性、散热和动态响应。");
+  }
   if (s.kind === "logic" && s.study) {
     const m = s.study.manual;
     const evidence = details(card,"数据手册 · "+m.edition);
@@ -177,7 +207,8 @@ function review(s) {
     el(evidence,"p","仅核静态电流，时序、信号完整性与负载待审。","hint");
   }
   if (s.stage === "plan") {
-    el(card,"small",s.kind === "logic" ? "在 EDA 系统库搜索，联网解析 TI 数据手册并检查真值表。" :
+    el(card,"small",power ? "允许在临时工程查库，读取 TI 原厂手册并计算反馈网络。" :
+      s.kind === "logic" ? "在 EDA 系统库搜索，联网解析 TI 数据手册并检查真值表。" :
       "按输入分配电流，未核实实际耗流。涉及的料号为 "+s.codes.join("、")+"。");
     if (s.cached || s.eda) actionButton(card, s.cached ? "用已有报告预览" : "允许临时工程查库并预览", "lookup", s.approval);
     else el(card,"p","未启用 EDA。请重启引擎并指定查库报告或启用 EDA。");
@@ -204,6 +235,7 @@ function review(s) {
     const report = el(parent,"div",null,"card result");
     el(report,"h2",s.output.verified ? "重开核验通过 · 待人工审图" : "核验有差异 · 保留现场");
     const c = s.output.checks;
+    if (s.feedback) facts(report,Object.entries(s.feedback));
     facts(report,[["引脚差异",c.readback_reference],["绑定差异",c.binding],["原生 DRC",c.drc]]);
     el(report,"code",s.output.folder+"/Circuit/Circuit.eprj3");
     el(report,"p","工程仅供审查，不可据此投板。","hint");
@@ -234,8 +266,9 @@ function render(s) {
   $("status").textContent = "已连接 · "+s.project.slice(-6);
   $("welcome").hidden = s.history.length > 0;
   $("editor").hidden = ["failed","complete"].includes(s.stage);
-  $("profile").hidden = s.stage === "verified" || !!s.edit;
-  $("text").placeholder = $("profile").hidden ? "继续修改，如「把 J1 向右移动 100 mil」" : "描述需求或补充条件…";
+  $("profile").hidden = s.stage === "verified" || !!s.edit || s.kind === "power";
+  $("text").placeholder = s.kind === "power" && (s.output || s.edit) ? "继续修改，例如「把输出改为 5 V」" :
+    s.stage === "verified" || s.edit ? "继续修改，如「把 J1 向右移动 100 mil」" : "描述需求或补充条件…";
   $("profile").textContent = s.profile ? "✓ "+s.profile.name+"  ›" : "＋ 工程约束";
   $("profile").title = s.profile ? "更换工程约束并重新核对" : "选择工程约束 JSON";
   $("mode").lastElementChild.disabled = !s.model_calls;
