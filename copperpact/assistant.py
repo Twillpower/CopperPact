@@ -158,6 +158,10 @@ def _blockers(result):
         "exclusive_pins": "多个信号重复占用同一引脚。",
         "resources": "请核对输入端所需的引脚资源。",
         "additional_io": "额外的输入输出超出当前接口模块范围。",
+        "unsupported_termination": "当前仅支持外部终端电阻，请说明终端的具体安排。",
+        "unsupported_duplex": "暂时只支持两线半双工。",
+        "unsupported_supply": "请说明是 USB 供电还是外部供电。",
+        "unsupported_direction": "请说明是自动方向控制还是硬件方向控制。",
     }
     issues = [c["reason"] for c in result["conflicts"]]
     issues.extend(reasons.get(key, key) for key in result["gaps"])
@@ -167,10 +171,11 @@ def _blockers(result):
 class Conversation:
     """Caller serializes access. Each accepted operation invalidates earlier confirmations."""
 
-    def __init__(self, *, profile=None, reports=(), allow_eda=False, model_calls=0):
+    def __init__(self, *, profile=None, reports=(), allow_eda=False, model_calls=0, online=False):
         self.reports = reports
         self.allow_eda = allow_eda
         self.remaining = model_calls
+        self.online = online
         self.reset()
         self.profile = constraints(profile) if profile is not None else None
 
@@ -184,6 +189,9 @@ class Conversation:
         self.stage = "start"
 
     def revise(self):
+        if getattr(self, "automatic", False):
+            self.profile = None
+        self.automatic = False
         self.revision = secrets.token_hex(16)
         self.stage = "input"
         self.job = self.result = self.layout = None
@@ -215,7 +223,8 @@ class Conversation:
                    and body["approval"] == self.view["approval"] == digest(self.job), "缺当前写入确认")
             self._create()
         elif action == "lookup":
-            ensure(self.stage == "plan" and body["approval"] == self.view["approval"], "缺当前查库确认")
+            ensure(self.stage == "plan" and body["approval"] == self.view["approval"]
+                   == digest([self.layout, self.profile]), "缺当前查库确认")
             ensure(self.allow_eda or self.reports, "本机未启用 EDA，请提供离线符号报告")
             self._preview()
         elif action == "configure":
@@ -247,8 +256,21 @@ class Conversation:
         self._plan()
 
     def _plan(self):
-        params = self.profile["parameters"] if self.profile else {}
-        result = plan(dict(schema="copperpact.planning.v1", request=self.input, parameters=params))
+        study = None
+        if self.profile is None and self.input["provider"]:
+            from .autodesign import propose_design
+            try:
+                result, profile, study = propose_design(self.input, self.online)
+            except ValueError as exc:
+                self.stage = "blocked"
+                self.note(str(exc))
+                return
+            if profile and result["circuit"]:
+                self.profile = constraints(profile)
+                self.automatic = True
+        else:
+            params = self.profile["parameters"] if self.profile else {}
+            result = plan(dict(schema="copperpact.planning.v1", request=self.input, parameters=params))
         self.result = result
         questions = _questions(result)
         if result["status"] in ("unsupported", "rejected"):
@@ -257,7 +279,7 @@ class Conversation:
         elif questions:
             self.note("\n".join(questions))
         elif not self.profile:
-            self.note("请载入工程约束，提供供电分配、端子顺序和独立核对表。")
+            self.note("本地规则需要工程约束。也可选择 Codex 后补充供电电压和可用电流，自动选型。")
         elif not result["circuit"]:
             self.note("\n".join(result["questions"]) or "选型没有得到电路。")
         else:
@@ -266,6 +288,10 @@ class Conversation:
             self.view = dict(codes=codes, selected=result["selected"], rail=result["rail"],
                              spec=result["parameters"], approval=digest([self.layout, self.profile]))
             self.stage = "plan"
+            if study:
+                from .autodesign import summary
+                self.view.update(study=study)
+                self.note(summary(study))
             self.note("已完成选型。请检查电源分配和端子脚序，再核对库中符号与封装。")
 
     def _preview(self):
@@ -275,6 +301,9 @@ class Conversation:
         if not reports:
             from .library import lookup
             reports = [lookup(codes)]
+        if self.automatic:
+            from .datasheets import check_connectors
+            check_connectors(reports, self.profile["connectors"])
         job, preview = compile_sheet(self.result, self.layout, self.profile["reference"], reports)
         self.job = job
         self.view.update(preview=preview, approval=digest(job))
@@ -302,3 +331,11 @@ class Conversation:
             self.note("新工程已保存并重开，逐脚、封装、连线和原生规则核验通过。仍需人工审图。")
         else:
             self.note("重开核验发现差异，已保留现场。禁止复用此次确认。")
+        if self.automatic:
+            from .drawing import store
+            from .workspace import run_folder
+            # Keep the original quotes and model transcript out of the EDA project.
+            store(run_folder(report["folder"]), "selection.json", dict(
+                schema="copperpact.selection.v1", project_id=self.project, drawing_sha256=approval,
+                study=self.view["study"], reference=self.profile["reference"],
+                connectors=self.profile["connectors"], release_allowed=False))

@@ -78,6 +78,12 @@ from copperpact.agent_server import Conversation, files
 chat = Conversation()
 chat.advance(dict(action='send', revision=chat.revision, model='local', text='UART 转 RS485'))
 assert chat.stage == 'input' and '速率' in chat.history[-1]['text']
+from copperpact.autodesign import propose_design
+from copperpact.intent import request
+turn = 'USB 转 UART，USB 供电，电源 5 V，可用电流 55 mA，自动方向，非隔离，38400 bps'
+result, profile, study = propose_design(request([turn], proposal=dict(
+    questions=[], facts=[dict(kind="function", source_turn=1, quote=turn)])))
+assert result['circuit'] and study['capacity_ma'] == 55 and len(profile['connectors']) == 2
 assert b'CopperPact' in files('copperpact').joinpath('assistant.html').read_bytes()
 """
         subprocess.run([sys.executable, "-B", "-I", "-S", "-X", "utf8", "-c", smoke, str(target)],
