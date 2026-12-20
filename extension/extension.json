@@ -3,7 +3,7 @@
   "uuid": "d18579c41b404772b1dc8432f8f5e9f8",
   "displayName": "CopperPact 铜契",
   "description": "对话比较电源拓扑，查阅手册，仿真降压电源，设计通信接口与组合逻辑。预览并修改独立副本。",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "publisher": "CopperPact",
   "engines": {
     "eda": "^4.1.128"
@@ -43,6 +43,11 @@
             "id": "schAssistant",
             "title": "打开设计助手",
             "registerFn": "openAssistant"
+          },
+          {
+            "id": "schControl",
+            "title": "绘制控制",
+            "registerFn": "openControl"
           }
         ]
       }

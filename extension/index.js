@@ -10,5 +10,14 @@ var edaEsbuildExportName = (() => {
       title: "CopperPact 铜契", minimizeButton: true, maximizeButton: true, grayscaleMask: false,
     });
   }
-  return { openAssistant };
+  async function openControl() {
+    const panel = "copperpact-control", frame = eda.sys_IFrame;
+    if (frame.isIFrameAlreadyExist && await frame.isIFrameAlreadyExist(panel)) {
+      return frame.showIFrame(panel);
+    }
+    return frame.openIFrame("/iframe/control.html", 448, 172, panel, {
+      title: "铜契 · 绘制控制", minimizeButton: true, maximizeButton: false, grayscaleMask: false,
+    });
+  }
+  return { openAssistant, openControl };
 })();

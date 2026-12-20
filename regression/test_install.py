@@ -21,7 +21,7 @@ class InstalledTests(unittest.TestCase):
             self.assertEqual(first.read_bytes(), other.read_bytes())
             with zipfile.ZipFile(first) as bundle:
                 self.assertCountEqual(bundle.namelist(), [
-                    "extension.json", "dist/index.js", "iframe/index.html",
+                    "extension.json", "dist/index.js", "iframe/index.html", "iframe/control.html",
                     "images/mark.svg", "LICENSE", "NOTICE",
                 ])
                 manifest = json.loads(bundle.read("extension.json"))
@@ -31,6 +31,9 @@ class InstalledTests(unittest.TestCase):
                     item = manifest["headerMenus"][location][0]["menuItems"][0]
                     self.assertIn("function " + item["registerFn"] + "(", script)
                 self.assertIn('"/iframe/index.html"', script)
+                self.assertIn('"/iframe/control.html"', script)
+                self.assertIn(b"data-control>", bundle.read("iframe/control.html"))
+                self.assertEqual(manifest["headerMenus"]["sch"][0]["menuItems"][1]["registerFn"],"openControl")
                 self.assertEqual(bundle.read("iframe/index.html").decode(),
                                  (ROOT / "copperpact/assistant.html").read_text("utf8"))
 

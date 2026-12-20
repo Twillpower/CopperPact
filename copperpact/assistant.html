@@ -35,6 +35,18 @@ img,canvas{width:100%;display:block;margin-top:10px;border:1px solid var(--line)
 dialog{max-width:96vw;border-radius:16px;border:1px solid var(--line);background:var(--bg);color:var(--fg);padding:15px}
 dialog::backdrop{background:#0007}dialog img,dialog canvas{width:auto;max-width:none;cursor:zoom-out}
 #close{position:sticky;top:0;left:0;background:var(--fg);color:var(--bg)}
+#live{padding:12px 16px;background:var(--card);border-top:1px solid var(--line)}
+#live b{color:var(--accent)}#live progress{display:block;width:100%;height:6px;margin:10px 0;accent-color:var(--accent)}
+#liveLabel{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#liveButtons{gap:5px;margin-top:10px;justify-content:space-between}
+#liveButtons button{background:var(--bg);font-size:13px;flex:1 0 auto;padding:6px 4px;border-radius:7px}
+#liveButtons button:not(:disabled):hover{box-shadow:0 0 0 1px var(--accent)}
+#liveButtons button.primary:enabled{background:var(--accent);color:var(--bg);font-weight:600}
+#liveError{color:var(--warn);font-size:12px}#liveTarget{font:11px monospace;color:var(--muted)}
+body.compact>header,body.compact>nav,body.compact>footer,body.compact #welcome,body.compact #messages,body.compact #cards{display:none!important}
+body.compact #pairing{margin:0}body.compact #pairing h1{font-size:15px}
+body.compact #pairing p{display:none}body.compact #pairing .row{margin:12px 0}
+body.compact #live{flex:1;border:0;padding-top:15px}
 </style>
 <header>
 <svg width="27" height="27" viewBox="0 0 32 32" aria-hidden="true">
@@ -56,6 +68,15 @@ dialog::backdrop{background:#0007}dialog img,dialog canvas{width:auto;max-width:
 <p class="hint" style="margin-top:14px">先查资料和检查接线，确认后生成独立图页。两路独立 LDO 可增删欠压保护、外部使能或状态指示灯。</p></section>
 <div id="messages"></div><section id="cards"></section>
 </main>
+<section id="live" hidden aria-label="绘制控制">
+<div class="row"><b id="liveMode" role="status"></b><span id="liveCount"></span><div class="spacer"></div><span id="liveTarget"></span></div>
+<progress id="liveBar"></progress><div id="liveLabel"></div>
+<div class="row" id="liveButtons">
+<button data-command="run" class="primary">继续</button><button data-command="pause">暂停</button>
+<button data-command="step">单步</button><button data-command="undo">撤销一步</button>
+<button data-command="take">人工接管</button><button data-command="finish" class="primary">保存核验</button>
+</div><div id="liveError" role="alert"></div>
+</section>
 <div id="busy" role="status" hidden></div><div id="notice" role="alert"></div>
 <footer hidden id="editor"><div class="box">
 <textarea id="text" rows="2" aria-label="设计需求" maxlength="2000" placeholder="描述需求或补充条件…"></textarea>
@@ -87,6 +108,87 @@ async function api(path, body = {}) {
   if (!response.ok) throw Error(value.error || "请求未被接受");
   return value;
 }
+// The short, non-maximizable schematic dialog uses the same authenticated
+// controls as the chat. Never persist or copy the companion key across tabs.
+const compact = document.documentElement.hasAttribute("data-control");
+if (compact) {
+  document.body.classList.add("compact");
+  $("pairing").querySelector("h1").textContent = "绘制控制 · 使用本次助手的配对码";
+}
+const liveButtons = [...$("liveButtons").querySelectorAll("button")];
+let watching = 0, generation = 0, latest, sending = false, client = "";
+function stopWatching() {
+  watching = 0;
+  latest = null;
+  $("live").hidden = true;
+}
+function displayLive(v) {
+  latest = v;
+  $("live").hidden = false;
+  const n = v.index || 0, count = v.total || 0;
+  $("liveMode").textContent = !v.task ? "等待绘制任务" :
+    v.closing ? "正在结束绘制" : v.pending === "take" ? "本步后接管" :
+    v.undoing ? "恢复保存点" : v.pending === "undo" ? "本步后撤销" :
+    !count ? "打开图页" : v.pending === "run" ? "连续绘制" :
+    v.busy ? "本步后暂停" : n === count ? "等待核验" : "已暂停";
+  $("liveCount").textContent = count ? n+" / "+count : "";
+  $("liveTarget").textContent = v.target || "";
+  $("liveBar").max = count || 1;
+  $("liveBar").value = n;
+  $("liveLabel").textContent = v.label || "请回到设计助手确认预览或查看结果";
+  for (const button of liveButtons) button.disabled = sending || !v.allowed?.includes(button.dataset.command);
+}
+async function liveRequest(payload) {
+  let page = "";
+  if (compact) {
+    const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+    if (!doc?.tabId) throw Error("请在本次原理图页打开绘制控制");
+    page = doc.tabId;
+  }
+  return api("live", {client, page, ...payload});
+}
+async function watch() {
+  if (watching) return;
+  client = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2,"0")).join("");
+  const epoch = watching = ++generation;
+  $("notice").textContent = $("liveError").textContent = "";
+  while (watching === epoch) {
+    if (!sending) {
+      const prior = latest;
+      try {
+        const v = await liveRequest({});
+        if (watching !== epoch) return;
+        if (!sending && latest === prior) {
+          if (compact) $("feed").hidden = true;
+          displayLive(v);
+        }
+      } catch (err) {
+        if (watching !== epoch) return;
+        stopWatching();
+        if (compact) $("feed").hidden = false;
+        $("notice").textContent = err.message;
+        return;
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve,480));
+  }
+}
+for (const button of liveButtons) button.onclick = async () => {
+  if (sending || !latest?.task || !watching) return;
+  const {task,seq} = latest, epoch = watching;
+  sending = true;
+  displayLive(latest);
+  $("liveError").textContent = "";
+  try {
+    const v = await liveRequest({task,seq,command:button.dataset.command});
+    if (epoch === watching) latest = v;
+  } catch (err) {
+    $("liveError").textContent = err.message;
+  } finally {
+    sending = false;
+    if (epoch === watching) displayLive(latest);
+  }
+};
 function el(parent, tag, text, cls) {
   const child = document.createElement(tag);
   if (text != null) child.textContent = text;
@@ -195,9 +297,13 @@ function review(s) {
       el(sim,"small","ngspice "+r.version+" · "+r.sha256);
     }
     const evidence = details(card,"候选料号与厂商资料");
-    for (const row of s.study.ranking)
-      el(evidence,"small",row.order+" · "+row.code+" · "+(row.reason ||
+    el(evidence,"p","满足输入、负载和模型要求后优先选择压差较低的器件。同系列组合另做联合仿真。");
+    for (const row of s.study.ranking) {
+      el(evidence,"p",row.order+" · "+row.code+" · "+(row.reason ||
         row.drop_mv+" mV 压差上限 · "+row.max_ma+" mA"));
+      if (row.trial) el(evidence,"small",row.trial.orders.join(" + ")+" · "+(row.trial.reason ||
+        "仿真峰值 "+row.trial.peak_ma+" mA"+(row.trial.selected ? " · 已选" : "")));
+    }
     for (const m of Object.values(s.study.manual)) {
       el(evidence,"h2",m.order+" · "+m.edition);
       el(evidence,"p","引脚 p."+m.pages.pins+" · "+Object.entries(m.pins).map(a=>a.join(" ")).join(" / "));
@@ -308,7 +414,7 @@ function review(s) {
     el(evidence,"p","仅核静态电流，时序、信号完整性与负载待审。","hint");
   }
   if (s.stage === "plan") {
-    el(card,"small",switching ? "允许临时查库、解析 TI 手册并在本机运行 ngspice。" :
+      el(card,"small",switching || spec.modular ? "允许临时查库、解析 TI 手册并在本机运行 ngspice。" :
       power ? "允许在临时工程查库，读取 TI 原厂手册并计算反馈网络。" :
       s.kind === "logic" ? "在 EDA 系统库搜索，联网解析 TI 数据手册并检查真值表。" :
       "按输入分配电流，未核实实际耗流。涉及的料号为 "+s.codes.join("、")+"。");
@@ -330,7 +436,8 @@ function review(s) {
   if (s.stage === "preview") {
     if (s.edit) el(proof,"p",s.edit);
     el(proof,"small","本次确认 "+s.approval.slice(0,12)+" · 新建独立工程，保存、关闭后重开核验。");
-    if (s.foreground) el(proof,"p","在立创前台打开，初始暂停。请用置顶控制条单步、继续、撤销或接管。最后点「保存核验」。");
+    if (s.integrated) el(proof,"p","前台初始暂停。可用此处的控制条，或在新图页打开「铜契 → 绘制控制」输入本机配对码。");
+    else if (s.foreground) el(proof,"p","在立创前台打开，初始暂停。请用置顶控制条单步、继续、撤销或接管。最后点「保存核验」。");
     if (s.eda) actionButton(proof,s.edit ? "确认在副本上修改" : "确认并新建 EDA 副本","create",s.approval);
     else el(proof,"p","只读预览 · 未启用工程写入");
   }
@@ -394,11 +501,12 @@ async function run(action) {
   if (locked) return;
   locked = true;
   $("notice").textContent = "";
-  const controls = [...document.querySelectorAll("button,textarea,select")];
+  const controls = [...document.querySelectorAll("button:not([data-command]),textarea,select")];
   controls.forEach(b => b.disabled = true);
   const messages = {send:"正在分析需求",configure:"正在检查输入",lookup:"正在核对符号与连接",create:"正在创建副本并重开核验",reset:"正在新建对话"};
-  if (state?.spec?.topology) messages.lookup = "正在查库、核对手册并运行 ngspice 筛查";
+  if (state?.spec?.topology || state?.spec?.modular) messages.lookup = "正在查库、核对手册并运行 ngspice 筛查";
   if (state?.foreground) messages.create = "请查看立创画布和铜契控制条，完成后选择保存核验或人工接管";
+  if (state?.integrated) messages.create = "请在此处或图页的「铜契 → 绘制控制」操作";
   try {
     if (action) {
       $("busy").hidden = false;
@@ -416,6 +524,7 @@ async function run(action) {
       }
       $("busy").hidden = false;
       $("busy").textContent = messages[result.busy];
+      if (result.busy === "create" && result.integrated && !watching) watch();
       await new Promise(resolve => setTimeout(resolve,650));
     }
   } catch (err) {
@@ -429,6 +538,7 @@ async function run(action) {
     }
   } finally {
     controls.forEach(b => b.disabled = false);
+    stopWatching();
     $("busy").hidden = true;
     locked = false;
   }
@@ -448,7 +558,10 @@ $("file").onchange = async () => {
 $("connect").onclick = () => {
   key = $("key").value.trim();
   $("key").value = "";
-  if (key) run();
+  if (key) {
+    if (compact) watch();
+    else run();
+  }
 };
 $("key").onkeydown = e => {if (!e.isComposing && e.key==="Enter") $("connect").click();};
 $("send").onclick = () => {

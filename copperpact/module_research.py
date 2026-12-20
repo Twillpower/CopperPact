@@ -16,7 +16,7 @@ def ports(s):
             for net in ["VIN","VA","VB"]+(["EN"] if "enable" in s["modules"] else [])]
 
 
-def candidates(project, s, folder):
+def candidates(project, s, folder, families=None):
     best, ranking = {}, []
     for family in ("TLV733P","TLV757P"):
         rows = search(project,family[:-1])
@@ -46,6 +46,10 @@ def candidates(project, s, folder):
                        "输入、电流或压差不足")
                 score = (info["drop_mv"],ma,order,row["code"])
                 trace.update(drop_mv=score[0],max_ma=ma)
+                if families is not None:
+                    pair = families.setdefault(family,{})
+                    if k not in pair or score<pair[k][0]:
+                        pair[k] = score,trace,info,raw
                 if k not in best or score<best[k][0]:
                     best[k] = score,row,info,raw
             except ValueError as ex:
@@ -54,8 +58,8 @@ def candidates(project, s, folder):
     return best,ranking
 
 
-def select(project,s,folder):
-    best,ranking = candidates(project,s,folder)
+def select(project,s,folder,families=None):
+    best,ranking = candidates(project,s,folder,families)
     items,manual,libs = {},{},{}
     for k in ("a","b"):
         _,items[k],manual[k],libs[k] = best[k]
@@ -88,12 +92,33 @@ def select(project,s,folder):
     return items,manual,libs,ranking
 
 
+def compare(simulator,s,data,libs,families,runs):
+    """Characterize complete alternative pairs under the same load and modules."""
+    chosen = [data[k]["order"] for k in ("a","b")]
+    for pair in families.values():
+        if set(pair)!={"a","b"}:
+            continue
+        orders = [pair[k][2]["order"] for k in ("a","b")]
+        trial = dict(orders=orders,selected=orders==chosen)
+        pair["a"][1]["trial"] = trial
+        models = dict(data,**{k:pair[k][2] for k in pair})
+        trial["models"] = [models[k]["model"]["runtime"] for k in ("a","b")]
+        try:
+            cases = runs if trial["selected"] else rail_spice.run(
+                simulator,s,models,dict(libs,**{k:pair[k][3] for k in pair}))
+            trial["peak_ma"] = round(max(-1000*r["values"]["peak"] for r in cases),3)
+            trial["decks"] = [r["sha256"] for r in cases]
+        except ValueError as exc:
+            trial["reason"] = "备选仿真未通过 · "+str(exc)[:100]
+
+
 def research(s,simulator,folder):
     screen(s)
     project = Project()
     version = project.initialize()
     with project.opened():
-        items,data,libs,ranking = select(project,s,folder)
+        families = {}
+        items,data,libs,ranking = select(project,s,folder,families)
         codes = list(dict.fromkeys([p["code"] for p in items.values()]+[ports(s)[0]["code"]]))
         rows = project.query(codes)
     ensure([r.get("code") for r in rows]==codes and all(map(complete,rows)), "缺少封装或符号")
@@ -106,4 +131,5 @@ def research(s,simulator,folder):
     report = dict(schema="copperpact.library.v1",bridge=version,rows=rows,
                   retrieved=datetime.now(timezone.utc).isoformat())
     runs = rail_spice.run(simulator,s,data,libs)
+    compare(simulator,s,data,libs,families,runs)
     return items,data,runs,ranking,dict(report,sha256=digest(report))

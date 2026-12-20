@@ -14,6 +14,7 @@ from threading import Condition, Lock, Thread
 
 from .assistant import Conversation
 from .contract import canonical, decode
+from .live_control import DrawingControl
 from .records import read_request
 
 PORT = 47631
@@ -62,6 +63,7 @@ class Engine:
 
     def __init__(self, conversation):
         self.chat = conversation
+        self.control = DrawingControl()
         self.lock = Lock()
         self.changed = Condition(self.lock)
         self.snapshot = deepcopy(conversation.state())
@@ -80,7 +82,11 @@ class Engine:
     def _work(self, body):
         error = None
         try:
-            self.chat.advance(body)
+            if body["action"] == "create" and getattr(self.chat,"integrated",False):
+                with self.control.bind():
+                    self.chat.advance(body)
+            else:
+                self.chat.advance(body)
         except (OSError, RuntimeError, ValueError) as exc:
             error = str(exc)[:400]
         except Exception:
@@ -174,6 +180,8 @@ class Handler(BaseHTTPRequestHandler):
             # Reject overflowed numbers and lone surrogate escapes before storing any chat state.
             canonical(body).encode("utf8")
             engine = self.server.engine
+            if self.path == "/live":
+                return self._respond(200, engine.control.request(body))
             if self.path == "/state" and not body:
                 return self._respond(200, engine.state(wait=2))
             if self.path == "/image" and set(body) == {"revision"}:
@@ -199,7 +207,9 @@ def main():
     parser.add_argument("--resume", help="从 runs 下已核验的逻辑或电源模块目录继续改图")
     parser.add_argument("--symbols", action="append", default=[], help="已有的查库报告，可重复")
     parser.add_argument("--eda", action="store_true", help="允许用户在界面分别确认查库和新建工程")
-    parser.add_argument("--headless", action="store_true", help="明确改用无控制条的后台批处理")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--headless", action="store_true", help="明确改用无控制条的后台批处理")
+    mode.add_argument("--desktop-panel", action="store_true", help="为旧版插件使用独立 Tk 控制条")
     parser.add_argument("--datasheets", action="store_true", help="允许检索并核对公开器件手册")
     parser.add_argument("--ngspice", help="本机可信 ngspice 控制台程序路径，默认从 PATH 查找")
     parser.add_argument("--ti-assets", help="双路电源手册和模型原包目录，仍须核对版本和摘要")
@@ -208,7 +218,8 @@ def main():
     chat = Conversation(profile=read_request(args.constraints)[0] if args.constraints else None,
                         reports=[read_request(name)[0] for name in args.symbols],
                         allow_eda=args.eda, model_calls=args.codex_calls, online=args.datasheets,
-                        ngspice=args.ngspice, ti_assets=args.ti_assets, foreground=args.eda and not args.headless)
+                        ngspice=args.ngspice, ti_assets=args.ti_assets, foreground=args.eda and not args.headless,
+                        integrated=not args.desktop_panel)
     if args.resume:
         try:
             chat.resume(args.resume)

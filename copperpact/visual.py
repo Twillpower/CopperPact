@@ -10,6 +10,7 @@ from time import monotonic
 from .contract import digest
 from .drawing import invoke, right_edges, store
 from .library import EdaError, require
+from .live_control import current
 from .placement import pins_at
 from .workspace import files_of, restore
 
@@ -101,7 +102,8 @@ def perform(project, job, actions, receipt=None):
     board = None if receipt else (job["page"].get("titles") or {}).get("board")
     history, events = [], []
     start = monotonic()
-    with panel() as ask:
+    controller = current.get()
+    with (controller.panel() if controller else panel()) as ask:
         while True:
             with project.opened(visible=True):
                 state = invoke(project, "focus", board=board, region=region(job))
@@ -109,6 +111,8 @@ def perform(project, job, actions, receipt=None):
                 if receipt is None:
                     receipt = dict(ids={},page=state["page"])
                 require(receipt["page"] == state["page"], "保存点图页变化")
+                if controller:
+                    controller.attach(project.folder.name,state["stamp"][1])
                 stamp = state["stamp"]
                 history.append(_checkpoint(project,receipt))
                 while True:

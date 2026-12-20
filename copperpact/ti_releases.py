@@ -7,6 +7,10 @@ PDF = {
 
 # Product page asset ID, SHA-256 of the archive and of its sole .lib file.
 ARCHIVES = {
+    "sbvm463": ("618b8d6605da36457eee5fd0e010fe90726534d77fdbd5cb5effba90b6836e43",
+                "2f6fe466a59af18b91457644632ec0f83766d120a10c4317ecc8373f54fac899"),
+    "sbvm771": ("dcee8bc15f9186edb86a332cd742aaf4f497144e9c38eca47b53102e4b1a8023",
+                "46a71cf58031f9e2ad40d81bc64ddfa515037adc34790689a635fdfdd6e6ef57"),
     "sbvm473": ("5ecc4817d7de57c7b3beaf27613fc10bb3e59516dbc0fe2d13b7f73b8c43923f",
                 "89369cf79181b8ae7955411bed5975304808c436a57d2013e9e52796d8711c39"),
     "sbvm474": ("b3aaabcfb2ca29bd1ff6eebfc01cc82789364dbe6532c797e4dab604603ce927",

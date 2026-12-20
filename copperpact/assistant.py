@@ -179,8 +179,9 @@ class Conversation:
     """Caller serializes access. Each accepted operation invalidates earlier confirmations."""
 
     def __init__(self, *, profile=None, reports=(), allow_eda=False, model_calls=0, online=False,
-                 ngspice=None, ti_assets=None, foreground=False):
+                 ngspice=None, ti_assets=None, foreground=False, integrated=True):
         self.foreground = foreground
+        self.integrated = foreground and integrated
         self.ti_assets = ti_assets
         self.ngspice = ngspice
         self.reports = reports
@@ -219,7 +220,7 @@ class Conversation:
         return dict(project=self.project, revision=self.revision, stage=self.stage, history=self.history,
                     model_calls=self.remaining, eda=self.allow_eda, cached=bool(self.reports),
                     profile=config and {k: config[k] for k in ("name", "parameters", "connectors")},
-                    foreground=self.foreground, release_allowed=False, **self.view)
+                    foreground=self.foreground, integrated=self.integrated, release_allowed=False, **self.view)
 
     def note(self, text):
         self.history.append(dict(role="assistant", text=text))
