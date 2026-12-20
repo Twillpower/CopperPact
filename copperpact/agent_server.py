@@ -8,8 +8,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 import json
 from pathlib import Path
+import re
 import secrets
-from threading import Lock, Thread
+from threading import Condition, Lock, Thread
 
 from .assistant import Conversation
 from .contract import canonical, decode
@@ -20,12 +21,49 @@ HOST = "127.0.0.1"
 LIMIT = 512000
 
 
+def read_body(headers, stream):
+    """Accept fixed-length browser POSTs and the desktop SDK's chunked JSON."""
+    lengths = headers.get_all("Content-Length", [])
+    encodings = headers.get_all("Transfer-Encoding", [])
+    if not encodings:
+        if len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0]):
+            raise ValueError("需要唯一的请求长度")
+        length = int(lengths[0])
+        if not 0 < length <= LIMIT:
+            raise ValueError("请求长度超出限制")
+        data = stream.read(length)
+        if len(data) != length:
+            raise ValueError("请求正文不完整")
+        return data
+
+    # Only one framing scheme. Do not interpret chunk extensions or trailers.
+    if lengths or len(encodings) != 1 or encodings[0].strip().lower() != "chunked":
+        raise ValueError("请求传输格式冲突或不支持")
+    body = bytearray()
+    # Bound framing work independently of the payload size.
+    for _ in range(4096):
+        line = stream.readline(19)
+        if not re.fullmatch(rb"[a-fA-F0-9]{1,16}\r\n", line):
+            raise ValueError("分块长度无效")
+        size = int(line, 16)
+        if size > LIMIT - len(body):
+            raise ValueError("请求长度超出限制")
+        part = stream.read(size)
+        if len(part) != size or stream.read(2) != b"\r\n":
+            raise ValueError("分块正文不完整")
+        if not size:
+            return bytes(body)
+        body.extend(part)
+    raise ValueError("请求分块过多")
+
+
 class Engine:
     """Expose immutable snapshots even while EDA or the model is working."""
 
     def __init__(self, conversation):
         self.chat = conversation
         self.lock = Lock()
+        self.changed = Condition(self.lock)
         self.snapshot = deepcopy(conversation.state())
         self.busy = None
 
@@ -53,9 +91,14 @@ class Engine:
                 if error:
                     self.snapshot["error"] = error
                 self.busy = None
+                self.changed.notify_all()
 
-    def state(self):
-        with self.lock:
+    def state(self, wait=0):
+        with self.changed:
+            # Coalesce duplicate polls while EDA is working. Completing a job
+            # wakes every reader immediately. Only the read path can wait.
+            if wait and self.busy in ("lookup", "create"):
+                self.changed.wait_for(lambda: self.busy is None, timeout=wait)
             return dict(self.snapshot, busy=self.busy)
 
     def image(self, revision):
@@ -123,18 +166,15 @@ class Handler(BaseHTTPRequestHandler):
         auth = self.headers.get("Authorization", "")
         if not secrets.compare_digest(auth.encode("utf8"), ("Bearer " + self.server.key).encode("ascii")):
             return self._respond(401, dict(error="请检查本机配对码"))
-        if self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding"):
+        if self.headers.get_content_type() != "application/json":
             return self._respond(415, dict(error="需要 JSON"))
         try:
-            length = int(self.headers.get("Content-Length", "-1"))
-            if not 0 < length <= LIMIT:
-                raise ValueError("请求长度超出限制")
-            body = decode(self.rfile.read(length).decode("utf8"))
+            body = decode(read_body(self.headers, self.rfile).decode("utf8"))
             # Reject overflowed numbers and lone surrogate escapes before storing any chat state.
             canonical(body).encode("utf8")
             engine = self.server.engine
             if self.path == "/state" and not body:
-                return self._respond(200, engine.state())
+                return self._respond(200, engine.state(wait=2))
             if self.path == "/image" and set(body) == {"revision"}:
                 return self._respond(200, engine.image(body["revision"]))
             if self.path == "/action":

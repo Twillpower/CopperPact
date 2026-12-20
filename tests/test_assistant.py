@@ -1,13 +1,14 @@
 """Fresh inputs, simulated LCEDA geometry and local-only HTTP regression."""
 
 from copy import deepcopy
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPMessage
+from io import BytesIO
 import json
 from threading import Thread, Event
 import unittest
 from unittest.mock import patch
 
-from copperpact.agent_server import Engine, server
+from copperpact.agent_server import Engine, LIMIT, read_body, server
 from copperpact.assistant import Conversation
 from copperpact.catalog import OBSERVED
 from copperpact.contract import digest
@@ -184,6 +185,68 @@ class AssistantTests(unittest.TestCase):
             finally:
                 resume.set()
 
+    def test_waiting_for_eda_only_reads_the_current_job(self):
+        chat = Conversation(profile=profile(), reports=[symbols()])
+        send(chat)
+        engine = Engine(chat)
+        started, finish, reading = Event(), Event(), Event()
+        original = chat.advance
+
+        def lookup(body):
+            started.set()
+            finish.wait(5)
+            original(body)
+
+        wait = engine.changed.wait
+
+        def observe(timeout):
+            reading.set()
+            return wait(timeout)
+
+        pending = []
+        body = dict(action="lookup", revision=chat.revision, approval=chat.view["approval"])
+        with patch.object(chat, "advance", side_effect=lookup) as work:
+            engine.submit(body)
+            try:
+                self.assertTrue(started.wait(2))
+                self.assertEqual(engine.state(wait=.01)["busy"], "lookup")
+                with patch.object(engine.changed, "wait", side_effect=observe):
+                    reader = Thread(target=lambda: pending.append(engine.state(wait=4)))
+                    reader.start()
+                    self.assertTrue(reading.wait(2))
+                    with self.assertRaises(ValueError):
+                        engine.submit(body)
+            finally:
+                finish.set()
+            reader.join(2)
+            self.assertFalse(reader.is_alive())
+            self.assertEqual(pending[0]["stage"], "preview")
+            self.assertIsNone(pending[0]["busy"])
+            work.assert_called_once_with(body)
+
+    def test_desktop_framing(self):
+        headers = HTTPMessage()
+        headers["Transfer-Encoding"] = "Chunked"
+        data = '{"text":"串口"}'.encode()
+        # The SDK may split a multibyte character across chunks.
+        parts = (data[:10], data[10:])
+        framed = b"".join(b"%X\r\n%s\r\n" % (len(p), p) for p in parts) + b"0\r\n\r\n"
+        self.assertEqual(read_body(headers, BytesIO(framed)), data)
+        for broken in [framed[:-1], b"2\r\n{", b"2\r\n{}xx", b"x\r\n", b"1;ext\r\n",
+                       b"0\r\ntrailer: 1\r\n\r\n", b"1\r\na\r\n" * 4096 + b"0\r\n\r\n",
+                       b"1\r\na\r\n%X\r\n" % LIMIT]:
+            with self.assertRaises(ValueError):
+                read_body(headers, BytesIO(broken))
+        headers["Content-Length"] = "2"
+        with self.assertRaises(ValueError):
+            read_body(headers, BytesIO(framed))
+        del headers["Transfer-Encoding"]
+        with self.assertRaises(ValueError):
+            read_body(headers, BytesIO(b"{"))
+        headers["Content-Length"] = "2"
+        with self.assertRaises(ValueError):
+            read_body(headers, BytesIO(b"{}"))
+
     def test_http_boundaries(self):
         with server(Conversation(), port=0) as http:
             worker = Thread(target=http.serve_forever,kwargs={"poll_interval":0.02})
@@ -210,6 +273,15 @@ class AssistantTests(unittest.TestCase):
                 self.assertEqual(code,200)
                 self.assertFalse(json.loads(payload)["release_allowed"])
                 self.assertNotIn(http.key.encode(),payload)
+                chunked = {"Transfer-Encoding": "chunked"}
+                frame = b"2\r\n{}\r\n0\r\n\r\n"
+                self.assertEqual(call(data=frame, key="bad", **chunked)[0], 401)
+                self.assertEqual(call(data=frame, **chunked)[0], 200)
+                self.assertEqual(call(data=frame, **{"Content-Length":"2", **chunked})[0], 400)
+                self.assertEqual(call(data=b"2\r\nxx\r\n0\r\n\r\n", **chunked)[0], 400)
+                self.assertEqual(call(data=frame, **{"Transfer-Encoding":"gzip"})[0], 400)
+                self.assertEqual(call(data=frame, **{"Content-Type":"text/plain", **chunked})[0], 415)
+                self.assertEqual(call()[1], payload)
             finally:
                 http.shutdown()
                 worker.join()
