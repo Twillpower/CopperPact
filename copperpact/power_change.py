@@ -24,8 +24,8 @@ def check_values(folder, study):
         part = job["parts"][key]
         ident = receipt["ids"][part["ref"]]
         value = guard["display_names"].get(ident,"")
-        found = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(Ω|[Oo]hm)", value.strip())
-        ensure(found and Decimal(found[1])==study["calculation"][key] and
+        found = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([kK]?)(Ω|[Oo]hm)", value.strip())
+        ensure(found and Decimal(found[1])*(1000 if found[2] else 1)==study["calculation"][key] and
                study["selected"][key]["code"]==part["code"], "重开后反馈物料或标称阻值不符 " + part["ref"])
         values[part["ref"]] = value
     return values
@@ -36,7 +36,8 @@ def replacement(saved, updated, approval=None):
     old, obs, receipt, sha = snapshot(root)
     ensure(sha==saved["sha256"] and digest(old)==saved["job_sha256"] and
            not design_check(updated), "原图或新方案已变更")
-    original, target = old["parts"]["lower"],updated["parts"]["lower"]
+    arm = "upper" if "inductor" in old["parts"] else "lower"
+    original, target = old["parts"][arm],updated["parts"][arm]
     ref = original["ref"]
     identity = receipt["ids"][ref]
     old_code, new_code = original["code"], target["code"]
@@ -46,13 +47,13 @@ def replacement(saved, updated, approval=None):
     for key in ("design","expected","library"):
         test[key] = old[key]
     test["oracle"][ref]["code"] = old_code
-    test["parts"]["lower"]["code"] = old_code
+    test["parts"][arm]["code"] = old_code
     for field in ("name","device"):
-        test["parts"]["lower"]["binding"][field] = original["binding"][field]
+        test["parts"][arm]["binding"][field] = original["binding"][field]
     test["page"]["shapes"][old_code] = updated["page"]["shapes"][new_code]
     if new_code not in old["page"]["shapes"]:
         del test["page"]["shapes"][new_code]
-    ensure(test==old,"需要改变其他物料、引脚、封装或布局，当前仅允许替换反馈下臂")
+    ensure(test==old,"需要改变其他物料、引脚、封装或布局，当前仅允许替换反馈电阻 "+ref)
     guard = saved_guard(root,obs)
     check_writable(guard,{identity})
     kept = outside(page_state(root,obs["page"]),{identity})

@@ -133,13 +133,14 @@ def ti_pages(family):
     ensure(re.fullmatch(r"[A-Z0-9]{3,24}", family), "手册系列名称不合法")
     url = "https://www.ti.com/lit/ds/symlink/" + family.lower() + ".pdf"
     raw = bytearray()
-    deadline = monotonic() + 20
+    deadline = monotonic() + 120
     try:
-        with build_opener(Direct()).open(url, timeout=10) as response:
+        with build_opener(Direct()).open(url, timeout=20) as response:
             ensure(response.geturl() == url and response.status == 200, "手册来源异常")
             while piece := response.read1(65536):
                 raw.extend(piece)
-                ensure(len(raw) <= 6_000_000 and monotonic() <= deadline, "手册超时或过大")
+                ensure(len(raw) <= 6_000_000, "手册超过 6 MB 上限")
+                ensure(monotonic() <= deadline, "手册下载超过 120 秒")
     except (HTTPException, OSError) as exc:
         raise ValueError("未能读取 TI 公开 PDF，本轮不沿用历史手册。") from exc
     ensure(raw.startswith(b"%PDF-"), "手册响应不是 PDF")

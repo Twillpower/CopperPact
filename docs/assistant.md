@@ -9,7 +9,7 @@
 在仓库根目录使用 PowerShell 和 Python 3.11 或更高版本。启动引擎和构建扩展只需 Python 标准库。逻辑和电源模块另需下文说明的 PDF 解析依赖。浏览器可以单独试用对话。真实查库和出图还需要本机嘉立创 EDA 专业版，实测为 Windows 半离线模式 4.1.128。确认 `lceda-pro.exe` 在 PATH 中并已连接客户端。
 
 1. 双击 [Start-CopperPact.cmd](../Start-CopperPact.cmd)，保持窗口打开。它启用 EDA 确认按钮，并将模型请求上限设为三次。默认选择本地规则，启动不会调用模型或写工程。
-2. 要在 EDA 内使用，先按下方命令构建扩展。在「高级 → 扩展管理器 → 已安装」导入生成的 `dist/copperpact_v0.3.0.eext`。核对扩展来源后，在铜契的「配置」页自行开启「显示在顶部菜单」及「允许外部交互」。后者允许扩展发出请求，请仅对可信扩展开启。
+2. 要在 EDA 内使用，先按下方命令构建扩展。在「高级 → 扩展管理器 → 已安装」导入生成的 `dist/copperpact_v0.4.0.eext`。核对扩展来源后，在铜契的「配置」页自行开启「显示在顶部菜单」及「允许外部交互」。后者允许扩展发出请求，请仅对可信扩展开启。
 3. 从「铜契 → 打开设计助手」进入，或直接在浏览器打开 [本机助手](http://127.0.0.1:47631/)。输入启动窗口里本次的配对码。拥有配对码的本机客户端能操作同一个会话，请勿分享。
 4. 发送原话，按提示补充。Enter 发送，Shift + Enter 换行。选择 Codex 时需要本机已用 ChatGPT 登录的 Codex CLI。每次发送会将本轮及此前的用户原话交给模型，可能消耗额度。工程附件、逐脚表、查库报告和图纸不随请求发送。请勿在对话里粘贴秘密。
 
@@ -89,7 +89,29 @@ python -B -X utf8 -S -m copperpact.agent_server --eda --datasheets --codex-calls
 python -B -X utf8 -S -m unittest discover -s tests -p test_regulator.py
 ```
 
-第一条启动服务，Ctrl+C 停止。第二条独立运行离线计算和反例测试，成功返回 0。当前偏差仅为直流估算，未涵盖输入波动、温漂、器件老化、旁路有效容量、瞬态、倒灌和故障保护。热阻与实际板面有关。请单独复核负载特性、热设计与保护需求。暂不支持开关变换、充电、多路电源或任意工程的换料。
+第一条启动服务，Ctrl+C 停止。第二条独立运行离线计算和反例测试，成功返回 0。当前偏差仅为直流估算，未涵盖输入波动、温漂、器件老化、旁路有效容量、瞬态、倒灌和故障保护。热阻与实际板面有关。请单独复核负载特性、热设计与保护需求。该线性模块不支持开关变换、充电、多路电源或任意工程的换料。
+
+## 比较电源拓扑与仿真
+
+在新对话选择 Codex，给出输入、输出、负载、可用电流、环境、输出误差、效率目标和纹波限制。要求比较 LDO、Buck 与 Boost。先按方向、损耗和余量筛查，再对已支持的拓扑查库、读手册和计算。使用本机 ngspice 检查规定工况下的简化模型。仿真不通过时只在手册允许的范围内调整元件，再次运行并保留前后结果。无可用器件、缺少模型、计算或复验失败时停止出图。人工检查候选依据、仿真假设、连接及变更范围后再确认副本。
+
+在仓库根目录运行。除前述专业版、Codex CLI 和 PyMuPDF 外，准备可信的 [ngspice 控制台程序](https://ngspice.sourceforge.io/download.html)，实测版本为 47。保留其资源目录，放到 PATH 或将下方参数改为本机可执行文件路径。软件包不附带仿真器和厂商 PDF。
+
+```powershell
+ngspice_con.exe -n --version
+python -B -X utf8 -S -m copperpact.agent_server --eda --datasheets --codex-calls 3 --ngspice (Get-Command ngspice_con.exe).Source
+```
+
+第一条应显示版本并返回 0。第二条显示本机配对码，Ctrl+C 正常退出为 0。对话失败会显示阻塞原因。未找到程序时检查 PATH 或显式路径。可用以下独立需求复测，无需提供工程附件。
+
+> 为数字采集板设计单路常开直流电源，输入 5 V，输出 1.8 V，负载 600 mA 恒定，输入可用电流 1 A，环境 25 ℃，输出容差 ±5%，效率目标 80%，稳态峰峰纹波上限 7 mV。短线共地，两位端子。请比较 LDO、Buck、Boost，查手册，计算外围并用 SPICE 修正后出图。
+
+1. 核对三种拓扑的方向、LDO 效率上限与压差损耗、开关方案的目标输入电流。模型提出选择及无源元件网络，工具独立检查。仅当同步降压可行且五条支路正确才继续。LDO、Boost 在此流程仅参加比较。
+2. 确认临时查库。按 TLV625 系列、可调输出、电流、封装和在产订货项核对候选。目前只解析 [TI SLVSDG1C](https://www.ti.com/lit/ds/symlink/tlv62569.pdf) 的 DBV 五脚版，其他版式会被排除。手册下载限 6 MB 和 120 秒。若连接失败可在原提案重新确认查库，不消耗新的模型请求。不能静默沿用旧资料。
+3. 复核反馈公式 `Vout = VFB × (1 + R1/R2)`、基准上下限、1% 阻值角点及电感峰值。电感 DCR、额定和饱和电流取自已核对的[顺络规格表](https://datasheet.lcsc.com/datasheet/pdf/dc27f0913034a1bfb18554ababd47a88.pdf)。查库校对感值及额定电流。输出电容采用表 4 中 2.2 µH 行允许的单电容子集。仅纹波超限触发换档，最多两档，每档各测标称和 L 70%、Cout 50%。
+4. 检查仿真和预览后确认新建。重开核验通过后发送「把输出改为 1.5 V，其他不变」。重新查库、计算和仿真，再核对改图清单并确认副本。只允许相同封装的 R1 换料。若需改变拓扑、其他物料或布线，停止改图。重启后可在上述启动命令末尾加 `--resume runs/drawing-目录名` 恢复核验版。失败样本留在原目录，不得复用旧确认。
+
+仿真仅接受程序生成的数值网表。采用通用 PI 反馈、固定频率同步 PWM、典型导通电阻、电感 DCR、20 mΩ 源阻和 10 mΩ 电容 ESR，在 25 ℃ 连续导通、短线及恒定负载下，从接近稳态的初值仿真 900 周期。检查两段均值和最后 80 周期峰峰纹波。每次仿真限 30 秒。网表、摘要、版本与测量见运行目录 `selection.json` 中的 `study.calculation.iterations`。导通效率未计开关、驱动和静态损耗。厂商控制环路、启动、轻载、瞬态、寄生、实际偏压降容与温升仍未验证。
 
 ## 用本地规则和约束文件复现
 
@@ -135,6 +157,7 @@ python -B -X utf8 -S -m unittest discover -s tests -p test_regulator.py
 ```powershell
 python -B -X utf8 -S -m unittest discover -s tests -p test_assistant.py -v
 python -B -X utf8 -S -m unittest discover -s tests -p test_gates.py -v
+python -B -X utf8 -S -m unittest discover -s tests -p test_converter.py -v
 python -B -X utf8 -m unittest regression.test_install
 ```
 

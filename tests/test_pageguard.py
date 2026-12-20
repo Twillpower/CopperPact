@@ -71,6 +71,21 @@ class PageGuardTests(unittest.TestCase):
             with self.subTest(records=records),self.assertRaises(ValueError):
                 raw_state(page(live,*records),"target")
 
+    def test_retired_attribute_is_bound_to_the_only_retained_owner(self):
+        live = [row("COMPONENT","c"),row("ATTR","n",key="Name",parentId="c"),
+                row("ATTR","ref",key="Designator",parentId="c")]
+        retired = '{"type":"ATTR","ticket":1,"id":"old"}|||'
+        clean = raw_state(page(*live),"target")
+        changed = raw_state(page(retired,*live),"target")
+        self.assertEqual(changed.keys(),clean.keys())
+        self.assertNotEqual(changed["c"],clean["c"])
+        self.assertEqual(changed,raw_state(page(*live,retired),"target"))
+        for rows in (live[:-1],live+[row("COMPONENT","other")],live+[row("TEXT","t")],
+                     live+[row("ATTR","v",key="Other",parentId="missing")],
+                     live+[row("ATTR","v",key="Name",parentId="c")]):
+            with self.assertRaises(ValueError):
+                raw_state(page(retired,*rows),"target")
+
     def test_ambiguous_records_stop_comparison(self):
         text = row("TEXT", "t", value="same")
         for data in (page(text, text), page(text) + b"\n" + page(text),

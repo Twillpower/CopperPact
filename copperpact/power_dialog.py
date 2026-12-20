@@ -38,7 +38,7 @@ def schema():
     return dict(type="object",properties=props,required=list(props),additionalProperties=False)
 
 
-def propose(turns):
+def propose(turns, *, prompt=PROMPT, contract_schema=None):
     validate_turns(turns)
     exe = shutil.which("codex.exe" if os.name == "nt" else "codex")
     if not exe:
@@ -48,20 +48,20 @@ def propose(turns):
         if not re.search(r"^Logged in using ChatGPT\s*$", _run([exe,"login","status"],work), re.M|re.I):
             raise HostError("请确认本机 Codex 已用 ChatGPT 登录")
         contract, output = Path(work)/"power.json", Path(work)/"proposal.json"
-        contract.write_text(json.dumps(schema()),encoding="utf8")
+        contract.write_text(json.dumps(contract_schema or schema()),encoding="utf8")
         args = [exe,"--ask-for-approval","never","exec","--ephemeral","--ignore-user-config",
                 "--no-subagents","--skip-git-repo-check","--sandbox","read-only",
                 "--disable","apps","--disable","plugins","--disable","shell_tool","--disable","unified_exec",
                 "-c",'web_search="disabled"',"--color","never","--output-schema",str(contract),
                 "--output-last-message",str(output),"-"]
-        log = _run(args,work,PROMPT+json.dumps(turns,ensure_ascii=False),timeout=120)
+        log = _run(args,work,prompt+json.dumps(turns,ensure_ascii=False),timeout=120)
         if not output.is_file() or output.stat().st_size > 32000:
             raise HostError("未收到可核对的电源方案")
         proposal = decode(output.read_text("utf8"))
     cli = re.search(r"^codex-cli ([\w.+-]+)",version,re.M)
     model = re.search(r"^model:[ \t]*([\w.-]+)",log,re.M)
     provider = dict(kind="codex",provider="OpenAI",cli=cli[1] if cli else "unknown",
-                    model=model[1] if model else "unknown",prompt_sha256=hashlib.sha256(PROMPT.encode()).hexdigest())
+                    model=model[1] if model else "unknown",prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest())
     return proposal, provider
 
 
@@ -70,8 +70,8 @@ def recognize(text):
                      r"\d\s*m?V\s*(?:降到|降为|转|→)\s*\d+(?:\.\d+)?\s*m?V",text,re.I)
 
 
-def check(proposal):
-    fields(proposal,schema()["required"])
+def check(proposal, contract=None):
+    fields(proposal,(contract or schema())["required"])
     string(proposal["summary"],500)
     ensure(type(proposal["questions"]) is list and len(proposal["questions"]) <= 10, "澄清项异常")
     for question in proposal["questions"]:
@@ -106,9 +106,12 @@ def units(text):
     return text
 
 
-def specification(turns, proposal):
-    check(proposal)
+def specification(turns, proposal, *, converter=False):
+    if not converter:
+        check(proposal)
     text = units("，".join(turns))
+    if converter:
+        return extract(text,proposal,converter=True)
     ensure(not re.search(r"升压|反接|反向|双路|开关(?:电源|稳压)|隔离|充电|锂电|负电源|交流|电池|"
                          r"恒流|并联|保护二极管|不得|不要|至少|纹波|散热片|可调范围|[~～]|[0-9]\s*[-至到]|"
                          r"限流|钳位|过压|双极|负压|电位器|多路|低压差|LDO|Buck|Boost|±\s*\d+\s*V",text,re.I),
@@ -117,7 +120,11 @@ def specification(turns, proposal):
                          r"(?<!\d)(?:01005|0201|0402|0805|1206|1210|2010|2512)(?!\d)|直插",
                          re.sub(r"SOT\s*-?\s*89(?!\d)","",text,flags=re.I),re.I),
            "当前电源仅核对 SOT-89 和 0603 阻容。")
-    text = re.sub(r"(?<![\d.\-])(\d+(?:\.\d+)?\s*m?V)\s*(?:降到|降为|转|→)\s*(?=\d)",
+    return extract(text,proposal)
+
+
+def extract(text, proposal, converter=False):
+    text = re.sub(r"(?<![\d.\-])(\d+(?:\.\d+)?\s*m?V)\s*(?:降到|升到|降为|转|→)\s*(?=\d)",
                   r"输入 \1，输出 ",text,flags=re.I)
     rules = {
         "in_mv":(r"(?:输入(?:电压)?|供电电压|VIN)",r"m?V",1000,"输入电压是多少 V？"),
@@ -126,6 +133,9 @@ def specification(turns, proposal):
         "available_ma":(r"(?:可用电流|可提供电流|供电能力|输入电流上限|电源可提供)",r"m?A",1000,"输入端可用电流是多少 mA？"),
         "ambient_c":(r"(?:环境(?:温度)?|室温)",r"℃|°C",1,"环境温度是多少 ℃？"),
         "tolerance_pct":(r"(?:容差|偏差|误差|精度)\s*(?:为|是)?\s*±?",r"%|％",1,"输出允许偏差是多少 %？")}
+    if converter:
+        rules.update(efficiency_pct=(r"效率(?:目标|下限|至少|不低于|≥)?",r"%|％",1,"最低效率目标是多少 %？"),
+                     ripple_mv=(r"纹波(?:峰峰值)?(?:上限|限制|不超过|≤)?",r"m?V",1000,"峰峰纹波上限是多少 mV？"))
     params, missing, remaining = {},[],list(text)
     for key,(pattern,unit,factor,question) in rules.items():
         value, spans = one_value(text,pattern,unit,factor)
@@ -142,11 +152,11 @@ def specification(turns, proposal):
         return dict(questions=list(dict.fromkeys(missing)))
     ensure(proposal["mode"] == "design" and all(proposal[k]==params[k] for k in ("in_mv","out_mv")),
            "模型电源方向或电压与原话不符")
-    return dict(**params,connections=rails(proposal))
+    return params if converter else dict(**params,connections=rails(proposal))
 
 
-def retarget(text, proposal, current):
-    check(proposal)
+def retarget(text, proposal, current, *, contract=None):
+    check(proposal,contract)
     match = re.fullmatch(r"(?:请)?(?:帮我)?(?:把|将)?(?:稳压)?(?:输出(?:电压)?(?:调整|改|调|修改|升|降)(?:为|成|到)|"
                          r"(?:调整|改|修改)(?:为|成)输出)"
                          r"(\d+(?:\.\d{1,3})?)(m?V)(?:[，,]?(?:其余|其他)(?:条件|要求|参数)?(?:保持)?不变)?[。.!！]?",

@@ -2,8 +2,8 @@
   "name": "copperpact",
   "uuid": "d18579c41b404772b1dc8432f8f5e9f8",
   "displayName": "CopperPact 铜契",
-  "description": "对话设计可调电源、通信接口与组合逻辑。查阅手册，计算参数，预览并修改独立副本。",
-  "version": "0.3.0",
+  "description": "对话比较电源拓扑，查阅手册，仿真降压电源，设计通信接口与组合逻辑。预览并修改独立副本。",
+  "version": "0.4.0",
   "publisher": "CopperPact",
   "engines": {
     "eda": "^4.1.128"

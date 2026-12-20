@@ -36,6 +36,7 @@ def _records(raw, page):
     active = found = False
     seen = set()
     retired = defaultdict(list)
+    live = defaultdict(list)
     lines = raw.decode("utf-8-sig").rstrip().split("\n")
     for index,line in enumerate(lines):
         line = line.strip()
@@ -68,13 +69,31 @@ def _records(raw, page):
             if kind in ("COMPONENT", "ATTR") and not payload and line.endswith("|||"):
                 ensure(set(head) == {"type","ticket","id"} and type(head["ticket"]) is int
                        and head["ticket"] > 0, "换料删除记录无效")
-                retired[head["ticket"]].append(kind)
+                retired[head["ticket"]].append((kind,ident))
                 continue
-            head.pop("ticket", None)
-            yield ident, (head, decode(payload))
+            ticket = head.pop("ticket", None)
+            ensure("_retired_attributes" not in head, "原生记录包含保留字段")
+            data = decode(payload)
+            if type(ticket) is int:
+                live[ticket].append((head,data))
+            yield ident, (head,data)
     ensure(found, "缺原生图页")
-    ensure(all(kinds.count("COMPONENT")==1 and "ATTR" in kinds for kinds in retired.values()),
-           "换料删除记录不成组")
+    for ticket,removed in retired.items():
+        kinds = [k for k,_ in removed]
+        if "COMPONENT" in kinds:
+            ensure(kinds.count("COMPONENT")==1 and "ATTR" in kinds, "换料删除记录不成组")
+            continue
+        # A retained component can lose optional attributes when the library
+        # changes its field names. Bind every retired ID to its sole live owner
+        # in the group digest, so any such change outside the target still fails.
+        group = live[ticket]
+        owners = [h for h,_ in group if h["type"]=="COMPONENT"]
+        attrs = [v for h,v in group if h["type"]=="ATTR"]
+        ensure(len(owners)==1 and len(group)==len(attrs)+1 and
+               all(v.get("parentId")==owners[0]["id"] for v in attrs) and
+               all(sum(v.get("key")==k for v in attrs)==1 for k in ("Designator","Name")),
+               "换料删除记录不成组")
+        owners[0]["_retired_attributes"] = sorted(i for _,i in removed)
 
 
 def _parent(records, ident):

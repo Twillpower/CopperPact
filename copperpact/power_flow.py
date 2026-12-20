@@ -25,7 +25,17 @@ def resume(chat, job, obs, report, study, source):
     from .power_change import check_values
     from .regulator import feedback
     spec, calc = study["spec"], study["calculation"]
-    ensure(feedback(spec,study["manual"])==calc,"恢复时直流计算与记录不一致")
+    if "topology" in spec:
+        from .buck import calculate
+        from .topologies import screen
+        screen(spec)
+        expected = calculate(spec,study["manual"],study["selected"]["inductor"])
+        ensure(all(calc[k]==v for k,v in expected.items()) and calc["iterations"][-1]["passed"]
+               and calc["cout_nf"]==calc["iterations"][-1]["cout_nf"]==study["selected"]["cout"]["nf"],
+               "恢复时降压计算或仿真记录不一致")
+        chat.converter = True
+    else:
+        ensure(feedback(spec,study["manual"])==calc,"恢复时直流计算与记录不一致")
     values = check_values(report["folder"],study)
     proof = preview_sheet(job,source,observed=obs)
     chat.project = job["project_id"]
@@ -58,26 +68,36 @@ def send(chat, text, model):
            "电源研究需要 --eda --datasheets 及实时库。")
     ensure(model=="codex" and chat.remaining>0,"请在右下角选择 Codex，并启用剩余模型请求。")
     chat.remaining -= 1
-    proposal, provider = propose(turns)
-    chat.history.append(dict(role="user", text=text, provider=provider))
-    if saved:
-        spec = retarget(text,proposal,saved["power_view"]["study"]["spec"])
+    if chat.converter:
+        from .topologies import design, screen
+        proposal,provider,spec = design(turns,saved["power_view"]["study"]["spec"] if saved else None)
     else:
-        spec = specification(turns,proposal)
+        proposal,provider = propose(turns)
+        spec = (retarget(text,proposal,saved["power_view"]["study"]["spec"]) if saved
+                else specification(turns,proposal))
+    chat.history.append(dict(role="user", text=text, provider=provider))
+    if not saved:
         chat.turns = turns
     chat.input = dict(proposal=proposal,provider=provider)
     if spec.get("questions"):
         chat.note("\n".join(spec["questions"]))
         return
+    why = screen(spec) if chat.converter else ""
     chat.automatic = True
     chat.profile = dict(name="直流稳压",parameters=spec,connectors=connectors())
     chat.layout = dict(project_id=chat.project,request=digest(turns),proposal=digest(proposal),
                        baseline=saved["sha256"] if saved else None)
     chat.view = dict(kind="power",spec=details(spec),rail=dict(allocated_ma="待核"),
-                      codes=[],selected={"regulator":"可调正稳压"},approval=digest([chat.layout,chat.profile]))
+                      codes=[],selected={"regulator":spec.get("topology","可调正稳压")},
+                      approval=digest([chat.layout,chat.profile]))
     if saved:
         chat.view["edit"] = "重新核对反馈电阻和输出电压"
     chat.stage = "plan"
+    if chat.converter:
+        chat.note("Codex 提案 · "+proposal["summary"]+"\n"+why+
+                  f"\n选择 {spec['topology']}。查库后核对 TI 手册、反馈和 LC，运行 ngspice。"
+                  f"按 {spec['load_ma']} mA、纹波 ≤ {spec['ripple_mv']} mV、效率目标 {spec['efficiency_pct']}% 筛查。")
+        return
     chat.note("Codex 提案 · " + proposal["summary"] +
               f"\n按最大负载 {spec['load_ma']} mA、环境 {spec['ambient_c']} ℃、输出 ±{spec['tolerance_pct']}% 复核。"
               "允许查库后将检索 TI 手册、计算反馈网络并核对库符号。")
@@ -90,9 +110,21 @@ def preview(chat):
     old = prior["power_view"]["study"] if prior else None
     upper = old["calculation"]["upper"] if old else None
     spec = chat.profile["parameters"]
-    parts,data,excluded,lib = research(spec,upper)
-    job,study,reference = build(chat.project,spec,chat.input["proposal"],chat.input["provider"],
-                                parts,data,excluded,lib,upper)
+    if chat.converter:
+        from .converter_research import build as compile_buck, research as discover
+        try:
+            found = discover(spec,chat.ngspice)
+        except (ValueError,RuntimeError,OSError):
+            # Keep the checked proposal, but require a new interaction before any retry.
+            chat.stage = "plan"
+            chat.view["approval"] = digest([chat.layout,chat.profile])
+            raise
+        parts,data = found[:2]
+        job,study,reference = compile_buck(chat.project,spec,chat.input["proposal"],chat.input["provider"],*found)
+    else:
+        parts,data,excluded,lib = research(spec,upper)
+        job,study,reference = build(chat.project,spec,chat.input["proposal"],chat.input["provider"],
+                                    parts,data,excluded,lib,upper)
     calc = study["calculation"]
     proof = preview_sheet(job,reference["source"])
     note = ""
@@ -102,9 +134,10 @@ def preview(chat):
         change, approval = replacement(prior,job)
         proof["routes"] = deepcopy(prior["preview"]["routes"])
         chat.pending = change
+        arm = "upper" if chat.converter else "lower"
         note = (f"输出 {old['spec']['out_mv']/1000:g} → {spec['out_mv']/1000:g} V。"
-                f"仅替换 {change['ref']}，{old['calculation']['lower']} Ω ({change['before']}) → "
-                f"{calc['lower']} Ω ({change['after']})，原图、其他物料和连线保持不变。")
+                f"仅替换 {change['ref']}，{old['calculation'][arm]} Ω ({change['before']}) → "
+                f"{calc[arm]} Ω ({change['after']})，原图、其他物料和连线保持不变。")
         chat.view["edit"] = note
     chat.job = job
     chat.profile["reference"] = reference
@@ -112,6 +145,17 @@ def preview(chat):
     chat.view.update(study=study,preview=proof,approval=approval,selected=selected,
                      codes=sorted(p["code"] for p in job["parts"].values()),
                      rail=dict(allocated_ma=calc["input_ua"]/1000))
+    if chat.converter:
+        trace = " → ".join(f"{r['cout_nf']/1000:g} µF · {r['ripple_mv']:.3f} mV"
+                          for r in calc["iterations"])
+        worst = max(calc["iterations"][-1]["cases"],key=lambda x:x["ripple"])
+        chat.note(note+f"\n{selected['regulator']} · TI {data['edition']} 表 4。"
+                  f"输入 {data['cin_nf']/1000:g} µF，L1 {data['uh']} µH，R1/R2 {calc['upper']}/{calc['lower']} Ω。"
+                  f"\nngspice 标称与降额取最大纹波，C2 {trace}。"
+                  f"稳态 {worst['vmean']:.4f} V，峰值 {worst['peak']:.3f} A。"
+                  "通用 PWM 模型仅估算导通损耗，实际效率、环路与热设计仍需复核。")
+        chat.stage = "preview"
+        return
     chat.note(note + f"\n{selected['regulator']} · TI {data['edition']} 第 {data['pages']['equation']} 页。"
               f"输入、输出旁路分别为 {data['caps_nf'][0]} 和 {data['caps_nf'][1]} nF。"
               f"按 Vref × (1 + R2/R1) + Iadj × R2，R1 {calc['upper']} Ω，R2 {calc['lower']} Ω。"

@@ -52,7 +52,7 @@ dialog::backdrop{background:#0007}dialog img,dialog canvas{width:auto;max-width:
 <small>本机端口 47631 · 在 EDA 中请启用扩展的外部交互权限。</small>
 </section>
 <section id="welcome" hidden><h1>想设计什么电路？</h1>
-<p>描述输入、期望输出和供电条件。可以设计组合逻辑、串行接口，或选择 Codex 设计可调线性稳压电源。</p>
+<p>描述输入、期望输出和供电条件。支持组合逻辑、串行接口和可调电源。选择 Codex 可比较 LDO、Buck 和 Boost，并用 ngspice 筛查同步降压方案。</p>
 <p class="hint" style="margin-top:14px">先查资料和检查接线，确认后生成独立图页。核验后可修改电源的输出电压，或移动逻辑图中的器件。</p></section>
 <div id="messages"></div><section id="cards"></section>
 </main>
@@ -163,8 +163,10 @@ function review(s) {
   const card = el(parent, "div", null, "card");
   el(card, "h2", spec.source.toUpperCase() + " → " + spec.target.toUpperCase());
   const power = s.kind === "power";
+  const switching = power && !!spec.topology;
   facts(card, power ? [
-    ["负载上限",spec.load_ma+" mA"],["环境温度",spec.ambient_c+" ℃"],
+    [switching ? "恒定负载" : "负载上限",spec.load_ma+" mA"],["环境温度",spec.ambient_c+" ℃"],
+    ...(switching ? [["效率目标",spec.efficiency_pct+"%"],["纹波上限",spec.ripple_mv+" mV"]] : []),
     ["输出容差","±"+spec.tolerance_pct+"%"],
     ["输入 / 可用",s.rail.allocated_ma+" / "+spec.available_ma+" mA"],
     ["方案",Object.values(s.selected).join(" · ")],
@@ -176,7 +178,39 @@ function review(s) {
     ["模块",Object.values(s.selected).join("  /  ")],
     ...s.profile.connectors.map((c,i) => ["J"+(i+1)+" · "+c.code, c.ports.join(" → ")])
   ]);
-  if (power && s.study) {
+  if (switching && s.study) {
+    const m = s.study.manual, d = s.study.calculation, coil = s.study.selected.inductor;
+    const compare = details(card,"拓扑与器件 · "+spec.topology);
+    for (const [name,row] of Object.entries(s.study.comparison))
+      el(compare,"p",name+" · "+(row.possible ? "候选" : "排除")+" · "+row.reason);
+    for (const row of s.study.ranking)
+      el(compare,"small",row.mpn+" · "+row.code+" · "+row.max_ma+" mA");
+    for (const row of s.study.excluded) el(compare,"p",row.mpn+" · "+row.reason);
+    const evidence = details(card,"反馈与滤波 · "+m.edition+" 表 4");
+    el(evidence,"code","Vout = VFB × (1 + R1/R2)");
+    facts(evidence,[
+      ["基准 · p."+m.pages.feedback,m.fb_mv.join(" / ")+" mV"],
+      ["容差范围",d.range_mv.join("～")+" mV"],
+      ["开关频率",m.hz/1e6+" MHz"],
+      ["占空比估计",(100*d.duty).toFixed(1)+"%"],
+      ["电感",coil.mpn+" · "+coil.uh+" µH"],
+      ["纹波 / 峰值",d.delta_ma+" / "+d.peak_ma+" mA"],
+      ["输入 / 输出",m.cin_nf/1000+" / "+d.cout_nf/1000+" µF"],
+      ["引脚 · p."+m.pages.pins,Object.entries(m.pins).map(([k,v])=>k+" "+v).join(" / ")]]);
+    el(evidence,"code",m.url);
+    el(evidence,"small","PDF SHA-256 · "+m.sha256);
+    const sim = details(card,"ngspice · 纹波上限 "+spec.ripple_mv+" mV");
+    for (const step of d.iterations) {
+      el(sim,"h2",step.cout_nf/1000+" µF · "+(step.passed ? "满足筛查条件" : "纹波超限"));
+      for (const r of step.cases) {
+        el(sim,"p",r.case==="nominal" ? "标称" : "降额 · L "+100*m.min_l+"% · C "+100*m.min_c+"%");
+        facts(sim,[["输出均值",r.vmean.toFixed(5)+" V"],["峰峰纹波",(r.ripple*1000).toFixed(3)+" mV"],
+          ["电感峰值",r.peak.toFixed(3)+" A"],["导通模型效率",r.efficiency_pct+"%"]]);
+        el(sim,"small","ngspice "+r.version+" · "+r.sha256);
+      }
+    }
+    el(sim,"p","通用 PWM 稳态筛查。控制环路、实际损耗、温升和动态响应待复核。","hint");
+  } else if (power && s.study) {
     const m = s.study.manual, d = s.study.calculation;
     const evidence = details(card,"计算与手册 · "+m.edition);
     el(evidence,"code","Vout = Vref × (1 + R2/R1) + Iadj × R2");
@@ -207,7 +241,8 @@ function review(s) {
     el(evidence,"p","仅核静态电流，时序、信号完整性与负载待审。","hint");
   }
   if (s.stage === "plan") {
-    el(card,"small",power ? "允许在临时工程查库，读取 TI 原厂手册并计算反馈网络。" :
+    el(card,"small",switching ? "允许临时查库、解析 TI 手册并在本机运行 ngspice。" :
+      power ? "允许在临时工程查库，读取 TI 原厂手册并计算反馈网络。" :
       s.kind === "logic" ? "在 EDA 系统库搜索，联网解析 TI 数据手册并检查真值表。" :
       "按输入分配电流，未核实实际耗流。涉及的料号为 "+s.codes.join("、")+"。");
     if (s.cached || s.eda) actionButton(card, s.cached ? "用已有报告预览" : "允许临时工程查库并预览", "lookup", s.approval);
@@ -267,7 +302,7 @@ function render(s) {
   $("welcome").hidden = s.history.length > 0;
   $("editor").hidden = ["failed","complete"].includes(s.stage);
   $("profile").hidden = s.stage === "verified" || !!s.edit || s.kind === "power";
-  $("text").placeholder = s.kind === "power" && (s.output || s.edit) ? "继续修改，例如「把输出改为 5 V」" :
+  $("text").placeholder = s.kind === "power" && (s.output || s.edit) ? "输入新的输出电压，保留其他条件…" :
     s.stage === "verified" || s.edit ? "继续修改，如「把 J1 向右移动 100 mil」" : "描述需求或补充条件…";
   $("profile").textContent = s.profile ? "✓ "+s.profile.name+"  ›" : "＋ 工程约束";
   $("profile").title = s.profile ? "更换工程约束并重新核对" : "选择工程约束 JSON";
@@ -293,6 +328,7 @@ async function run(action) {
   const controls = [...document.querySelectorAll("button,textarea,select")];
   controls.forEach(b => b.disabled = true);
   const messages = {send:"正在分析需求",configure:"正在检查输入",lookup:"正在核对符号与连接",create:"正在创建副本并重开核验",reset:"正在新建对话"};
+  if (state?.spec?.topology) messages.lookup = "正在查库、核对手册并运行 ngspice 筛查";
   try {
     if (action) {
       $("busy").hidden = false;

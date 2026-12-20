@@ -85,6 +85,12 @@ from copperpact.intent import request
 from copperpact.power_dialog import recognize
 from copperpact.power_flow import connectors
 from copperpact.regulator import feedback
+from copperpact.topologies import compare
+from copperpact.converter_research import discover
+from copperpact.spice import measurements
+assert callable(discover) and callable(measurements)
+assert compare(dict(in_mv=2800,out_mv=4500,load_ma=120,available_ma=350,
+                    tolerance_pct=4,ripple_mv=13,efficiency_pct=83))["Boost"]["possible"]
 assert recognize("一块可调稳压模块") and len(connectors()) == 2 and callable(feedback)
 assert movement('将 R3 向上平移 150 mil') == ('R3', 0, 15)
 assert intent(request(['与非门，电源 5 V，输入同电平，可用电流 6 mA，4800 bps，高阻输入']))['truth'] == '1110'
