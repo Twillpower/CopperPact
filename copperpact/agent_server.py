@@ -1,0 +1,175 @@
+"""Local, single-user companion for the EDA extension and the browser."""
+
+import argparse
+import base64
+from copy import deepcopy
+from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.resources import files
+import json
+from pathlib import Path
+import secrets
+from threading import Lock, Thread
+
+from .assistant import Conversation
+from .contract import canonical, decode
+from .records import read_request
+
+PORT = 47631
+HOST = "127.0.0.1"
+LIMIT = 512000
+
+
+class Engine:
+    """Expose immutable snapshots even while EDA or the model is working."""
+
+    def __init__(self, conversation):
+        self.chat = conversation
+        self.lock = Lock()
+        self.snapshot = deepcopy(conversation.state())
+        self.busy = None
+
+    def submit(self, body):
+        with self.lock:
+            if self.busy or body.get("revision") != self.snapshot["revision"]:
+                raise ValueError("任务执行中或确认已过期，请刷新")
+            action = body.get("action")
+            if not isinstance(action, str) or action not in ("send", "lookup", "create", "configure", "reset"):
+                raise ValueError("未知操作")
+            self.busy = action
+            Thread(target=self._work, args=(body,), daemon=False).start()
+
+    def _work(self, body):
+        error = None
+        try:
+            self.chat.advance(body)
+        except (OSError, RuntimeError, ValueError) as exc:
+            error = str(exc)[:400]
+        except Exception:
+            error = "任务未完成，请检查约束和本机环境。未自动重试。"
+        finally:
+            with self.lock:
+                self.snapshot = deepcopy(self.chat.state())
+                if error:
+                    self.snapshot["error"] = error
+                self.busy = None
+
+    def state(self):
+        with self.lock:
+            return dict(self.snapshot, busy=self.busy)
+
+    def image(self, revision):
+        state = self.state()
+        if state["stage"] != "complete" or state["revision"] != revision or state["busy"]:
+            raise ValueError("没有匹配的重开图")
+        folder = Path(state["output"]["folder"])
+        from .sheet_preview import read_preview
+        image = read_preview(folder)
+        if sha256(image).hexdigest() != state["output"]["preview_sha256"]:
+            raise ValueError("重开图已变化")
+        return dict(png=base64.b64encode(image).decode("ascii"))
+
+
+class Handler(BaseHTTPRequestHandler):
+    timeout = 10
+
+    def log_message(self, *_):
+        pass  # Never log request data or a pairing credential.
+
+    def _check(self):
+        address = f"{HOST}:{self.server.server_port}"
+        origin = self.headers.get("Origin")
+        allowed = ("null", "https://pro.lceda.cn", "https://pro.easyeda.com", "http://" + address)
+        if self.headers.get_all("Host") != [address] or (origin and origin not in allowed):
+            self.send_error(403)
+            return False
+        return True
+
+    def _respond(self, status, data, mime="application/json"):
+        body = (data if isinstance(data, bytes) else
+                json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf8"))
+        self.send_response(status)
+        if self.headers.get("Origin"):
+            self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "POST")
+            self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+        self.send_header("Content-Type", mime+"; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'none'; connect-src 'self'; "
+                         "style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; "
+                         "base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if not self._check():
+            return
+        if self.path == "/":
+            self._respond(200, files("copperpact").joinpath("assistant.html").read_bytes(), "text/html")
+        else:
+            self.send_error(404)
+
+    def do_OPTIONS(self):
+        if self._check():
+            self._respond(200, {})
+
+    def do_POST(self):
+        if not self._check():
+            return
+        auth = self.headers.get("Authorization", "")
+        if not secrets.compare_digest(auth.encode("utf8"), ("Bearer " + self.server.key).encode("ascii")):
+            return self._respond(401, dict(error="请检查本机配对码"))
+        if self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding"):
+            return self._respond(415, dict(error="需要 JSON"))
+        try:
+            length = int(self.headers.get("Content-Length", "-1"))
+            if not 0 < length <= LIMIT:
+                raise ValueError("请求长度超出限制")
+            body = decode(self.rfile.read(length).decode("utf8"))
+            # Reject overflowed numbers and lone surrogate escapes before storing any chat state.
+            canonical(body).encode("utf8")
+            engine = self.server.engine
+            if self.path == "/state" and not body:
+                return self._respond(200, engine.state())
+            if self.path == "/image" and set(body) == {"revision"}:
+                return self._respond(200, engine.image(body["revision"]))
+            if self.path == "/action":
+                engine.submit(body)
+                return self._respond(202, dict(accepted=True))
+            self._respond(404, dict(error="未知请求"))
+        except (ValueError, OSError, RecursionError) as exc:
+            self._respond(400, dict(error=str(exc)[:250]))
+
+
+def server(chat, port=PORT):
+    http = ThreadingHTTPServer((HOST, port), Handler)
+    http.key = secrets.token_urlsafe(24)
+    http.engine = Engine(chat)
+    return http
+
+
+def main():
+    parser = argparse.ArgumentParser(description="铜契本地助手，默认禁用模型和 EDA")
+    parser.add_argument("--constraints", help="独立准备的工程约束与核对表")
+    parser.add_argument("--symbols", action="append", default=[], help="已有的查库报告，可重复")
+    parser.add_argument("--eda", action="store_true", help="允许用户在界面分别确认查库和新建工程")
+    parser.add_argument("--codex-calls", type=int, choices=range(4), default=0, help="本进程模型请求上限")
+    args = parser.parse_args()
+    chat = Conversation(profile=read_request(args.constraints)[0] if args.constraints else None,
+                        reports=[read_request(name)[0] for name in args.symbols],
+                        allow_eda=args.eda, model_calls=args.codex_calls)
+    with server(chat) as http:
+        print(f"铜契 · http://{HOST}:{PORT}/   配对码 {http.key}", flush=True)
+        print("仅限本机。配对码请勿外发。Ctrl+C 停止服务。", flush=True)
+        try:
+            http.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()

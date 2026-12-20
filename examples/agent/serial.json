@@ -1,0 +1,24 @@
+{
+  "schema": "copperpact.constraints.v1",
+  "name": "串行接口",
+  "parameters": {
+    "mv": 5000, "logic_mv": 5000, "available_ma": 180,
+    "allocations_ma": {"bridge": 40, "line": 90}, "resources": {}
+  },
+  "connectors": [
+    {"code": "C124378", "ports": ["usb.vbus", "in.dm", "in.dp", "usb.gnd"]},
+    {"code": "C8465", "ports": ["out.a", "out.b"]}
+  ],
+  "reference": {
+    "source": "CH340E MSOP10 top view, SLLSEY3E D, independent connector order and bypass review",
+    "pins": {
+      "J1": ["C124378","power","usb.dm","usb.dp","ground"],
+      "U1": ["C99652","usb.dp","usb.dm","ground",null,null,"uart.enable","power","uart.tx","uart.rx","bridge.v3"],
+      "C1": ["C1591","power","ground"],
+      "C2": ["C1591","bridge.v3","ground"],
+      "U2": ["C2671345","uart.rx","uart.enable","uart.enable","uart.tx","ground","rs485.a","rs485.b","power"],
+      "C3": ["C1591","power","ground"],
+      "J2": ["C8465","rs485.a","rs485.b"]
+    }
+  }
+}

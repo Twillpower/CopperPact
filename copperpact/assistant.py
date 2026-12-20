@@ -1,0 +1,304 @@
+"""Single-project conversation. Planning, independent review and execution stay separate."""
+
+from collections import Counter
+from copy import deepcopy
+import re
+import secrets
+
+from .contract import digest, fields, string, validate_turns
+from .intent import request
+from .planning import REQUIRED, plan
+from .sheet import design_check, ensure, prepare
+
+
+def constraints(data):
+    fields(data, ("schema", "name", "parameters", "connectors", "reference"))
+    ensure(data["schema"] == "copperpact.constraints.v1", "需要 constraints.v1 工程约束")
+    string(data["name"], 50)
+    ensure(isinstance(data["parameters"], dict), "需要工程参数")
+    ensure(REQUIRED <= data["parameters"].keys(), "请补全电源、分配和资源参数")
+    ports = data["connectors"]
+    ensure(type(ports) is list and 0 < len(ports) <= 16, "请列出端子及逐脚端口")
+    for row in ports:
+        fields(row, ("code", "ports"))
+        string(row["code"], 12)
+        ensure(re.fullmatch(r"C[1-9][0-9]{0,11}", row["code"]), "端子商城编号不正确")
+        ensure(type(row["ports"]) is list and 0 < len(row["ports"]) <= 12, "需要端口列表")
+        for port in row["ports"]:
+            string(port, 80)
+    ref = data["reference"]
+    fields(ref, ("source", "pins"))
+    string(ref["source"])
+    ensure(type(ref["pins"]) is dict and ref["pins"], "需要独立逐脚表")
+    return deepcopy(data)
+
+
+def assemble(result, connectors):
+    """Group by actual module ownership and put each bypass near its owner."""
+    circuit = result["circuit"]
+    placement, boundary, rows = {}, {}, {}
+    counts = Counter()
+    for key, dev in circuit["devices"].items():
+        passive = dev["near"] is not None
+        prefix = "C" if passive else "U"
+        counts[prefix] += 1
+        placement[key] = prefix + str(counts[prefix])
+        group = rows.setdefault(dev["module"], [[], []])
+        group[int(passive)].append(key)
+    owners = {k: dev["module"] for k, dev in circuit["devices"].items()}
+    port_owners = {}
+    for endpoints in circuit["nets"].values():
+        modules = {owners[p.rsplit(".", 1)[0]] for p in endpoints if p.rsplit(".", 1)[0] in owners}
+        for p in endpoints:
+            port_owners[p] = modules
+    for i, connector in enumerate(connectors, 1):
+        key = "terminal" + str(i)
+        ports = connector["ports"]
+        boundary[key] = ["J" + str(i), connector["code"], ports]
+        group = max(rows, key=lambda m: sum(m in port_owners.get(p, ()) for p in ports))
+        inbound = any(p.startswith("in.") for p in ports)
+        main = rows[group][0]
+        main.insert(0 if inbound else len(main), key)
+    sections = []
+    for module, (main, bypass) in rows.items():
+        sections.append([module, [row for row in (main, bypass) if row]])
+    layout = dict(sections=sections, rails={"POWER": "Power", "GROUND": "AnalogGround"})
+    return dict(schema="copperpact.layout.v2", planning=result["input"], placement=placement,
+                boundary=boundary, layout=layout)
+
+
+def binding_table(result, layout):
+    """Use the catalog, not connectivity assertions, to bind the selected ICs."""
+    parts = {}
+    for dev in result["circuit"]["devices"].values():
+        part = dev["part"]
+        parts[part["code"]] = dict(name=part["mpn"], device=part["library"]["device"],
+                                   footprint=part["library"]["footprint"],
+                                   roles=[pin["role"] for pin in dev["pins"].values()])
+    # A connector's physical identity must come from a checked library report.
+    for _, code, ports in layout["boundary"].values():
+        ensure(code not in parts or parts[code].get("terminal_count") == len(ports),
+               "端子与其他器件冲突或引脚数不一致")
+        parts[code] = dict(terminal_count=len(ports))
+    return parts
+
+
+def compile_sheet(result, layout, reference, reports):
+    from .library import complete, symbol_shapes
+    from .routing import preview_routes
+    from .placement import bounds, pins_at
+
+    parts = binding_table(result, layout)
+    for report in reports:
+        for row in report["rows"]:
+            code = row["code"]
+            n = parts.get(code, {}).get("terminal_count")
+            if n:
+                ensure(complete(row) and len(row["pins"]) == n, "端子引脚数或封装不符 " + code)
+                labels = dict(row["pins"])
+                ensure(set(labels) == {str(i) for i in range(1, n+1)}, "端子脚号不连续")
+                parts[code] = dict(name=row["name"], device=row["device"], footprint=row["footprint"],
+                                   roles=[labels[str(i)] for i in range(1, n+1)])
+    library = dict(schema="copperpact.bindings.v1", source=digest(reports), parts=parts)
+    shapes = symbol_shapes(reports, library)
+    ensure(shapes.keys() == parts.keys(), "缺少实测符号 " + ", ".join(sorted(parts.keys()-shapes.keys())))
+    expected = dict(schema="copperpact.expected.v1", project_id=result["project_id"], **reference)
+    job = prepare(layout, expected, library, shapes=shapes)
+    errors = design_check(job)
+    if errors:
+        bad = errors[0]
+        raise ValueError(f"独立预期有 {len(errors)} 处不符，首项 {bad['ref']}，脚号 {bad.get('pin', '料号')}")
+    routes = preview_routes(job)
+    items = []
+    for part in job["parts"].values():
+        shape = shapes[part["code"]]
+        items.append(dict(ref=part["ref"], code=part["code"], name=part["binding"]["name"],
+                          pins=part["pins"], roles=part["binding"]["roles"], at=part["at"],
+                          box=list(bounds(part, shape)), contacts=list(pins_at(part, shape))))
+    return job, dict(parts=items, frames=job["page"]["frames"], routes=routes,
+                     pin_count=sum(len(p["pins"]) for p in items), source=reference["source"])
+
+
+def _questions(result):
+    """Fold only equivalent, standalone prompts. Preserve multi-part questions and the source plan."""
+    missing = "请补充 " + ", ".join(sorted(REQUIRED))
+    prompts = {
+        "请确认 supply": "由哪个端口或电源供电？",
+        "请确认 direction": "收发方向如何控制？",
+        "请确认 duplex": "总线使用哪种双工方式？",
+        "请确认 termination": "终端电阻如何配置？",
+    }
+    questions = {}
+    for question in result["questions"]:
+        if question == missing:
+            continue
+        question = prompts.get(question, question)
+        key = re.sub(r"\s+", "", question).rstrip("？?")
+        if re.fullmatch(r"(?:需要支持的)?(?:最高)?(?:通信|串行)?(?:速率|波特率)(?:为|是)?多少", key):
+            key = "最高通信速率"
+        elif re.fullmatch(r"(?:总线|RS-?485端?)?(?:采用|使用|是)?两线半双工还是四线全双工", key, re.I):
+            key = "总线双工方式"
+        questions.setdefault(key, question)
+    return list(questions.values())
+
+
+def _blockers(result):
+    reasons = {
+        "ambiguous_or_unknown_conversion": "请说明从哪种接口转换到哪种接口。",
+        "existing_project": "此入口只支持新建独立图页。",
+        "conversion": "暂不支持这个转换方向。",
+        "supply_voltage_mismatch": "口述电压与工程约束不符，请核对供电电压。",
+        "single_domain": "当前模块要求供电和逻辑电压相同。",
+        "supply": "供电来源与所选模块不符。",
+        "direction": "请核对模块的收发方向控制方式。",
+        "data_isolation": "缺少经验证的信号隔离模块。",
+        "isolated_power": "缺少经验证的隔离电源。",
+        "current_budget": "分配的电流超过可用电流。",
+        "allocations": "请为选中的每个模块单独分配电流。",
+        "exclusive_pins": "多个信号重复占用同一引脚。",
+        "resources": "请核对输入端所需的引脚资源。",
+        "additional_io": "额外的输入输出超出当前接口模块范围。",
+    }
+    issues = [c["reason"] for c in result["conflicts"]]
+    issues.extend(reasons.get(key, key) for key in result["gaps"])
+    return "暂不能生成。\n" + "\n".join(issues)
+
+
+class Conversation:
+    """Caller serializes access. Each accepted operation invalidates earlier confirmations."""
+
+    def __init__(self, *, profile=None, reports=(), allow_eda=False, model_calls=0):
+        self.reports = reports
+        self.allow_eda = allow_eda
+        self.remaining = model_calls
+        self.reset()
+        self.profile = constraints(profile) if profile is not None else None
+
+    def reset(self):
+        self.project = secrets.token_hex(6)
+        self.history = []
+        self.turns = []
+        self.input = None
+        self.profile = None
+        self.revise()
+        self.stage = "start"
+
+    def revise(self):
+        self.revision = secrets.token_hex(16)
+        self.stage = "input"
+        self.job = self.result = self.layout = None
+        self.view = {}
+
+    def state(self):
+        config = self.profile
+        return dict(project=self.project, revision=self.revision, stage=self.stage, history=self.history,
+                    model_calls=self.remaining, eda=self.allow_eda, cached=bool(self.reports),
+                    profile=config and {k: config[k] for k in ("name", "parameters", "connectors")},
+                    release_allowed=False, **self.view)
+
+    def note(self, text):
+        self.history.append(dict(role="assistant", text=text))
+
+    def advance(self, body):
+        action = body.get("action")
+        args = {"reset": (), "configure": ("profile",), "send": ("text", "model"),
+                "lookup": ("approval",), "create": ("approval",)}
+        ensure(type(action) is str and action in args, "未知动作")
+        fields(body, ("action", "revision", *args[action]))
+        ensure(body["revision"] == self.revision, "对话已变化，请重新连接查看最新进度")
+        if action == "reset":
+            self.reset()
+            return
+        ensure(self.stage not in ("complete", "failed"), "请新建独立任务，禁止重复执行")
+        if action == "create":
+            ensure(self.allow_eda and self.stage == "preview" and self.job is not None
+                   and body["approval"] == self.view["approval"] == digest(self.job), "缺当前写入确认")
+            self._create()
+        elif action == "lookup":
+            ensure(self.stage == "plan" and body["approval"] == self.view["approval"], "缺当前查库确认")
+            ensure(self.allow_eda or self.reports, "本机未启用 EDA，请提供离线符号报告")
+            self._preview()
+        elif action == "configure":
+            self.revise()
+            self.profile = None
+            self.profile = constraints(body["profile"])
+            if self.input:
+                self.input["name"] = self.profile["name"]
+                self._plan()
+        else:
+            self._send(body["text"], body["model"])
+
+    def _send(self, text, model):
+        ensure(model in ("local", "codex"), "模型选择无效")
+        turns = [*self.turns, text]
+        validate_turns(turns)
+        if model == "codex":
+            ensure(self.remaining > 0, "未授权模型或已到调用上限")
+        self.revise()
+        self.input = None
+        data = request(turns, project_id=self.project, name=self.profile["name"] if self.profile else "接口设计")
+        if model == "codex":
+            from .codex import propose
+            self.remaining -= 1
+            data["proposal"], data["provider"] = propose(turns)
+        self.turns = turns
+        self.history.append(dict(role="user", text=text, provider=data["provider"]))
+        self.input = data
+        self._plan()
+
+    def _plan(self):
+        params = self.profile["parameters"] if self.profile else {}
+        result = plan(dict(schema="copperpact.planning.v1", request=self.input, parameters=params))
+        self.result = result
+        questions = _questions(result)
+        if result["status"] in ("unsupported", "rejected"):
+            self.stage = "blocked"
+            self.note(_blockers(result))
+        elif questions:
+            self.note("\n".join(questions))
+        elif not self.profile:
+            self.note("请载入工程约束，提供供电分配、端子顺序和独立核对表。")
+        elif not result["circuit"]:
+            self.note("\n".join(result["questions"]) or "选型没有得到电路。")
+        else:
+            self.layout = assemble(result, self.profile["connectors"])
+            codes = sorted(binding_table(result, self.layout))
+            self.view = dict(codes=codes, selected=result["selected"], rail=result["rail"],
+                             spec=result["parameters"], approval=digest([self.layout, self.profile]))
+            self.stage = "plan"
+            self.note("已完成选型。请检查电源分配和端子脚序，再核对库中符号与封装。")
+
+    def _preview(self):
+        codes = self.view["codes"]
+        self.revise_preview()
+        reports = self.reports
+        if not reports:
+            from .library import lookup
+            reports = [lookup(codes)]
+        job, preview = compile_sheet(self.result, self.layout, self.profile["reference"], reports)
+        self.job = job
+        self.view.update(preview=preview, approval=digest(job))
+        self.stage = "preview"
+        self.note("独立逐脚表与设计相符。请审阅布线和引脚，确认后仅新建独立工程。")
+
+    def revise_preview(self):
+        self.revision = secrets.token_hex(16)
+        self.stage = "input"
+        self.view.pop("approval", None)
+
+    def _create(self):
+        from .drawing import draw
+        # Consume approval before any I/O, including a timed-out or interrupted call.
+        approval = self.view["approval"]
+        self.revise_preview()
+        self.stage = "failed"
+        report = draw(self.job, approval)
+        ok = report["consistent"] and report["observation_identity"] == "matched"
+        self.view["output"] = dict(folder=report["folder"], checks={k: len(v) for k, v in report["checks"].items()},
+                                   verified=ok, bridge=report["bridge"], sha256=report["project_sha256"],
+                                   preview_sha256=report["preview_sha256"])
+        if ok:
+            self.stage = "complete"
+            self.note("新工程已保存并重开，逐脚、封装、连线和原生规则核验通过。仍需人工审图。")
+        else:
+            self.note("重开核验发现差异，已保留现场。禁止复用此次确认。")

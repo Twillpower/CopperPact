@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CopperPact · 铜契设计助手</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#202322;--soft:#f5f6f5;--line:#e2e5e3;--muted:#68716e;--accent:#106d56;--warn:#ae461f;--card:#f1f8f5}
+@media(prefers-color-scheme:dark){:root{--bg:#1b1d1e;--fg:#f1f2f1;--soft:#292d2e;--line:#393f3e;--muted:#aaaead;--accent:#78d5b2;--warn:#ffad89;--card:#20332f}}
+*{box-sizing:border-box}body{height:100dvh;padding:0;margin:0 auto;max-width:820px;background:var(--bg);color:var(--fg);font:14px/1.65 system-ui,"Microsoft YaHei",sans-serif;display:flex;flex-direction:column}
+button,input,textarea,select{font:inherit;color:inherit}button,select{border:0;background:transparent;border-radius:9px;padding:6px 11px;cursor:pointer}
+button:hover,select:hover{background:var(--soft)}button:disabled,select:disabled{opacity:.42;cursor:default}
+button.strong{background:var(--fg);color:var(--bg);font-weight:550;padding:8px 15px}
+button.strong:hover{opacity:.86}button.outline{border:1px solid var(--line)}
+header,.row,nav{display:flex;align-items:center;gap:8px}.spacer{flex:1}header{padding:13px 16px;border-bottom:1px solid var(--line)}
+header b{font-size:15px;letter-spacing:-.4px}small,nav,.hint{font-size:12px;color:var(--muted)}h1,h2,p{margin:0}h1{font-size:22px;line-height:1.4;margin-bottom:10px}h2{font-size:15px;margin-bottom:6px}
+main{overflow:auto;flex:1;padding:16px 20px 22px;scrollbar-width:thin;overflow-wrap:anywhere}
+#pairing,#welcome{max-width:440px;margin:clamp(20px,10vh,130px) auto 28px}
+#key{border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:8px 12px;min-width:0;flex:1}#pairing .row{margin:21px 0 12px}
+#messages>div{margin:14px 0 22px;white-space:pre-wrap}#messages .user{padding:10px 15px;border-radius:17px;background:var(--soft);max-width:90%;width:fit-content;margin-left:auto}
+#messages small{display:block;margin-bottom:4px}nav{padding:10px 19px 0;justify-content:space-between}nav span{border-bottom:2px solid var(--line);flex:1;padding-bottom:6px;text-align:center}
+nav .done{color:var(--accent);border-color:var(--accent)}
+.card{padding:14px;border:1px solid var(--line);border-radius:15px;margin-top:13px}.result{background:var(--card);border:0}
+details{margin:9px 0}summary{cursor:pointer;color:var(--accent);font-weight:500}
+code{font:12px/1.65 ui-monospace,Consolas,monospace;white-space:pre-wrap;user-select:all}
+dl{display:grid;grid-template-columns:auto 1fr;gap:5px 15px;margin:6px 0;font-size:13px}dt{color:var(--muted)}dd{margin:0}
+.card button{margin-top:10px}#notice{color:var(--warn);white-space:pre-wrap;padding:0 18px 6px;font-size:13px;max-height:20vh;overflow:auto}
+footer{padding:6px 15px 12px}.box{border-radius:19px;border:1px solid var(--line);padding:12px;box-shadow:0 3px 12px #00000008}
+textarea{display:block;width:100%;border:none;resize:none;min-height:46px;background:transparent;outline:none;padding:2px 3px 6px}
+.box:focus-within{border-color:var(--muted)}#send{border-radius:50%;font:21px/1 system-ui;width:34px;height:34px;padding:0}
+#profile,#mode{font-size:12px;padding:5px;max-width:40%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#privacy{text-align:center;margin-top:7px}#busy{color:var(--accent);padding:6px 18px;font-size:13px}
+#busy::before{content:"";display:inline-block;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;width:10px;height:10px;animation:spin 1s linear infinite;vertical-align:middle;margin-right:7px}
+@keyframes spin{to{transform:rotate(360deg)}}[hidden]{display:none!important}
+img,canvas{width:100%;display:block;margin-top:10px;border:1px solid var(--line);border-radius:8px;cursor:zoom-in}
+dialog{max-width:96vw;border-radius:16px;border:1px solid var(--line);background:var(--bg);color:var(--fg);padding:15px}
+dialog::backdrop{background:#0007}dialog img,dialog canvas{width:auto;max-width:none;cursor:zoom-out}
+#close{position:sticky;top:0;left:0;background:var(--fg);color:var(--bg)}
+</style>
+<header>
+<svg width="27" height="27" viewBox="0 0 32 32" aria-hidden="true">
+<rect width="32" height="32" rx="8" fill="#122332"/>
+<g fill="none" stroke="#ffab72" stroke-width="2.5" stroke-linejoin="round"><path d="M23 7H12L6 13V20L12 26H23"/><circle cx="23" cy="7" r="2"/><circle cx="23" cy="26" r="2"/><path d="M12 15L16 19L26 11" stroke="#68e0bd" stroke-linecap="round"/></g></svg>
+<b>CopperPact</b><small id="status">未连接</small><div class="spacer"></div>
+<button id="refresh" hidden>刷新</button><button id="reset" hidden>＋ 新对话</button>
+</header>
+<nav id="progress" hidden><span>需求</span><span>选型</span><span>审图</span><span>重开核验</span></nav>
+<main id="feed">
+<section id="pairing">
+<h1>连接本地设计助手</h1>
+<p>启动铜契引擎，输入本次运行的配对码。对话与工程留在本机，选择 Codex 后会发送本次对话的原话。</p>
+<div class="row"><input id="key" type="password" aria-label="本机配对码" autocomplete="off" placeholder="本机配对码"><button id="connect" class="strong">连接</button></div>
+<small>本机端口 47631 · 在 EDA 中请启用扩展的外部交互权限。</small>
+</section>
+<section id="welcome" hidden><h1>想设计什么接口？</h1>
+<p>描述信号从哪里来、要转换成什么，以及供电或速率要求。我会先核对缺少的条件。</p>
+<p class="hint" style="margin-top:14px">支持 USB、UART 和 RS485 的部分转换组合。仅新建单页原理图，不改动已打开的工程。</p></section>
+<div id="messages"></div><section id="cards"></section>
+</main>
+<div id="busy" role="status" hidden></div><div id="notice" role="alert"></div>
+<footer hidden id="editor"><div class="box">
+<textarea id="text" rows="2" aria-label="设计需求" maxlength="2000" placeholder="描述需求或补充条件…"></textarea>
+<div class="row">
+<input id="file" type="file" accept=".json" hidden><button id="profile" title="选择工程约束 JSON">＋ 工程约束</button>
+<div class="spacer"></div>
+<select aria-label="推理方式" id="mode"><option value="local">本地规则</option><option value="codex">Codex</option></select>
+<button id="send" aria-label="发送" class="strong">↑</button>
+</div></div><div class="hint" id="privacy"></div></footer>
+<dialog id="zoom"><button id="close">关闭大图</button><div id="picture"></div></dialog>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let key = "", state, locked = false;
+const local = "http://127.0.0.1:47631";
+async function api(path, body = {}) {
+  const url = local + "/" + path;
+  const headers = {"Content-Type":"application/json", Authorization:"Bearer " + key};
+  const data = JSON.stringify(body);
+  let response;
+  try {
+    response = typeof eda !== "undefined" && eda.sys_ClientUrl
+      ? await eda.sys_ClientUrl.request(url, "POST", data, {headers})
+      : await fetch(url, {method:"POST", headers, body:data, credentials:"omit", redirect:"error"});
+  } catch {
+    throw Error("未连接到本机引擎，请检查运行状态及扩展权限。已发送的任务请刷新查看，勿重复写入。");
+  }
+  const value = await response.json();
+  if (!response.ok) throw Error(value.error || "请求未被接受");
+  return value;
+}
+function el(parent, tag, text, cls) {
+  const child = document.createElement(tag);
+  if (text != null) child.textContent = text;
+  if (cls) child.className = cls;
+  parent.append(child);
+  return child;
+}
+function details(parent, title) {
+  const box = el(parent, "details");
+  el(box, "summary", title);
+  return box;
+}
+function facts(parent, pairs) {
+  const list = el(parent, "dl");
+  for (const [title, value] of pairs) {
+    el(list, "dt", title);
+    el(list, "dd", value);
+  }
+}
+function expand(source) {
+  source.title = "点击放大";
+  source.onclick = () => {
+    const copy = source.cloneNode();
+    if (source.tagName === "CANVAS") copy.getContext("2d").drawImage(source, 0, 0);
+    $("picture").replaceChildren(copy);
+    copy.onclick = () => $("zoom").close();
+    $("zoom").showModal();
+  };
+}
+function plot(parent, preview) {
+  const canvas = el(parent, "canvas");
+  const frames = preview.frames.map(f => f.box);
+  const x0 = Math.min(...frames.map(b => b[0])) - 12, y0 = Math.max(...frames.map(b => b[1])) + 12;
+  const w = Math.max(...frames.map(b => b[0]+b[2])) - x0 + 12;
+  const h = y0 - Math.min(...frames.map(b => b[1]-b[3])) + 12;
+  canvas.width = w*2; canvas.height = h*2;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(2,2); ctx.fillStyle="#fafbf8"; ctx.fillRect(0,0,w,h); ctx.translate(-x0,y0);
+  ctx.font="11px sans-serif"; ctx.lineWidth=1.3;
+  for (const f of preview.frames) {
+    const [x,y,width,height] = f.box;
+    ctx.strokeStyle="#9dadac"; ctx.strokeRect(x,-y,width,height);
+    ctx.fillStyle="#536b6a"; ctx.fillText(f.title,x+10,-y+17);
+  }
+  ctx.strokeStyle="#22796b";
+  for (const row of preview.routes) {
+    const line = row.line;
+    ctx.beginPath();
+    for (let i=0; i<line.length; i+=2) ctx.lineTo(line[i],-line[i+1]);
+    ctx.stroke();
+  }
+  for (const part of preview.parts) {
+    const [l,b,r,t] = part.box;
+    ctx.strokeStyle="#a05328"; ctx.strokeRect(l,-t,r-l,t-b);
+    for (const [x,y] of part.contacts) {
+      ctx.beginPath(); ctx.moveTo(x,-y);
+      ctx.lineTo(Math.max(l,Math.min(r,x)),-Math.max(b,Math.min(t,y))); ctx.stroke();
+    }
+    ctx.fillStyle="#183a40"; ctx.fillText(part.ref,l,-t-5);
+  }
+  expand(canvas);
+}
+function actionButton(parent, text, action, approval) {
+  const button = el(parent, "button", text, "strong");
+  button.onclick = () => run({action, approval});
+}
+function review(s) {
+  const parent = $("cards");
+  parent.replaceChildren();
+  if (!s.spec) return;
+  const spec = s.spec;
+  const card = el(parent, "div", null, "card");
+  el(card, "h2", spec.source.toUpperCase() + " → " + spec.target.toUpperCase());
+  facts(card, [
+    ["最高速率", spec.rate_bps.toLocaleString() + " bps"],
+    ["供电 · 逻辑", spec.mv+" mV · "+spec.logic_mv+" mV"],
+    ["已分配 / 可用", s.rail.allocated_ma+" / "+spec.available_ma+" mA"],
+    ["模块",Object.values(s.selected).join("  /  ")],
+    ...s.profile.connectors.map((c,i) => ["J"+(i+1)+" · "+c.code, c.ports.join(" → ")])
+  ]);
+  if (s.stage === "plan") {
+    el(card,"small","按输入分配电流，未核实实际耗流。涉及的料号为 "+s.codes.join("、")+"。");
+    if (s.cached || s.eda) actionButton(card, s.cached ? "用已有报告预览" : "允许临时工程查库并预览", "lookup", s.approval);
+    else el(card,"p","未启用 EDA。请重启引擎并指定查库报告或启用 EDA。");
+  }
+  const p = s.preview;
+  if (!p) return;
+  const proof = el(parent,"div",null,"card");
+  el(proof,"h2","原理图预览 · "+p.parts.length+" 件 / "+p.pin_count+" 脚");
+  el(proof,"small","布局和走线示意，点图放大。引脚与网络请展开核对。");
+  plot(proof,p);
+  const table = details(proof,"查看逐脚连接及依据");
+  el(table,"small",p.source);
+  for (const part of p.parts) {
+    el(table,"p",part.ref+" · "+part.name+" · "+part.code);
+    el(table,"code",part.pins.map((pin,i) => (i+1)+"  "+part.roles[i]+"  →  "+(pin ?? "NC")).join("\n"));
+  }
+  if (s.stage === "preview") {
+    el(proof,"small","本次确认 "+s.approval.slice(0,12)+" · 新建独立工程，保存、关闭后重开核验。");
+    if (s.eda) actionButton(proof,"确认并新建 EDA 副本","create",s.approval);
+    else el(proof,"p","只读预览 · 未启用工程写入");
+  }
+  if (s.output) {
+    const report = el(parent,"div",null,"card result");
+    el(report,"h2",s.output.verified ? "重开核验通过 · 待人工审图" : "核验有差异 · 保留现场");
+    const c = s.output.checks;
+    facts(report,[["引脚差异",c.readback_reference],["绑定差异",c.binding],["原生 DRC",c.drc]]);
+    el(report,"code",s.output.folder+"/Circuit/Circuit.eprj3");
+    el(report,"p","工程仅供审查，不可据此投板。","hint");
+    if (s.output.verified) {
+      const btn = el(report,"button","查看原生图","outline");
+      btn.onclick = async () => {
+        try {
+          const image = await api("image",{revision:s.revision});
+          const img = el(report,"img");
+          img.alt = "重开后原生原理图";
+          img.src = "data:image/png;base64,"+image.png;
+          expand(img);
+          btn.remove();
+          img.onload = () => img.scrollIntoView();
+        } catch (err) { $("notice").textContent = err.message; }
+      };
+    }
+  }
+}
+function privacy() {
+  $("privacy").textContent = $("mode").value === "codex"
+    ? "本轮将发送本次对话全部原话，可能消耗额度 · 剩余 "+state.model_calls+" 次"
+    : "本地规则 · 不调用模型 · Shift + Enter 换行";
+}
+function render(s) {
+  $("pairing").hidden = true;
+  $("reset").hidden = $("refresh").hidden = $("progress").hidden = false;
+  $("status").textContent = "已连接 · "+s.project.slice(-6);
+  $("welcome").hidden = s.history.length > 0;
+  $("editor").hidden = ["failed","complete"].includes(s.stage);
+  $("profile").textContent = s.profile ? "✓ "+s.profile.name+"  ›" : "＋ 工程约束";
+  $("profile").title = s.profile ? "更换工程约束并重新核对" : "选择工程约束 JSON";
+  $("mode").lastElementChild.disabled = !s.model_calls;
+  if (!s.model_calls) $("mode").value = "local";
+  privacy();
+  const steps = {start:1,input:1,blocked:1,plan:2,preview:3,failed:3,complete:4};
+  [...$("progress").children].forEach((node,i) => node.classList.toggle("done",i<steps[s.stage]));
+  $("messages").replaceChildren();
+  for (const msg of s.history) {
+    const row = el($("messages"), "div", null, msg.role);
+    if (msg.role === "user") el(row, "small", msg.provider ? "Codex · "+msg.provider.model : "本地规则");
+    row.append(document.createTextNode(msg.text));
+  }
+  review(s);
+  $("notice").textContent = s.error || "";
+  $("feed").scrollTop = $("feed").scrollHeight;
+}
+async function run(action) {
+  if (locked) return;
+  locked = true;
+  $("notice").textContent = "";
+  const controls = [...document.querySelectorAll("button,textarea,select")];
+  controls.forEach(b => b.disabled = true);
+  const messages = {send:"正在分析需求",configure:"正在检查输入",lookup:"正在核对符号与连接",create:"正在创建副本并重开核验",reset:"正在新建对话"};
+  try {
+    if (action) {
+      $("busy").hidden = false;
+      $("busy").textContent = messages[action.action];
+      await api("action", {...action,revision:state.revision});
+    }
+    while (true) {
+      const result = await api("state");
+      if (!result.busy) {
+        state = result;
+        if (action?.action === "send" && !state.error) $("text").value="";
+        if (action?.action === "reset") { $("text").value=""; $("mode").value="local"; }
+        render(state);
+        break;
+      }
+      $("busy").hidden = false;
+      $("busy").textContent = messages[result.busy];
+      await new Promise(resolve => setTimeout(resolve,650));
+    }
+  } catch (err) {
+    $("notice").textContent = err.message;
+    if (state) {
+      $("status").textContent = "请重新连接";
+      $("pairing").hidden = false;
+      $("editor").hidden = true;
+      $("cards").replaceChildren();
+      $("feed").scrollTop = 0;
+    }
+  } finally {
+    controls.forEach(b => b.disabled = false);
+    $("busy").hidden = true;
+    locked = false;
+  }
+}
+$("mode").onchange = privacy;
+$("profile").onclick = () => $("file").click();
+$("file").onchange = async () => {
+  const f = $("file").files[0];
+  $("file").value = "";
+  if (!f) return;
+  try {
+    if (f.size > 480000) throw Error("约束文件过大");
+    const raw = await f.text();
+    await run({action:"configure",profile:JSON.parse(raw)});
+  } catch (err) { $("notice").textContent = "请检查工程约束文件。"+err.message; }
+};
+$("connect").onclick = () => {
+  key = $("key").value.trim();
+  $("key").value = "";
+  if (key) run();
+};
+$("key").onkeydown = e => {if (!e.isComposing && e.key==="Enter") $("connect").click();};
+$("send").onclick = () => {
+  const text = $("text").value.trim();
+  if (text) run({action:"send",text,model:$("mode").value});
+};
+$("text").onkeydown = e => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {e.preventDefault(); $("send").click();}
+};
+$("refresh").onclick = () => run();
+$("reset").onclick = () => run({action:"reset"});
+$("close").onclick = () => $("zoom").close();
+</script>
+</html>

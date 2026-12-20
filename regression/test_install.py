@@ -12,6 +12,28 @@ import zipfile
 
 
 class InstalledTests(unittest.TestCase):
+    def test_extension_package(self):
+        from extension.build import build, ROOT
+
+        with tempfile.TemporaryDirectory() as tmp:
+            first = build(Path(tmp) / "a")
+            other = build(Path(tmp) / "b")
+            self.assertEqual(first.read_bytes(), other.read_bytes())
+            with zipfile.ZipFile(first) as bundle:
+                self.assertCountEqual(bundle.namelist(), [
+                    "extension.json", "dist/index.js", "iframe/index.html",
+                    "images/mark.svg", "LICENSE", "NOTICE",
+                ])
+                manifest = json.loads(bundle.read("extension.json"))
+                self.assertEqual(first.name, f"{manifest['name']}_v{manifest['version']}.eext")
+                script = bundle.read(manifest["entry"].removeprefix("./") + ".js").decode()
+                for location in ("home", "sch", "pcb"):
+                    item = manifest["headerMenus"][location][0]["menuItems"][0]
+                    self.assertIn("function " + item["registerFn"] + "(", script)
+                self.assertIn('"/iframe/index.html"', script)
+                self.assertEqual(bundle.read("iframe/index.html").decode(),
+                                 (ROOT / "copperpact/assistant.html").read_text("utf8"))
+
     def test_wheel_without_assets(self):
         # Keep pip's nested wheel cache below Windows' legacy path length limit.
         base = Path(self.enterContext(tempfile.TemporaryDirectory(dir=Path.cwd())))
@@ -29,6 +51,8 @@ class InstalledTests(unittest.TestCase):
                 wheel, = base.glob("*.whl")
                 with zipfile.ZipFile(wheel) as z:
                     self.assertIn("copperpact/sheet.js", z.namelist())
+                    self.assertIn("copperpact/assistant.html", z.namelist())
+                    self.assertIn("copperpact/agent_server.py", z.namelist())
                     self.assertTrue(all(p.startswith("copperpact/") or ".dist-info/" in p
                                         for p in z.namelist()))
                 options.append(str(wheel))
@@ -47,6 +71,17 @@ class InstalledTests(unittest.TestCase):
             return p
 
         run(0, "--help")
+        smoke = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from copperpact.agent_server import Conversation, files
+chat = Conversation()
+chat.advance(dict(action='send', revision=chat.revision, model='local', text='UART 转 RS485'))
+assert chat.stage == 'input' and '速率' in chat.history[-1]['text']
+assert b'CopperPact' in files('copperpact').joinpath('assistant.html').read_bytes()
+"""
+        subprocess.run([sys.executable, "-B", "-I", "-S", "-X", "utf8", "-c", smoke, str(target)],
+                       cwd=work, timeout=20, check=True)
         run(0, "power", "--voltage", "9V", "--current", "1A", "--limit", "9W")
         first = run(3, "wish", "做一块 USB 转 RS485 通信板", "--json", "--save")
         saved = first.stderr.strip()

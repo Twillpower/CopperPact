@@ -68,7 +68,7 @@ def save_preview(folder, encoded):
     return sha256(data).hexdigest()
 
 
-def saved_preview(folder):
+def read_preview(folder):
     path = folder/"sheet.png"
     require(path.is_file() and path.resolve() == path and path.stat().st_nlink == 1,
             "缺少独立的原理图预览")
@@ -78,4 +78,8 @@ def saved_preview(folder):
         _validate(data)
     except zlib.error as error:
         raise EdaError("PNG 压缩数据损坏") from error
-    return sha256(data).hexdigest()
+    return data
+
+
+def saved_preview(folder):
+    return sha256(read_preview(folder)).hexdigest()

@@ -1,0 +1,64 @@
+{
+  "name": "copperpact",
+  "uuid": "d18579c41b404772b1dc8432f8f5e9f8",
+  "displayName": "CopperPact 铜契",
+  "description": "在本机对话、审核接口选型和逐脚预览，确认后创建独立原理图。",
+  "version": "0.1.0",
+  "publisher": "CopperPact",
+  "engines": {
+    "eda": "^4.1.128"
+  },
+  "license": "Apache-2.0",
+  "categories": "Other",
+  "keywords": [
+    "Tool",
+    "Schematic"
+  ],
+  "images": {
+    "logo": "./images/mark.svg"
+  },
+  "activationEvents": {},
+  "entry": "./dist/index",
+  "dependentExtensions": {},
+  "headerMenus": {
+    "home": [
+      {
+        "id": "homeCopperPact",
+        "title": "铜契",
+        "menuItems": [
+          {
+            "id": "homeAssistant",
+            "title": "打开设计助手",
+            "registerFn": "openAssistant"
+          }
+        ]
+      }
+    ],
+    "sch": [
+      {
+        "id": "schCopperPact",
+        "title": "铜契",
+        "menuItems": [
+          {
+            "id": "schAssistant",
+            "title": "打开设计助手",
+            "registerFn": "openAssistant"
+          }
+        ]
+      }
+    ],
+    "pcb": [
+      {
+        "id": "pcbCopperPact",
+        "title": "铜契",
+        "menuItems": [
+          {
+            "id": "pcbAssistant",
+            "title": "打开设计助手",
+            "registerFn": "openAssistant"
+          }
+        ]
+      }
+    ]
+  }
+}
