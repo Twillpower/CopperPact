@@ -1,6 +1,6 @@
 import unittest
 
-from copperpact.pcb_land_fit import fit
+from copperpact.pcb_land_fit import fit, paste_plan
 
 
 class LandFit(unittest.TestCase):
@@ -31,3 +31,33 @@ class LandFit(unittest.TestCase):
         for normal in (None, [True, 0], [0, 0], [1, -1]):
             with self.assertRaises(ValueError):
                 fit({"a": dict(self.a, outward=normal)}, self.c)
+
+
+class PastePlan(unittest.TestCase):
+    def setUp(self):
+        self.part = dict(previous=[-10, 0, 90, 30], box=[-20, 0, 90, 30],
+                         safe=[-18, 1, 88, 29], openings=[[-18, 1, 88, 29]])
+        self.f = dict(box=[-9, 0, 90, 30], locked=False)
+
+    def test_registration(self):
+        other = dict(previous=[0, 70, 90, 130], box=[0, 70, 90, 130],
+                     safe=[0, 70, 90, 130], openings=[[0, 70, 35, 130], [45, 70, 90, 130]])
+        inputs = {"tile": other, "x": self.part}
+        fills = {"alpha": self.f, "beta": dict(self.f, box=other["previous"])}
+        result = paste_plan(inputs, fills, 1, 10)
+        self.assertFalse(result["release_allowed"])
+        self.assertEqual(result["changes"]["beta"]["openings"], other["openings"])
+        self.assertEqual(result["changes"]["alpha"]["land"], "x")
+        self.assertFalse(paste_plan(inputs, fills, 1, 11)["changes"])
+        self.assertEqual(paste_plan({"p": self.part}, {"y": self.f}, 1, 4)["changes"]["y"]["land"], "p")
+
+    def test_protection(self):
+        for group in ({}, {"k": dict(self.f, locked=True)}, {"k": self.f, "n": self.f},
+                      {"k": dict(self.f, box=[0, 0, 90, 30])}):
+            self.assertFalse(paste_plan({"p": self.part}, group, 1, 3)["changes"])
+        for q in (dict(safe=[0, 0, 90, 30]), dict(box=[0, 30, 90, 60])):
+            self.assertFalse(paste_plan({"p": dict(self.part, **q)}, {"f": self.f}, 1, 2)["changes"])
+        with self.assertRaises(ValueError):
+            paste_plan({"p": self.part}, {"f": dict(self.f, locked=0)}, 1, 3)
+        with self.assertRaises(ValueError):
+            paste_plan({"p": self.part}, {"f": self.f}, 1, True)

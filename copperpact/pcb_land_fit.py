@@ -63,3 +63,56 @@ def fit(lands, constraints):
         else:
             return rejected
     return dict(status="review_required", extension=delta, changes=edits, release_allowed=False)
+
+
+def paste_plan(lands, fills, tolerance, bridge):
+    """Register an approved rectangular paste group before proposing replacements."""
+    from .pcb_cam import register
+
+    def rectangle(box):
+        _require(type(box) is list and len(box) == 4 and all(type(x) is int for x in box)
+                 and box[0] < box[2] and box[1] < box[3])
+
+    def inside(box, safe):
+        return all(safe[i] <= box[i] and box[i+2] <= safe[i+2] for i in (0, 1))
+
+    def overlaps(box, land):
+        return all(max(box[i], land[i]) < min(box[i+2], land[i+2]) for i in (0, 1))
+
+    _require(_natural(tolerance) and _natural(bridge) and bridge)
+    for group in (lands, fills):
+        _require(type(group) is dict and all(type(k) is str and k.strip() for k in group))
+    _require(lands)
+    rejected = dict(status="rejected", changes={}, release_allowed=False)
+    apertures = []
+    valid = True
+    for land in lands.values():
+        _require(type(land) is dict and set(land) == {"previous", "box", "safe", "openings"})
+        for field in ("previous", "box", "safe"):
+            rectangle(land[field])
+        _require(type(land["openings"]) is list and land["openings"])
+        for box in land["openings"]:
+            rectangle(box)
+            valid &= inside(box, land["safe"]) and overlaps(box, land["box"])
+            apertures.append(box)
+    for item in fills.values():
+        _require(type(item) is dict and set(item) == {"box", "locked"}
+                 and type(item["locked"]) is bool)
+        rectangle(item["box"])
+        valid &= not item["locked"]
+    ids = list(fills)
+    matches = register({k: v["previous"] for k, v in lands.items()},
+                       [fills[k]["box"] for k in ids], tolerance)
+    if not valid or not matches["consistent"]:
+        return rejected
+    ordered = sorted(apertures)
+    for i, box in enumerate(ordered):
+        for j in range(i+1, len(ordered)):
+            other = ordered[j]
+            if other[0] - box[2] >= bridge:
+                break
+            if _gap_squared(box, other, 0) < bridge**2:
+                return rejected
+    edits = {ids[index]: dict(land=k, openings=[q.copy() for q in lands[k]["openings"]])
+             for k, index in matches["matches"].items()}
+    return dict(status="review_required", changes=edits, release_allowed=False)
