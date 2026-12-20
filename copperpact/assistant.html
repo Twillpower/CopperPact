@@ -52,7 +52,7 @@ dialog::backdrop{background:#0007}dialog img,dialog canvas{width:auto;max-width:
 <small>本机端口 47631 · 在 EDA 中请启用扩展的外部交互权限。</small>
 </section>
 <section id="welcome" hidden><h1>想设计什么电路？</h1>
-<p>描述输入、期望输出和供电条件。支持组合逻辑、串行接口和可调电源。选择 Codex 可比较 LDO、Buck 和 Boost，并用 ngspice 筛查同步降压方案。</p>
+<p>描述接口、逻辑或电源需求。选择 Codex 可比较 LDO、Buck 和 Boost。双路电源可以用 TI 模型比较 LDO 直供和升压后供电。</p>
 <p class="hint" style="margin-top:14px">先查资料和检查接线，确认后生成独立图页。核验后可修改电源的输出电压，或移动逻辑图中的器件。</p></section>
 <div id="messages"></div><section id="cards"></section>
 </main>
@@ -166,7 +166,8 @@ function review(s) {
   const switching = power && !!spec.topology;
   facts(card, power ? [
     [switching ? "恒定负载" : "负载上限",spec.load_ma+" mA"],["环境温度",spec.ambient_c+" ℃"],
-    ...(switching ? [["效率目标",spec.efficiency_pct+"%"],["纹波上限",spec.ripple_mv+" mV"]] : []),
+    ...(spec.dual ? [["B 路负载",spec.aux_ma+" mA"],["A 路纹波上限",spec.ripple_mv+" mV"]] :
+      switching ? [["效率目标",spec.efficiency_pct+"%"],["纹波上限",spec.ripple_mv+" mV"]] : []),
     ["输出容差","±"+spec.tolerance_pct+"%"],
     ["输入 / 可用",s.rail.allocated_ma+" / "+spec.available_ma+" mA"],
     ["方案",Object.values(s.selected).join(" · ")],
@@ -178,7 +179,35 @@ function review(s) {
     ["模块",Object.values(s.selected).join("  /  ")],
     ...s.profile.connectors.map((c,i) => ["J"+(i+1)+" · "+c.code, c.ports.join(" → ")])
   ]);
-  if (switching && s.study) {
+  if (spec.dual && s.study) {
+    const d = s.study.calculation;
+    const sim = details(card,"供电路径 · "+(d.feed==="VIN" ? "输入直供 LDO" : "升压后供给 LDO"));
+    el(sim,"p",d.reason+"。B 路输入接 "+d.feed+"。");
+    function sweep(title,runs) {
+      el(sim,"h2",title);
+      for (const r of runs)
+        el(sim,"p",r.vin.toFixed(3)+" V → "+r.vmean.toFixed(4)+" V · 纹波 "+(r.ripple*1000).toFixed(2)+" mV"+
+          (r.peak ? " · 电感峰值 "+r.peak.toFixed(3)+" A" : ""));
+    }
+    sweep("B 路直供",d.direct);
+    for (const t of d.iterations)
+      sweep("C2 "+t.cout_nf/1000+" µF · "+(t.passed ? "通过标称筛查" : "输出越界，重新选容"),t.cases);
+    if (d.feed==="VHI") sweep("B 路按升压纹波上下界复核",d.linear);
+    el(sim,"small","ngspice "+d.direct[0].version+" · 分级恒载，不覆盖联合启动、热和容差角。");
+    const evidence = details(card,"原厂模型与数据手册");
+    for (const m of Object.values(s.study.manual)) {
+      el(evidence,"h2",m.order+" · "+m.edition);
+      facts(evidence,[["输入范围 · p."+m.pages.vin,m.vin_mv.join("～")+" mV"],
+        ["引脚 · p."+m.pages.pins,Object.entries(m.pins).map(([k,v])=>k+" "+v).join(" / ")],
+        m.fb_mv ? ["反馈 · p."+m.pages.feedback,m.fb_mv.join(" / ")+" mV"] :
+          ["压差校核 · p."+m.pages.dropout,m.drop_mv+" mV"]]);
+      el(evidence,"code",m.url);
+      el(evidence,"small","PDF SHA-256 · "+m.sha256);
+      el(evidence,"code",m.model.url);
+      el(evidence,"small",m.model.name+" · "+m.model.normalization+" · "+m.model.runtime);
+    }
+    el(evidence,"p","VFB × (1 + R1/R2) ≈ "+d.nominal_mv+" mV。L1 "+d.uh+" µH，C5 "+d.ff_pf+" pF。");
+  } else if (switching && s.study) {
     const m = s.study.manual, d = s.study.calculation, coil = s.study.selected.inductor;
     const compare = details(card,"拓扑与器件 · "+spec.topology);
     for (const [name,row] of Object.entries(s.study.comparison))

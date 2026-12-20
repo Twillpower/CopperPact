@@ -9,14 +9,27 @@ from .sheet import ensure
 
 
 def details(spec):
+    if spec.get("dual"):
+        return dict(spec,mv=spec["in_mv"],logic_mv=spec["out_mv"],rate_bps="直流 · 双路",
+                    source=f"输入 {spec['in_mv']/1000:g}～{spec['max_mv']/1000:g} V",
+                    target=f"A {spec['out_mv']/1000:g} V · B {spec['aux_mv']/1000:g} V")
     return dict(spec,mv=spec["in_mv"],logic_mv=spec["out_mv"],
                 source=f"输入 {spec['in_mv']/1000:g} V",target=f"输出 {spec['out_mv']/1000:g} V",
                 rate_bps="直流 · 不适用")
 
 
+def profile(spec):
+    from .dual_research import ports
+    return dict(name="双路电源" if spec.get("dual") else "直流稳压",parameters=spec,
+                connectors=ports() if spec.get("dual") else connectors())
+
+
 def selection(study):
     calc = study["calculation"]
-    return dict(regulator=study["selected"]["regulator"]["mpn"],upper=f"R1 {calc['upper']} Ω",
+    chips = study["selected"]["regulator"]["mpn"]
+    if study["spec"].get("dual"):
+        chips += " + "+study["selected"]["ldo"]["mpn"]
+    return dict(regulator=chips,upper=f"R1 {calc['upper']} Ω",
                 lower=f"R2 {calc['lower']} Ω",nominal=f"约 {calc['nominal_mv']} mV")
 
 
@@ -25,7 +38,11 @@ def resume(chat, job, obs, report, study, source):
     from .power_change import check_values
     from .regulator import feedback
     spec, calc = study["spec"], study["calculation"]
-    if "topology" in spec:
+    if spec.get("dual"):
+        from .dual_research import verify
+        verify(spec,study["manual"],calc,study["selected"])
+        chat.dual = True
+    elif "topology" in spec:
         from .buck import calculate
         from .topologies import screen
         screen(spec)
@@ -40,7 +57,7 @@ def resume(chat, job, obs, report, study, source):
     proof = preview_sheet(job,source,observed=obs)
     chat.project = job["project_id"]
     chat.power = chat.automatic = True
-    chat.profile = dict(name="直流稳压",parameters=spec,connectors=connectors())
+    chat.profile = profile(spec)
     chat.view = dict(kind="power",spec=details(spec),study=study,preview=proof,feedback=values,
                      selected=selection(study),rail=dict(allocated_ma=calc["input_ua"]/1000),
                      codes=sorted(p["code"] for p in job["parts"].values()))
@@ -68,7 +85,10 @@ def send(chat, text, model):
            "电源研究需要 --eda --datasheets 及实时库。")
     ensure(model=="codex" and chat.remaining>0,"请在右下角选择 Codex，并启用剩余模型请求。")
     chat.remaining -= 1
-    if chat.converter:
+    if chat.dual:
+        from .dual_dialog import design
+        proposal,provider,spec = design(turns,saved["power_view"]["study"]["spec"] if saved else None)
+    elif chat.converter:
         from .topologies import design, screen
         proposal,provider,spec = design(turns,saved["power_view"]["study"]["spec"] if saved else None)
     else:
@@ -84,7 +104,7 @@ def send(chat, text, model):
         return
     why = screen(spec) if chat.converter else ""
     chat.automatic = True
-    chat.profile = dict(name="直流稳压",parameters=spec,connectors=connectors())
+    chat.profile = profile(spec)
     chat.layout = dict(project_id=chat.project,request=digest(turns),proposal=digest(proposal),
                        baseline=saved["sha256"] if saved else None)
     chat.view = dict(kind="power",spec=details(spec),rail=dict(allocated_ma="待核"),
@@ -93,6 +113,12 @@ def send(chat, text, model):
     if saved:
         chat.view["edit"] = "重新核对反馈电阻和输出电压"
     chat.stage = "plan"
+    if chat.dual:
+        chat.note("Codex 提案 · "+proposal["summary"]+
+                  f"\nA {spec['out_mv']} mV / {spec['load_ma']} mA，B {spec['aux_mv']} mV / {spec['aux_ma']} mA。"
+                  f"输入 {spec['in_mv']}～{spec['max_mv']} mV，稳态 ±{spec['tolerance_pct']}%，"
+                  f"A 纹波 ≤ {spec['ripple_mv']} mV。将查库、核对 TI 手册并用原厂模型分级仿真，比较直供和级联。")
+        return
     if chat.converter:
         chat.note("Codex 提案 · "+proposal["summary"]+"\n"+why+
                   f"\n选择 {spec['topology']}。查库后核对 TI 手册、反馈和 LC，运行 ngspice。"
@@ -110,17 +136,19 @@ def preview(chat):
     old = prior["power_view"]["study"] if prior else None
     upper = old["calculation"]["upper"] if old else None
     spec = chat.profile["parameters"]
-    if chat.converter:
-        from .converter_research import build as compile_buck, research as discover
+    if chat.converter or chat.dual:
+        from . import converter_research, dual_research
+        engine = dual_research if chat.dual else converter_research
         try:
-            found = discover(spec,chat.ngspice)
+            extra = (chat.ti_assets,old["calculation"] if old else None) if chat.dual else ()
+            found = engine.research(spec,chat.ngspice,*extra)
         except (ValueError,RuntimeError,OSError):
             # Keep the checked proposal, but require a new interaction before any retry.
             chat.stage = "plan"
             chat.view["approval"] = digest([chat.layout,chat.profile])
             raise
         parts,data = found[:2]
-        job,study,reference = compile_buck(chat.project,spec,chat.input["proposal"],chat.input["provider"],*found)
+        job,study,reference = engine.build(chat.project,spec,chat.input["proposal"],chat.input["provider"],*found)
     else:
         parts,data,excluded,lib = research(spec,upper)
         job,study,reference = build(chat.project,spec,chat.input["proposal"],chat.input["provider"],
@@ -134,7 +162,7 @@ def preview(chat):
         change, approval = replacement(prior,job)
         proof["routes"] = deepcopy(prior["preview"]["routes"])
         chat.pending = change
-        arm = "upper" if chat.converter else "lower"
+        arm = "upper" if chat.converter or chat.dual else "lower"
         note = (f"输出 {old['spec']['out_mv']/1000:g} → {spec['out_mv']/1000:g} V。"
                 f"仅替换 {change['ref']}，{old['calculation'][arm]} Ω ({change['before']}) → "
                 f"{calc[arm]} Ω ({change['after']})，原图、其他物料和连线保持不变。")
@@ -145,6 +173,11 @@ def preview(chat):
     chat.view.update(study=study,preview=proof,approval=approval,selected=selected,
                      codes=sorted(p["code"] for p in job["parts"].values()),
                      rail=dict(allocated_ma=calc["input_ua"]/1000))
+    if chat.dual:
+        from .dual_research import summary
+        chat.note(note+"\n"+summary(study))
+        chat.stage = "preview"
+        return
     if chat.converter:
         trace = " → ".join(f"{r['cout_nf']/1000:g} µF · {r['ripple_mv']:.3f} mV"
                           for r in calc["iterations"])

@@ -178,7 +178,9 @@ def _blockers(result):
 class Conversation:
     """Caller serializes access. Each accepted operation invalidates earlier confirmations."""
 
-    def __init__(self, *, profile=None, reports=(), allow_eda=False, model_calls=0, online=False, ngspice=None):
+    def __init__(self, *, profile=None, reports=(), allow_eda=False, model_calls=0, online=False,
+                 ngspice=None, ti_assets=None):
+        self.ti_assets = ti_assets
         self.ngspice = ngspice
         self.reports = reports
         self.allow_eda = allow_eda
@@ -204,6 +206,7 @@ class Conversation:
         self.gate = None
         self.power = False
         self.converter = False
+        self.dual = False
         self.revision = secrets.token_hex(16)
         self.stage = "input"
         self.job = self.result = self.layout = None
@@ -232,9 +235,13 @@ class Conversation:
         if self.stage not in ("failed", "complete"):
             from .power_dialog import recognize
             from .topologies import recognize as switching
+            from .dual_dialog import recognize as dual
             if (action=="send" and not self.power and not self.saved and not self.profile
-                    and not self.turns and isinstance(body["text"],str) and switching(body["text"])):
-                self.converter = self.power = True
+                    and not self.turns and isinstance(body["text"],str)):
+                if dual(body["text"]):
+                    self.dual = self.power = True
+                elif switching(body["text"]):
+                    self.converter = self.power = True
             if action == "send" and (self.power or
                     (not self.saved and not self.profile and not self.turns and
                      isinstance(body["text"],str) and recognize(body["text"]))):

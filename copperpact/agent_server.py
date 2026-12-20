@@ -200,11 +200,13 @@ def main():
     parser.add_argument("--eda", action="store_true", help="允许用户在界面分别确认查库和新建工程")
     parser.add_argument("--datasheets", action="store_true", help="允许检索并核对公开器件手册")
     parser.add_argument("--ngspice", help="本机可信 ngspice 控制台程序路径，默认从 PATH 查找")
+    parser.add_argument("--ti-assets", help="双路电源手册和模型原包目录，仍须核对版本和摘要")
     parser.add_argument("--codex-calls", type=int, choices=range(4), default=0, help="本进程模型请求上限")
     args = parser.parse_args()
     chat = Conversation(profile=read_request(args.constraints)[0] if args.constraints else None,
                         reports=[read_request(name)[0] for name in args.symbols],
-                        allow_eda=args.eda, model_calls=args.codex_calls, online=args.datasheets, ngspice=args.ngspice)
+                        allow_eda=args.eda, model_calls=args.codex_calls, online=args.datasheets,
+                        ngspice=args.ngspice, ti_assets=args.ti_assets)
     if args.resume:
         try:
             chat.resume(args.resume)

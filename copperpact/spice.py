@@ -76,9 +76,9 @@ def executable(path=None):
     return str(Path(path).resolve(strict=True))
 
 
-def _run(exe, args, folder):
+def _run(exe, args, folder, *, timeout=30):
     try:
-        result = subprocess.run([exe,*args],cwd=folder,capture_output=True,timeout=30,
+        result = subprocess.run([exe,*args],cwd=folder,capture_output=True,timeout=timeout,
                                 stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError("ngspice 启动失败或超时") from exc

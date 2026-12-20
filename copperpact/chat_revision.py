@@ -19,6 +19,9 @@ def baseline(folder):
     data = read_request(path)[0]
     study, ref = data["study"], data["reference"]
     ports = connectors() if "calculation" in study else terminals()
+    if study["spec"].get("dual"):
+        from .dual_research import ports as dual_ports
+        ports = dual_ports()
     ensure(data["schema"] == "copperpact.selection.v1" and data["release_allowed"] is False and
            data["project_id"] == job["project_id"] and data["drawing_sha256"] == digest(job)
            and "manual" in study and data["connectors"] == ports, "需要对应的图纸和选型记录")

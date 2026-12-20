@@ -106,16 +106,17 @@ with pymupdf.open(stream=sys.stdin.buffer.read(),filetype='pdf') as doc:
     if not 1 <= len(doc) <= 80 or doc.needs_pass: raise ValueError()
     pages=[]
     for page in doc:
-        text=page.get_text(sort=True)
+        text=page.get_text(sort=sys.argv[1]=="sorted")
         if len(text)>60000: raise ValueError()
         pages.append(text)
     print(json.dumps(pages))
 """
 
 
-def read_pdf(raw):
+def read_pdf(raw, *, ordered=True):
     try:
-        p = subprocess.run([sys.executable, "-B", "-P", "-X", "utf8", "-c", _READER],
+        p = subprocess.run([sys.executable, "-B", "-P", "-X", "utf8", "-c", _READER,
+                            "sorted" if ordered else "stream"],
                            input=raw, capture_output=True, timeout=20, check=True)
         return json.loads(p.stdout)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
