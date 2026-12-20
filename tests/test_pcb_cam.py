@@ -4,6 +4,26 @@ from copperpact.pcb_cam import corridor, passage, register, rounded_window, sten
 
 
 class Cam(unittest.TestCase):
+    def test_via_candidates(self):
+        from copperpact.pcb_cam import via_sites
+
+        def sites(rows, travel=10, step=5, locked=False):
+            result = via_sites([0, 0], rows, travel, step, locked=locked)
+            self.assertFalse(result["release_allowed"])
+            return result["sites"]
+
+        self.assertEqual(sites({}, 5), [[0, 0], [-5, 0], [0, -5], [0, 5], [5, 0]])
+        self.assertEqual(sites({"edge": [-15, 0, 15, 0, 5]}), [[0, -10], [0, 10]])
+        self.assertEqual(sites({"back": [15, 0, -15, 0, 5]}, 9), [])
+        self.assertEqual(sites({"cap": [3, 4, 6, 8, 5]}, 0), [])
+        self.assertEqual(sites({"point": [3, 4, 3, 4, 4]}, 0), [[0, 0]])
+        self.assertEqual(sites({}, locked=True), [])
+        for row in ([1, 2], [0, 0, 1, 2, False], [1.0, 2, 3, 4, 1]):
+            with self.assertRaises(ValueError):
+                sites({"a": row})
+        with self.assertRaises(ValueError):
+            sites({}, 129, 1)
+
     def test_bend_over_gap(self):
         from copperpact.pcb_cam import reference_chains
 

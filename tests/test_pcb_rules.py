@@ -32,6 +32,20 @@ def via(x, y, name="v"):
 
 
 class CopperRules(TestCase):
+    def test_rounded_openings(self):
+        spec = board()
+        spec["pads"].append(dict(spec["pads"][0], id="S", box=[750, 550, 950, 800]))
+        spec["mask"] = dict(source="profile", expansion=50, min_web=100, min_track=100)
+        self.assertIn("mask_web", self.violations(spec))
+        spec["mask"]["radii"] = {"S": 50, "P": 50}
+        self.assertNotIn("mask_web", self.violations(spec))
+        spec["pads"][-1]["box"] = [750, 100, 950, 400]
+        self.assertIn("mask_web", self.violations(spec))
+        for radii in ({"P": 51}, {"Q": 20}, {"S": -1}, {"T": 20}, {"S": True}, None):
+            spec["mask"]["radii"] = radii
+            with self.assertRaises(ValueError):
+                check_rules(spec)
+
     def violations(self, spec):
         result = check_rules(spec)
         self.assertFalse(result["release_allowed"])

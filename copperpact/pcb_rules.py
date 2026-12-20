@@ -232,26 +232,34 @@ def _pair(a, b, check):
 
 
 def _openings(spec, items, violations):
-    """Per-pad growth of rectangular outer SMD openings, including same-net webs."""
+    """Per-pad growth of outer SMD openings, including same-net webs."""
     mask = spec["mask"]
     keys = ("source", "expansion", "min_web", "min_track")
-    fields(mask, keys + (("overrides",) if type(mask) is dict and "overrides" in mask else ()))
+    optional = tuple(k for k in ("overrides", "radii") if type(mask) is dict and k in mask)
+    fields(mask, keys + optional)
     override = mask.get("overrides", {})
+    radii = mask.get("radii", {})
     pads = {o.name for o in items if o.kind == "smd"}
+    _require(type(radii) is dict and radii.keys() <= pads, "圆角需要已知贴片焊盘")
     _require(type(override) is dict and override.keys() <= pads, "开窗覆盖需要已知贴片焊盘")
     string(mask["source"])
     default = _dimension(mask["expansion"], 0)
     limits = dict(mask_web=_dimension(mask["min_web"]), mask_track=_dimension(mask["min_track"]))
     closest = dict.fromkeys(limits)
     outer = (spec["layers"][0], spec["layers"][-1])
-    shapes = []
+    shapes, cores = [], {}
     for obj in items:
         if obj.kind == "smd":
             _require(obj.layer in outer, "贴片开窗须在外层")
             l, b, r, t = obj.bounds
             grow = _dimension(override.get(obj.name, default), 0)
+            radius = _dimension(radii.get(obj.name, 0), 0)
+            _require(radius <= grow, "圆角超过外扩量")
             box = (l-grow, b-grow, r+grow, t+grow)
             shapes.append(_Feature(obj.name, obj.kind, obj.net, obj.domain, obj.layer, box, 0))
+            if radius:
+                base = (box[0]+radius, box[1]+radius, box[2]-radius, box[3]-radius)
+                cores[obj.name] = _Feature(obj.name, obj.kind, obj.net, obj.domain, obj.layer, base)
         elif obj.kind == "line" and obj.layer in outer:
             shapes.append(obj)
     # Bound the sweep with the largest distance at which the caller needs
@@ -265,7 +273,9 @@ def _openings(spec, items, violations):
             rule = "mask_track"
         else:
             continue
-        distance = _distance(a, b)
+        # Sweep the full bounds. Only the narrow-phase test uses the inner boxes.
+        distance = (_distance(cores.get(a.name, a), cores.get(b.name, b))
+                    - radii.get(a.name, 0) - radii.get(b.name, 0))
         if distance > limits[rule]:
             continue
         ids = [a.name, b.name]

@@ -353,3 +353,48 @@ def rounded_window(size, mask, radius, divisions, *, offset, cut, thickness, min
         return rejected
     return dict(status="review_required", path=points, area=area, ratio=inner/wall,
                 margin_um=residual, release_allowed=False)
+
+
+def via_sites(center, corridors, travel, step, *, locked):
+    """Grid sites strictly outside finite clearance corridors, nearest first."""
+    if not isinstance(center, (list, tuple)) or len(center) != 2 or type(locked) is not bool:
+        raise ValueError("invalid via")
+    x, y = (_integer(v, -100_000_000) for v in center)
+    steps = _integer(travel, 0) // _integer(step, 1)
+    if steps > 128 or type(corridors) is not dict:
+        raise ValueError("invalid search")
+    nearby = []
+    for name, row in corridors.items():
+        if (not isinstance(name, str) or not name.strip() or
+                not isinstance(row, (tuple, list)) or len(row) != 5):
+            raise ValueError("invalid corridor")
+        a, b, c, d = (_integer(v, -100_000_000) for v in row[:4])
+        r = _integer(row[-1], 1)
+        if (min(a, c)-travel-r <= x <= max(a, c)+travel+r and
+                min(b, d)-travel-r <= y <= max(b, d)+travel+r):
+            nearby.append((a, b, c-a, d-b, (c-a)**2 + (d-b)**2, r*r))
+
+    def clear(u, v):
+        for a, b, dx, dy, length2, radius2 in nearby:
+            i, j = u-a, v-b
+            dot = i*dx + j*dy
+            if dot <= 0:
+                hit = i*i + j*j <= radius2
+            elif dot >= length2:
+                hit = (i-dx)**2 + (j-dy)**2 <= radius2
+            else:
+                hit = (i*dy - j*dx)**2 <= radius2*length2
+            if hit:
+                return False
+        return True
+
+    sites = []
+    if not locked:
+        offsets = range(-step*steps, step*steps + 1, step)
+        for i in offsets:
+            for j in offsets:
+                distance2 = i*i + j*j
+                u, v = x+i, y+j
+                if distance2 <= travel**2 and max(abs(u), abs(v)) <= 100_000_000 and clear(u, v):
+                    sites.append((distance2, u, v))
+    return dict(sites=[[u, v] for _, u, v in sorted(sites)], release_allowed=False)
