@@ -9,7 +9,7 @@ from .sheet import ensure
 
 
 def details(spec):
-    if spec.get("dual"):
+    if spec.get("dual") or spec.get("modular"):
         return dict(spec,mv=spec["in_mv"],logic_mv=spec["out_mv"],rate_bps="直流 · 双路",
                     source=f"输入 {spec['in_mv']/1000:g}～{spec['max_mv']/1000:g} V",
                     target=f"A {spec['out_mv']/1000:g} V · B {spec['aux_mv']/1000:g} V")
@@ -19,6 +19,9 @@ def details(spec):
 
 
 def profile(spec):
+    if spec.get("modular"):
+        from .module_research import ports
+        return dict(name="独立稳压",parameters=spec,connectors=ports(spec))
     from .dual_research import ports
     return dict(name="双路电源" if spec.get("dual") else "直流稳压",parameters=spec,
                 connectors=ports() if spec.get("dual") else connectors())
@@ -86,7 +89,11 @@ def send(chat, text, model):
            "电源研究需要 --eda --datasheets 及实时库。")
     ensure(model=="codex" and chat.remaining>0,"请在右下角选择 Codex，并启用剩余模型请求。")
     chat.remaining -= 1
-    if chat.dual:
+    if chat.modular:
+        from .module_dialog import PROMPT, schema, interpret
+        proposal,provider = propose(turns,prompt=PROMPT,contract_schema=schema())
+        spec = interpret(turns,proposal,saved["power_view"]["study"]["spec"] if saved else None)
+    elif chat.dual:
         from .dual_dialog import design
         proposal,provider,spec = design(turns,saved["power_view"]["study"]["spec"] if saved else None)
     elif chat.converter:
@@ -115,6 +122,10 @@ def send(chat, text, model):
         chat.view["edit"] = ("重新核对输入范围和 LDO 供电路径" if chat.dual and proposal["out_mv"]==0
                              else "重新核对反馈电阻和输出电压")
     chat.stage = "plan"
+    if chat.modular:
+        from .module_flow import plan
+        plan(chat,spec,proposal)
+        return
     if chat.dual:
         chat.note("Codex 提案 · "+proposal["summary"]+
                   f"\nA {spec['out_mv']} mV / {spec['load_ma']} mA，B {spec['aux_mv']} mV / {spec['aux_ma']} mA。"

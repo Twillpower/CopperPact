@@ -30,7 +30,7 @@ def packages(t, family, package, order):
 
 def pinout(t, package, kind, count):
     # Older editions use package styles, newer ones use drawing codes.
-    header, = t.row("pins", r"Pin Functions PIN (?:TYPE|I/O) DESCRIPTION NAME "
+    header, = t.row("pins", r"Pin Functions PIN (?:TYPE|I/O) DESCRIPTION NAME (?:NO\. )?"
                     r"((?:(?!EN |IN |NC |OUT |GND )[A-Z][A-Z0-9]{2,7} )+)")
     page = t.pages[t.evidence["pins"] - 1]
     columns = header.split()
@@ -39,11 +39,11 @@ def pinout(t, package, kind, count):
     if key != package:
         t.row("package_style", rf"\b{package} \[({key})\]")
     col = columns.index(key) + 1
-    cell = r" (—|\d{1,2}(?:, \d{1,2})*)"
+    cell = r" (—|N/A|\d{1,2}(?:, \d{1,2})*)"
     rows = re.findall(r"\b([A-Z]{2,8})" + cell * len(columns) + r" (?:I|O|—) ", page)
     pins = {}
     for row in rows:
-        if row[col] == "—":
+        if row[col] in ("—", "N/A"):
             continue
         for num in row[col].split(", "):
             ensure(num not in pins, "引脚重复")

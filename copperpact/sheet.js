@@ -113,6 +113,7 @@ async function connect() {
     }
     await syncSheet();
   }
+  if (args.append) return args.ids;
   for (const frame of args.frames) {
     const [x,y,w,h] = frame.box;
     await eda.sch_PrimitiveRectangle.create(x,y,w,h,0,0,"#629883","none",1);
@@ -325,6 +326,19 @@ async function revise() {
   for (const lead of labeled) await netLabel(lead,"after",styles.get(lead.id));
   return args.ids;
 }
+async function prune() {
+  await activate();
+  const ids = {...args.ids};
+  for (const id of args.wires) {
+    assert(await eda.sch_PrimitiveWire.delete(id), "remove wire "+id);
+  }
+  for (const ref of args.remove) {
+    assert(ids[ref] && await eda.sch_PrimitiveComponent.delete(ids[ref]), "remove part "+ref);
+    delete ids[ref];
+  }
+  await syncSheet();
+  return ids;
+}
 async function refeed() {
   const {fields,before,after,ids} = args;
   assert(before !== after && [before,after].every(n=>["VHI","VIN"].includes(n)) &&
@@ -432,8 +446,9 @@ async function read() {
 try {
   if (args.action === "read") return await read();
   if (args.action === "place") return await create();
-  assert(["connect","move","replace","refeed"].includes(args.action),"unknown action");
+  assert(["connect","move","replace","refeed","prune"].includes(args.action),"unknown action");
   const ids = args.action === "connect" ? await connect() :
+    args.action === "prune" ? await prune() :
     args.action === "refeed" ? await refeed() :
     args.action === "replace" ? await replacePart() : await revise();
   assert(await eda.sch_Document.save(),"save");

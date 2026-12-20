@@ -53,7 +53,7 @@ dialog::backdrop{background:#0007}dialog img,dialog canvas{width:auto;max-width:
 </section>
 <section id="welcome" hidden><h1>想设计什么电路？</h1>
 <p>描述接口、逻辑或电源需求。选择 Codex 可比较 LDO、Buck 和 Boost。双路电源可以用 TI 模型比较 LDO 直供和升压后供电。</p>
-<p class="hint" style="margin-top:14px">先查资料和检查接线，确认后生成独立图页。核验后可修改电源的输出电压，或移动逻辑图中的器件。</p></section>
+<p class="hint" style="margin-top:14px">先查资料和检查接线，确认后生成独立图页。两路独立 LDO 可增删欠压保护、外部使能或状态指示灯。</p></section>
 <div id="messages"></div><section id="cards"></section>
 </main>
 <div id="busy" role="status" hidden></div><div id="notice" role="alert"></div>
@@ -165,11 +165,12 @@ function review(s) {
   const power = s.kind === "power";
   const switching = power && !!spec.topology;
   facts(card, power ? [
-    [switching ? "恒定负载" : "负载上限",spec.load_ma+" mA"],["环境温度",spec.ambient_c+" ℃"],
-    ...(spec.dual ? [["B 路负载",spec.aux_ma+" mA"],["A 路纹波上限",spec.ripple_mv+" mV"]] :
+    [spec.modular ? "A 路负载" : switching ? "恒定负载" : "负载上限",spec.load_ma+" mA"],["环境温度",spec.ambient_c+" ℃"],
+    ...(spec.modular ? [["B 路负载",spec.aux_ma+" mA"],["共用使能","高有效 · 10 kΩ 上拉"]] :
+      spec.dual ? [["B 路负载",spec.aux_ma+" mA"],["A 路纹波上限",spec.ripple_mv+" mV"]] :
       switching ? [["效率目标",spec.efficiency_pct+"%"],["纹波上限",spec.ripple_mv+" mV"]] : []),
     ["输出容差","±"+spec.tolerance_pct+"%"],
-    ["输入 / 可用",s.rail.allocated_ma+" / "+spec.available_ma+" mA"],
+    [spec.modular ? "输入峰值 / 可用" : "输入 / 可用",s.rail.allocated_ma+" / "+spec.available_ma+" mA"],
     ["方案",Object.values(s.selected).join(" · ")],
     ...s.profile.connectors.map((c,i) => ["J"+(i+1)+" · "+c.code, c.ports.join(" → ")])
   ] : [
@@ -179,7 +180,34 @@ function review(s) {
     ["模块",Object.values(s.selected).join("  /  ")],
     ...s.profile.connectors.map((c,i) => ["J"+(i+1)+" · "+c.code, c.ports.join(" → ")])
   ]);
-  if (spec.dual && s.study) {
+  if (spec.modular && s.study) {
+    const sim = details(card,"两路联合瞬态 · 1 ms 输入上升");
+    for (const r of s.study.calculation.runs) {
+      const v = r.values;
+      el(sim,"h2",r.vin+" V 输入 · 峰值 "+(-1000*v.peak).toFixed(1)+" mA");
+      facts(sim,["a","b"].map(k=>[k.toUpperCase()+" 路稳态",
+        v["run"+k+"min"].toFixed(5)+"～"+v["run"+k+"max"].toFixed(5)+" V"]));
+      if (spec.modules.includes("uv")) el(sim,"p","输入跌至 2.5 V 时两路关断。恢复后 EN 于 "+
+        (1000*v.released).toFixed(2)+" ms 再次有效（自仿真起点）。");
+      if (spec.modules.includes("enable")) el(sim,"p","开漏拉低时两路关断，释放后恢复。");
+      if (spec.modules.includes("led")) el(sim,"p","A 路带电指示 · "+spec.ohms+" Ω · "+
+        (1000*v.ledamps).toFixed(2)+" mA（近似模型）");
+      el(sim,"small","ngspice "+r.version+" · "+r.sha256);
+    }
+    const evidence = details(card,"候选料号与厂商资料");
+    for (const row of s.study.ranking)
+      el(evidence,"small",row.order+" · "+row.code+" · "+(row.reason ||
+        row.drop_mv+" mV 压差上限 · "+row.max_ma+" mA"));
+    for (const m of Object.values(s.study.manual)) {
+      el(evidence,"h2",m.order+" · "+m.edition);
+      el(evidence,"p","引脚 p."+m.pages.pins+" · "+Object.entries(m.pins).map(a=>a.join(" ")).join(" / "));
+      if (m.threshold_mv) el(evidence,"p",m.threshold_mv+" mV · 标称延时 "+m.delay_ms+" ms");
+      el(evidence,"code",m.url);
+      el(evidence,"small","PDF SHA-256 · "+m.sha256);
+      el(evidence,"code",m.model.url);
+      el(evidence,"small",m.model.name+" · "+m.model.normalization+" · "+m.model.runtime);
+    }
+  } else if (spec.dual && s.study) {
     const d = s.study.calculation;
     const sim = details(card,"供电路径 · "+(d.feed==="VIN" ? "输入直供 LDO" : "升压后供给 LDO"));
     el(sim,"p",d.reason+"。B 路输入接 "+d.feed+"。");
@@ -341,7 +369,8 @@ function render(s) {
   $("welcome").hidden = s.history.length > 0;
   $("editor").hidden = ["failed","complete"].includes(s.stage);
   $("profile").hidden = s.stage === "verified" || !!s.edit || s.kind === "power";
-  $("text").placeholder = s.kind === "power" && (s.output || s.edit) ? "输入新的输出电压，保留其他条件…" :
+  $("text").placeholder = s.spec?.modular && (s.output || s.edit) ? "增删欠压保护、外部使能或状态指示灯…" :
+    s.kind === "power" && (s.output || s.edit) ? "输入新的输出电压，保留其他条件…" :
     s.stage === "verified" || s.edit ? "继续修改，如「把 J1 向右移动 100 mil」" : "描述需求或补充条件…";
   $("profile").textContent = s.profile ? "✓ "+s.profile.name+"  ›" : "＋ 工程约束";
   $("profile").title = s.profile ? "更换工程约束并重新核对" : "选择工程约束 JSON";

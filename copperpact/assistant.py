@@ -207,6 +207,7 @@ class Conversation:
         self.power = False
         self.converter = False
         self.dual = False
+        self.modular = False
         self.revision = secrets.token_hex(16)
         self.stage = "input"
         self.job = self.result = self.layout = None
@@ -242,7 +243,10 @@ class Conversation:
                     from .part_review import lookup
                     lookup(self,body["text"])
                     return
-                if dual(body["text"]):
+                from .module_dialog import recognize as modular
+                if modular(body["text"]):
+                    self.modular = self.power = True
+                elif dual(body["text"]):
                     self.dual = self.power = True
                 elif switching(body["text"]):
                     self.converter = self.power = True
@@ -254,6 +258,8 @@ class Conversation:
                 return
             if self.power and action == "lookup":
                 from .power_flow import preview
+                if self.modular:
+                    from .module_flow import preview
                 ensure(self.allow_eda and self.online and self.stage == "plan" and
                        body["approval"] == self.view["approval"] == digest([self.layout,self.profile]),
                        "缺当前电源查库确认")
@@ -453,6 +459,8 @@ class Conversation:
         job, obs, report, study, source = baseline(folder)
         if "calculation" in study:
             from .power_flow import resume
+            if study["spec"].get("modular"):
+                from .module_flow import resume
             resume(self,job,obs,report,study,source)
             return
         preview = preview_sheet(job, source, observed=obs)
@@ -486,6 +494,8 @@ class Conversation:
             from .power_change import replacement
             from .rail_change import refeed
             apply = refeed if self.pending.get("kind")=="refeed" else replacement
+            if self.modular:
+                from .module_change import apply
             report = apply(self.saved,self.job,approval)
         elif self.pending:
             folder = self.saved["folder"]
@@ -499,11 +509,16 @@ class Conversation:
             if self.power:
                 from .power_change import check_values
                 ensure(job==self.job, "保存的电源方案与预览不符")
-                self.view["feedback"] = check_values(report["folder"],self.view["study"])
+                if self.modular:
+                    from .module_flow import verify
+                    verify(job,self.view["study"])
+                else:
+                    self.view["feedback"] = check_values(report["folder"],self.view["study"])
             self._verified(report, job)
             self.note(("改图副本" if self.pending else "新工程") +
                       "已保存并重开，逐脚、封装、连线和原生规则核验通过。仍需人工审图。" +
-                      ("可继续修改 A 路输出电压或输入范围。" if self.dual else
+                      ("可继续增删欠压保护、外部使能或状态指示灯。" if self.modular else
+                       "可继续修改 A 路输出电压或输入范围。" if self.dual else
                        "可继续指定新的输出电压。" if self.power else "可继续输入位号和移动距离。"))
         else:
             self.view["output"] = output_summary(report, False)

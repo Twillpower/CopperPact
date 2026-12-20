@@ -68,7 +68,7 @@ def reopen(project, job, receipt, version, **checks):
 
 
 def _reopen(project, job, receipt, version, *, expected=None, capture=False, sources=(), guard=None,
-            retained=None, authorized=frozenset()):
+            retained=None, authorized=frozenset(), module_guard=None):
     with project.opened():
         page = job.get("page", {})
         observed = invoke(project, "read", titles=bool(page.get("titles")),
@@ -88,6 +88,15 @@ def _reopen(project, job, receipt, version, *, expected=None, capture=False, sou
     observed = {**observation_key(job), **observed}
     store(folder, "observed.json", observed)
     report = verify(job, observed)
+    if job.get("page",{}).get("modular"):
+        from .module_change import readback, wire_ids, native, check_labels
+        if module_guard is None:
+            wire_ids(job,observed)
+            _,guard_data,retired = native(folder,observed)
+            ensure(not retired,"初版包含删除记录")
+            check_labels(job,observed,guard_data)
+        else:
+            report.update(readback(folder,job,observed,*module_guard))
     if "dividers" in job:
         from .dividers import verify_labels
         from .terminals import saved_guard

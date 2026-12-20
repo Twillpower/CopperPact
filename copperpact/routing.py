@@ -11,6 +11,9 @@ def preview_routes(job):
 
 def route(job, pins):
     parts, page = job["parts"], job["page"]
+    if page.get("modular"):
+        from .module_sheet import routes
+        return routes(job,pins)
     if page.get("style") in ("functional.v2", "functional.v3"):
         from .tracks import measured
         return measured(job, pins)
