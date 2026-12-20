@@ -259,3 +259,97 @@ def stencil(openings, thickness, minimum):
     return {"thickness_um": thickness, "minimum": minimum, "ratios": ratios,
             "below": sorted(k for k, value in ratios.items() if value < minimum),
             "release_allowed": False}
+
+
+def passage(segment, voids, margin, travel):
+    """Find the nearest integer normal shift outside projected circular voids."""
+    from math import ceil, floor, hypot, sqrt
+
+    if not isinstance(segment, (tuple, list)) or len(segment) != 4 or type(voids) is not dict:
+        raise ValueError("expected a segment and named circular voids")
+    x, y, u, v = (_integer(a, -100_000_000) for a in segment)
+    dx, dy = u - x, v - y
+    length = hypot(dx, dy)
+    if not length:
+        raise ValueError("degenerate segment")
+    _integer(travel, 0)
+    _integer(margin, 0)
+    intervals, blockers = [], []
+    for name, hole in voids.items():
+        if (type(name) is not str or not name.strip() or
+                not isinstance(hole, (tuple, list)) or len(hole) != 3):
+            raise ValueError("expected a named circular void")
+        a, b = (_integer(q, -100_000_000) for q in hole[:2])
+        r = _integer(hole[2], 1) + margin
+        along = ((a-x)*dx + (b-y)*dy) / length
+        normal = ((b-y)*dx - (a-x)*dy) / length
+        # A void beyond either end can still touch the shifted end cap.
+        over = max(-along, along-length, 0)
+        if over > r + 1e-7:
+            continue
+        half = sqrt(max(0, (r-over)*(r+over)))
+        lo, hi = ceil(normal-half-1e-7), floor(normal+half+1e-7)
+        if lo <= 0 <= hi:
+            blockers.append(name)
+        if lo <= hi:
+            intervals.append((lo, hi))
+    left = right = 0
+    for lo, hi in sorted(intervals):
+        if lo <= right <= hi:
+            right = hi + 1
+    for lo, hi in sorted(intervals, reverse=True):
+        if lo <= left <= hi:
+            left = lo - 1
+    shift = min((left, right), key=abs)
+    return dict(shift_um=shift if abs(shift) <= travel else None,
+                blockers=sorted(blockers), release_allowed=False)
+
+
+def rounded_window(size, mask, radius, divisions, *, offset, cut, thickness, minimum, locked):
+    """Check a centred faceted aperture after parallel edge offsets, in µm."""
+    from math import cos, sin, pi, tan, dist, fsum
+
+    for pair in (size, mask):
+        if type(pair) is not list or len(pair) != 2:
+            raise ValueError("expected width and height")
+        for x in pair:
+            if _positive(x) > 100_000_000:
+                raise ValueError("invalid aperture dimension")
+    if _integer(divisions, 1) > 64 or type(locked) is not bool:
+        raise ValueError("invalid aperture options")
+    _positive(thickness)
+    _positive(minimum)
+    _integer(radius, 0)
+    _integer(offset, 0)
+    _integer(cut, 0)
+    w, h = size
+    residual = min((a-b)/2 for a, b in zip(mask, size)) - offset - cut
+    rejected = dict(status="rejected", path=[], release_allowed=False)
+    if locked or residual <= 0 or min(w, h) <= 2*max(radius, cut):
+        return rejected
+    if radius:
+        step = pi / (2*divisions)
+        # Each edge loses cut*tan(turn/2) at each adjacent vertex.
+        t = tan(step/4)
+        if (min(w, h)-2*radius <= 2*cut*t or
+                2*radius*sin(step/2) <= 2*cut*tan(step/2)):
+            return rejected
+        curvature = 8*t + 4*(divisions-1)*tan(step/2)
+        points = []
+        for i, (sx, sy) in enumerate(((1, 1), (-1, 1), (-1, -1), (1, -1))):
+            for j in range(divisions+1):
+                angle = i*pi/2 + j*step
+                points.append([sx*(w/2-radius) + radius*cos(angle),
+                               sy*(h/2-radius) + radius*sin(angle)])
+    else:
+        curvature = 4
+        points = [[w/2, h/2], [-w/2, h/2], [-w/2, -h/2], [w/2, -h/2]]
+    points.append(points[0].copy())
+    perimeter = fsum(dist(a, b) for a, b in zip(points, points[1:]))
+    area = fsum(x*v-y*u for (x, y), (u, v) in zip(points, points[1:])) / 2
+    inner = area - cut*perimeter + cut**2*curvature
+    wall = (perimeter - 2*cut*curvature)*thickness
+    if wall <= 0 or inner < minimum*wall:
+        return rejected
+    return dict(status="review_required", path=points, area=area, ratio=inner/wall,
+                margin_um=residual, release_allowed=False)

@@ -1,6 +1,6 @@
 import unittest
 
-from copperpact.pcb_cam import corridor, register, stencil, windows
+from copperpact.pcb_cam import corridor, passage, register, rounded_window, stencil, windows
 
 
 class Cam(unittest.TestCase):
@@ -124,3 +124,35 @@ class Cam(unittest.TestCase):
         for bad in (0, False, float("nan"), float("inf"), -1):
             with self.assertRaises(ValueError):
                 stencil({"x": dict(item, area=bad)}, 100, .6)
+
+    def test_shift_and_endpoint(self):
+        a = [0, 0, 100, 0]
+        holes = {"far": [103, 1, 5], "near": [15, 5, 6]}
+        self.assertEqual(passage(a, holes, 0, 10)["shift_um"], -4)
+        self.assertEqual(passage([100, 0, 0, 0], holes, 0, 10)["shift_um"], 4)
+        self.assertEqual(passage(a, {"other": [104, 2, 3]}, 1, 2)["shift_um"], 0)
+        result = passage(a, {"one": [45, -4, 3], "two": [70, 4, 3]}, 1, 8)
+        self.assertIsNone(result["shift_um"])
+        self.assertEqual(result["blockers"], ["one", "two"])
+        self.assertFalse(result["release_allowed"])
+        with self.assertRaises(ValueError):
+            passage(a, {"p": [101, 0, False]}, 1, 2)
+
+    def test_cut_and_registration(self):
+        options = dict(offset=8, cut=5, thickness=50, minimum=.55, locked=False)
+        def check(radius, dims=None, **overrides):
+            return rounded_window(dims or [200, 100], [260, 260], radius, 8,
+                                  **dict(options, **overrides))
+
+        rect = check(0)
+        self.assertAlmostEqual(rect["ratio"], (190*90)/(560*50))
+        self.assertEqual(rect["margin_um"], 17)
+        arc = check(37)
+        self.assertGreater(arc["ratio"], rect["ratio"])
+        self.assertAlmostEqual(arc["area"], check(37, [100, 200])["area"])
+        self.assertEqual(arc["path"][0], arc["path"][-1])
+        self.assertFalse(arc["release_allowed"])
+        for change in (dict(locked=True), dict(offset=25), dict(thickness=95), dict(cut=38)):
+            self.assertEqual(check(37, **change)["path"], [])
+        with self.assertRaises(ValueError):
+            check(10, cut=-1)
