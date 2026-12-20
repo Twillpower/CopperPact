@@ -116,3 +116,35 @@ def paste_plan(lands, fills, tolerance, bridge):
     edits = {ids[index]: dict(land=k, openings=[q.copy() for q in lands[k]["openings"]])
              for k, index in matches["matches"].items()}
     return dict(status="review_required", changes=edits, release_allowed=False)
+
+
+def notched_opening(box, inward, *, reserve, area, slot, corner, minimum, tolerance, locked):
+    """Fit a single centred notch in a rectangular mask window, in integer µm."""
+    _require(type(box) is list and len(box) == 4 and all(type(t) is int for t in box)
+             and box[0] < box[2] and box[1] < box[3])
+    _require(type(inward) is list and len(inward) == 2 and all(type(t) is int for t in inward)
+             and sum(map(abs, inward)) == 1)
+    _require(type(locked) is bool and _natural(reserve) and _natural(tolerance))
+    _require(all(_natural(t) and t for t in (area, slot, corner, minimum)))
+    reject = dict(status="rejected", path=[], release_allowed=False)
+    dx, dy = inward
+    # Local x follows the cut. Local y is its left normal.
+    x0, y0 = [box[i] + reserve if sign > 0 else box[i+2] - reserve
+              for i, sign in enumerate((dx-dy, dy+dx))]
+    w, h = (box[i+2] - box[i] - 2*reserve for i in ((0, 1) if dx else (1, 0)))
+    lo = (h - slot) // 2
+    hi = lo + slot
+    if locked or min(slot, lo-corner, (w-corner)//2) < minimum or w <= 2*corner:
+        return reject
+    # Four corner triangles remove two squares. Round to nearest feasible cut.
+    blank = w*h - 2*corner**2
+    depth = min(w-corner-minimum, max(minimum, (blank-area + slot//2)//slot))
+    actual = blank - slot*depth
+    if abs(actual - area) > tolerance:
+        return reject
+    c = corner
+    local = [(c, 0), (w-c, 0), (w, c), (w, h-c), (w-c, h), (c, h),
+             (0, h-c), (0, hi), (depth, hi), (depth, lo), (0, lo), (0, c), (c, 0)]
+    path = [[x0 + dx*x - dy*y, y0 + dy*x + dx*y] for x, y in local]
+    return dict(status="review_required", path=path, depth=depth, area=actual,
+                release_allowed=False)

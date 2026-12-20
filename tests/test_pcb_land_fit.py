@@ -1,6 +1,6 @@
 import unittest
 
-from copperpact.pcb_land_fit import fit, paste_plan
+from copperpact.pcb_land_fit import fit, notched_opening, paste_plan
 
 
 class LandFit(unittest.TestCase):
@@ -61,3 +61,38 @@ class PastePlan(unittest.TestCase):
             paste_plan({"p": self.part}, {"f": dict(self.f, locked=0)}, 1, 3)
         with self.assertRaises(ValueError):
             paste_plan({"p": self.part}, {"f": self.f}, 1, True)
+
+
+class NotchedOpening(unittest.TestCase):
+    def plan(self, direction, **updates):
+        spec = dict(reserve=20, area=244200, corner=30, minimum=80,
+                    slot=120, tolerance=60, locked=False)
+        spec.update(updates)
+        box = [-70, 0, 570, 480] if direction[0] else [0, -70, 480, 570]
+        return notched_opening(box, direction, **spec)
+
+    def test_rotation_area_and_clearance(self):
+        for normal in ([1, 0], [0, -1], [-1, 0], [0, 1]):
+            case = self.plan(normal)
+            self.assertFalse(case["release_allowed"])
+            self.assertEqual(case["depth"], 150)
+            path = case["path"]
+            self.assertEqual(path[0], path[-1])
+            self.assertEqual(len(set(map(tuple, path))), 12)
+            self.assertEqual(sum(x*v-y*u for (x, y), (u, v) in zip(path, path[1:])), 488400)
+            self.assertEqual([b-a for a, b in zip(path[7], path[8])], [150*t for t in normal])
+            for axis, sign in enumerate(normal):
+                values = [p[axis] for p in path]
+                self.assertEqual((min(values), max(values)), (-50, 550) if sign else (20, 460))
+
+    def test_rounding_and_limits(self):
+        self.assertEqual(self.plan([1, 0], area=244140)["area"], 244080)
+        self.assertEqual(self.plan([0, 1], slot=100)["depth"], 180)
+        for update in (dict(locked=True), dict(tolerance=1, area=244140),
+                       dict(slot=230), dict(minimum=121), dict(reserve=250), dict(area=1)):
+            self.assertEqual(self.plan([1, 0], **update)["path"], [])
+        for update in (dict(locked=0), dict(slot=True), dict(reserve=-2), dict(area=1.2)):
+            with self.assertRaises(ValueError):
+                self.plan([1, 0], **update)
+        with self.assertRaises(ValueError):
+            self.plan([1, 1])
