@@ -443,7 +443,52 @@ async function read() {
   return {parts,wires,notes,frames,drc,pages:sch.page.length,page:page.uuid,preview:btoa(binary),
           ...(args.titles ? {titles:{sheet:sch.name,board:boards[0].name}} : {})};
 }
+async function canvas() {
+  await syncSheet();
+  const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+  assert(doc?.uuid === page.uuid, "当前图页已切换");
+  const raw = await eda.sys_FileManager.getDocumentSource();
+  assert(typeof raw === "string" && raw.includes("\n"), "图页源码不可用");
+  const first = raw.slice(0,raw.indexOf("\n")).trimEnd();
+  assert(first.startsWith('{"type":"DOCHEAD"}||') && first.endsWith("|"), "图页头格式未知");
+  const header = JSON.parse(first.slice(first.indexOf("||")+2,-1));
+  assert(header.uuid === page.uuid && header.docType === "SCH_PAGE","图页身份变化");
+  // The editor generates a new client and timestamps on every export.
+  delete header.client;
+  delete header.updateTime;
+  delete header.version;
+  const source = JSON.stringify(header)+raw.slice(raw.indexOf("\n"));
+  // Detect unsaved changes inside this editor. The engine also compares
+  // the complete persisted files before authorizing the next operation.
+  let code = 2166136261;
+  for (let i=0;i<source.length;i++) code=Math.imul(code^source.charCodeAt(i),16777619);
+  return [page.uuid,doc.tabId,source.length,code];
+}
+async function focus() {
+  if (args.board && boards[0].name !== args.board) {
+    assert(await eda.dmt_Board.modifyBoardName(boards[0].name,args.board),"board title");
+    assert(await eda.dmt_Project.waitForReady(),"board not ready");
+  }
+  await activate();
+  const stamp = await canvas();
+  if (args.region) {
+    assert(await eda.dmt_EditorControl.zoomToRegion(...args.region,stamp[1]),"zoom");
+  }
+  return {page:page.uuid,stamp};
+}
 try {
+  if (args.action === "focus") return await focus();
+  if (args.live) {
+    assert(equal(await canvas(),args.live),"画布已变化，停止自动操作");
+    if (args.action === "check") return {page:page.uuid};
+    if (args.action === "place") {
+      const result = await create();
+      await syncSheet();
+      assert(await eda.sch_Document.save(),"save");
+      await persist();
+      return {...result,page:page.uuid,stamp:await canvas()};
+    }
+  }
   if (args.action === "read") return await read();
   if (args.action === "place") return await create();
   assert(["connect","move","replace","refeed","prune"].includes(args.action),"unknown action");
@@ -455,10 +500,11 @@ try {
   await persist();
   if (args.action === "connect" && args.title) {
     assert(await eda.dmt_Schematic.modifySchematicName(sch.uuid,args.title.sheet),"schematic title");
+    if (args.live) assert(await eda.dmt_Project.waitForReady(),"sheet not ready");
     await syncSheet();
     await persist();
   }
-  return {ids,page:page.uuid};
+  return {ids,page:page.uuid,...(args.live ? {stamp:await canvas()} : {})};
 } catch (error) {
   return {failure:String(error).slice(0,300)};
 }

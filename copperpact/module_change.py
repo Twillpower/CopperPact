@@ -125,7 +125,7 @@ def readback(folder,job,obs,retained,added,expected):
                 retired_records=len(removed),retired_sha256=digest(removed))
 
 
-def apply(saved,job,approval=None):
+def apply(saved,job,approval=None, *, foreground=False):
     root = saved["folder"]
     old,obs,receipt,sha = snapshot(root)
     ensure(sha==saved["sha256"] and digest(old)==saved["job_sha256"] and not design_check(job),
@@ -159,6 +159,26 @@ def apply(saved,job,approval=None):
     store(project.folder,"proposal.json",change)
     store(project.folder,"routes.json",plan(job))
     ids = dict(receipt["ids"])
+    if foreground:
+        from .visual import perform, steps
+        if added:
+            shapes = job["page"]["shapes"]
+            parts = [dict(p,anchors=attributes(p,shapes[p["code"]])) for k,p in job["parts"].items() if k in added]
+            ensure(sorted(p["ref"] for p in parts)==refs and not ids.keys()&set(refs),"新增器件与预览不符")
+            actions = steps(job,parts,plan(job,added),initial=False)
+        else:
+            actions = [("移除模块及连线","prune",dict(remove=refs,wires=wires))]
+        project,result = perform(project,job,actions,receipt)
+        final = result["ids"]
+        ensure(result["page"]==receipt["page"] and set(final)=={p["ref"] for p in job["parts"].values()}
+               and all(final[r]==ids[r] for r in ids.keys() & final.keys()),"图页或保留器件身份变化")
+    else:
+        result = _batch(project,job,added,refs,wires,receipt,ids)
+    store(project.folder,"receipt.json",result)
+    return reopen(project,job,result,version,module_guard=(retained,added,expected),sources=[(root,sha)])
+
+
+def _batch(project,job,added,refs,wires,receipt,ids):
     with project.opened():
         if added:
             shapes = job["page"]["shapes"]
@@ -174,5 +194,4 @@ def apply(saved,job,approval=None):
             for r in refs:
                 del ids[r]
         ensure(result==dict(ids=ids,page=receipt["page"]),"图页或保留器件身份变化")
-    store(project.folder,"receipt.json",result)
-    return reopen(project,job,result,version,module_guard=(retained,added,expected),sources=[(root,sha)])
+    return result

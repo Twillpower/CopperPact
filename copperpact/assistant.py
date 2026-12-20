@@ -179,7 +179,8 @@ class Conversation:
     """Caller serializes access. Each accepted operation invalidates earlier confirmations."""
 
     def __init__(self, *, profile=None, reports=(), allow_eda=False, model_calls=0, online=False,
-                 ngspice=None, ti_assets=None):
+                 ngspice=None, ti_assets=None, foreground=False):
+        self.foreground = foreground
         self.ti_assets = ti_assets
         self.ngspice = ngspice
         self.reports = reports
@@ -218,7 +219,7 @@ class Conversation:
         return dict(project=self.project, revision=self.revision, stage=self.stage, history=self.history,
                     model_calls=self.remaining, eda=self.allow_eda, cached=bool(self.reports),
                     profile=config and {k: config[k] for k in ("name", "parameters", "connectors")},
-                    release_allowed=False, **self.view)
+                    foreground=self.foreground, release_allowed=False, **self.view)
 
     def note(self, text):
         self.history.append(dict(role="assistant", text=text))
@@ -484,24 +485,34 @@ class Conversation:
         self.stage = "verified"
 
     def _create(self):
+        from .visual import Takeover
+        try:
+            self._execute()
+        except Takeover as exc:
+            self.stage = "complete"
+            self.view = dict(manual=True)
+            self.note(str(exc))
+
+    def _execute(self):
         from .drawing import draw
         from .revision import revise, snapshot
         # Consume approval before any I/O, including a timed-out or interrupted call.
         approval = self.view["approval"]
         self.revise_preview()
         self.stage = "failed"
+        options = {"foreground": True} if self.foreground else {}
         if self.pending and self.power:
             from .power_change import replacement
             from .rail_change import refeed
             apply = refeed if self.pending.get("kind")=="refeed" else replacement
             if self.modular:
                 from .module_change import apply
-            report = apply(self.saved,self.job,approval)
+            report = apply(self.saved,self.job,approval,**options)
         elif self.pending:
             folder = self.saved["folder"]
-            report = revise(folder, folder, self.pending, approval)
+            report = revise(folder, folder, self.pending, approval, **options)
         else:
-            report = draw(self.job, approval)
+            report = draw(self.job, approval, **options)
         ok = report["consistent"] and report["observation_identity"] == "matched"
         if ok:
             job, _, _, sha = snapshot(report["folder"])

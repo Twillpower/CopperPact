@@ -330,6 +330,7 @@ function review(s) {
   if (s.stage === "preview") {
     if (s.edit) el(proof,"p",s.edit);
     el(proof,"small","本次确认 "+s.approval.slice(0,12)+" · 新建独立工程，保存、关闭后重开核验。");
+    if (s.foreground) el(proof,"p","在立创前台打开，初始暂停。请用置顶控制条单步、继续、撤销或接管。最后点「保存核验」。");
     if (s.eda) actionButton(proof,s.edit ? "确认在副本上修改" : "确认并新建 EDA 副本","create",s.approval);
     else el(proof,"p","只读预览 · 未启用工程写入");
   }
@@ -378,7 +379,7 @@ function render(s) {
   if (!s.model_calls) $("mode").value = "local";
   privacy();
   const steps = {start:1,input:1,blocked:1,plan:2,preview:3,failed:3,complete:4,verified:4};
-  [...$("progress").children].forEach((node,i) => node.classList.toggle("done",i<steps[s.stage]));
+  [...$("progress").children].forEach((node,i) => node.classList.toggle("done",i<(s.manual ? 3 : steps[s.stage])));
   $("messages").replaceChildren();
   for (const msg of s.history) {
     const row = el($("messages"), "div", null, msg.role);
@@ -397,6 +398,7 @@ async function run(action) {
   controls.forEach(b => b.disabled = true);
   const messages = {send:"正在分析需求",configure:"正在检查输入",lookup:"正在核对符号与连接",create:"正在创建副本并重开核验",reset:"正在新建对话"};
   if (state?.spec?.topology) messages.lookup = "正在查库、核对手册并运行 ngspice 筛查";
+  if (state?.foreground) messages.create = "请查看立创画布和铜契控制条，完成后选择保存核验或人工接管";
   try {
     if (action) {
       $("busy").hidden = false;

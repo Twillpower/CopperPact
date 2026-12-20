@@ -43,6 +43,11 @@ def search(project, key, page=1):
 
 
 class Project:
+    sid = None
+    visible = False
+    handoff = False
+    verify_visible = False
+
     def __init__(self, *, drawing=False):
         self.exe = shutil.which("lceda-pro.exe")
         require(self.exe, "找不到 lceda-pro.exe")
@@ -52,7 +57,6 @@ class Project:
         self.folder = Path(tempfile.mkdtemp(dir=root, prefix="drawing-" if drawing else "lookup-"))
         name = "Circuit" if drawing else "LibraryProbe"
         self.path = self.folder / name / (name + ".eprj3")
-        self.sid = None
 
     def call(self, *args):
         action = args[0]
@@ -86,15 +90,18 @@ class Project:
 
     def guard(self):
         row = self.sessions().get(self.sid, {})
-        require(row.get("origin") == "cli" and row.get("headless") is True
+        require(row.get("origin") == "cli" and row.get("headless") is (not self.visible)
                 and Path(row.get("path") or "").resolve() == self.path, "会话归属不符")
 
     @contextmanager
-    def opened(self):
+    def opened(self, *, visible=False):
+        require(type(visible) is bool and self.sid is None and not self.handoff, "不可复用已交接或活动会话")
+        self.visible = visible
         previous = self.sessions()
-        result = self.call("open", "--path", self.path.as_posix(), "--headless", "true")
-        self.sid = str(result["sessionId"])
-        require(self.sid not in previous, "拒绝复用会话")
+        result = self.call("open", "--path", self.path.as_posix(), "--headless", "false" if visible else "true")
+        sid = str(result["sessionId"])
+        require(sid not in previous, "拒绝复用会话")
+        self.sid = sid
         try:
             self.guard()
             # 空索引首次打开时客户端自行创建默认板和图页。过早 invoke 可能挂起。
@@ -121,10 +128,15 @@ class Project:
             else:
                 raise EdaError("工程加载超时")
             yield
+        except BaseException:
+            # Preserve a visible working window on interruption or conflicting edits.
+            self.handoff = visible
+            raise
         finally:
             self.guard()
-            result = self.call("session", "close", "--session", self.sid, "--destroy", "true")
-            require(result["status"] == "closed", "请检查隐藏会话")
+            result = self.call("session", "close", "--session", self.sid, "--destroy",
+                               "false" if self.handoff else "true")
+            require(result["status"] == "closed", "请检查编辑器会话")
             self.sid = None
 
     def query(self, codes):

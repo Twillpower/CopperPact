@@ -254,7 +254,7 @@ def merge(job, baseline, current, change, *, guard=None, protected=()):
     return updated, after, moves, manual
 
 
-def revise(base, current, change, approval=None):
+def revise(base, current, change, approval=None, *, foreground=False):
     job, baseline, receipt, bsha = snapshot(base)
     active, user, ids, usha = snapshot(current)
     ensure(receipt == ids and active["project_id"] == job["project_id"], "版本身份不符")
@@ -311,9 +311,14 @@ def revise(base, current, change, approval=None):
     store(project.folder, "proposal.json", proposal)
     phase = "移动及保存"
     try:
-        with project.opened():
-            result = invoke(project, "move", moves=moves, ids=receipt["ids"])
-            ensure(result == receipt, "图元或图页身份变化")
+        if foreground:
+            from .visual import perform
+            label = "移动 " + "、".join(m["ref"] for m in moves) + " 并调整相连导线"
+            project,result = perform(project,updated,[(label,"move",dict(moves=moves))],receipt)
+        else:
+            with project.opened():
+                result = invoke(project, "move", moves=moves, ids=receipt["ids"])
+        ensure(result == receipt, "图元或图页身份变化")
         store(project.folder, "receipt.json", receipt)
         phase = "重开核验"
         return reopen(project, updated, receipt, version, expected=expected, guard=expected_guard(guard,moves),

@@ -31,7 +31,7 @@ def check_values(folder, study):
     return values
 
 
-def replacement(saved, updated, approval=None):
+def replacement(saved, updated, approval=None, *, foreground=False):
     root = saved["folder"]
     old, obs, receipt, sha = snapshot(root)
     ensure(sha==saved["sha256"] and digest(old)==saved["job_sha256"] and
@@ -70,10 +70,15 @@ def replacement(saved, updated, approval=None):
     store(project.folder,"drawing.json",updated)
     store(project.folder,"proposal.json",change)
     part = dict(target,anchors=attributes(target,updated["page"]["shapes"][new_code]))
-    with project.opened():
-        result = invoke(project,"replace",part=part,before=old_code,ids=receipt["ids"])
-        new_id = result["ids"][ref]
-        ensure(result==dict(receipt,ids={**receipt["ids"],ref:new_id}), "非目标对象身份变化")
+    if foreground:
+        from .visual import perform
+        action = ("替换 "+ref,"replace",dict(part=part,before=old_code))
+        project,result = perform(project,updated,[action],receipt)
+    else:
+        with project.opened():
+            result = invoke(project,"replace",part=part,before=old_code,ids=receipt["ids"])
+    new_id = result["ids"][ref]
+    ensure(result==dict(receipt,ids={**receipt["ids"],ref:new_id}), "非目标对象身份变化")
     store(project.folder,"receipt.json",result)
     report = reopen(project,updated,result,version,retained=kept,authorized={new_id},sources=[(root,sha)])
     _, read, _, _ = snapshot(project.folder)

@@ -69,7 +69,7 @@ def reopen(project, job, receipt, version, **checks):
 
 def _reopen(project, job, receipt, version, *, expected=None, capture=False, sources=(), guard=None,
             retained=None, authorized=frozenset(), module_guard=None):
-    with project.opened():
+    with (project.opened(visible=True) if getattr(project,"verify_visible",False) else project.opened()):
         page = job.get("page", {})
         observed = invoke(project, "read", titles=bool(page.get("titles")),
                           rightAligned=list(right_edges(job)),
@@ -126,7 +126,7 @@ def _reopen(project, job, receipt, version, *, expected=None, capture=False, sou
     return report
 
 
-def draw(job, approval):
+def draw(job, approval, *, foreground=False):
     ensure(not design_check(job), "独立预期与电路不一致")
     ensure(approval == digest(job), "确认摘要不符")
     shapes = job["page"].get("shapes")
@@ -135,9 +135,16 @@ def draw(job, approval):
     if shapes:
         parts = [dict(p, anchors=attributes(p,shapes[p["code"]])) for p in parts]
         plan = preview_routes(job)
+    ensure(not foreground or shapes, "前台放置需要已核验的符号几何")
     project = Project(drawing=True)
     store(project.folder, "drawing.json", job)
     version = project.initialize(display_name=job["project_id"] if title else None)
+    if foreground:
+        from .visual import perform, steps
+        store(project.folder, "routes.json", plan)
+        project, receipt = perform(project, job, steps(job, parts, plan, initial=True))
+        store(project.folder, "receipt.json", receipt)
+        return reopen(project, job, receipt, version)
     with project.opened():
         placement = invoke(project, "place", parts=parts, title=title)
         routes = route(job, placement["pins"])

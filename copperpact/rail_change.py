@@ -94,7 +94,7 @@ def edits(groups,obs,expected,old,new,pins):
     return fields,protected|owners
 
 
-def refeed(saved,updated,approval=None):
+def refeed(saved,updated,approval=None, *, foreground=False):
     root = saved["folder"]
     old,obs,receipt,sha = snapshot(root)
     ensure(sha==saved["sha256"] and digest(old)==saved["job_sha256"] and
@@ -119,8 +119,13 @@ def refeed(saved,updated,approval=None):
     ensure(fingerprint(root)==sha,"原图已变化")
     store(project.folder,"drawing.json",updated)
     store(project.folder,"proposal.json",change)
-    with project.opened():
-        result = invoke(project,"refeed",ids=receipt["ids"],fields=fields,before=before,after=after)
-        ensure(result==receipt,"图页或器件身份被改动")
+    if foreground:
+        from .visual import perform
+        action = ("调整供电连接","refeed",dict(fields=fields,before=before,after=after))
+        project,result = perform(project,updated,[action],receipt)
+    else:
+        with project.opened():
+            result = invoke(project,"refeed",ids=receipt["ids"],fields=fields,before=before,after=after)
+    ensure(result==receipt,"图页或器件身份被改动")
     store(project.folder,"receipt.json",result)
     return reopen(project,updated,result,version,retained=retained,expected=expected,sources=[(root,sha)])

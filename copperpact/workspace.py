@@ -57,9 +57,15 @@ def fingerprint(folder, *, pages=1):
 
 def clone(folder, expected):
     data = files_of(folder)
+    return restore(data, expected)
+
+
+def restore(data, expected):
+    """Reopen a snapshot taken by files_of in a fresh directory only."""
     require(digest({k:sha256(v).hexdigest() for k,v in data.items()}) == expected, "工程已变化")
     project = Project(drawing=True)
     for name, raw in data.items():
+        require(not Path(name).anchor and ".." not in Path(name).parts and ":" not in name, "副本路径无效")
         target = project.path.parent / name
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("xb") as f:
