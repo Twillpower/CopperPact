@@ -25,14 +25,16 @@ def branch(s,vin):
 
 def budget(s,c,runs):
     # Bound the steady branch by its calculated and simulated inductor peaks.
-    # In the coupled test C already loads VIN. Keep the independent PWM
-    # peak as a floor without adding C twice to the measured source current.
+    # In the coupled test C already loads VIN. Compare the observed peak
+    # with a conservative sum of residual draw and independent PWM peak.
     high = max(max(r["peak_ma"]*1000,ceil(max(x["peak"] for x in r["iterations"][-1]["cases"])*1e6))
                for r in runs)
     low = max(r["input_ua"] for r in runs)
     ab_peak = ceil(-min(r["imax"] for r in c["joint"])*1e6)
     if "dcr_mohm" in c.get("buck",{}):
         mean = max(ceil(-min(r["ibus"] for r in c["joint"])*1e6),low)
+        if "step_pct" in s:
+            high = max(high,ceil(max(r["cpeak"] for r in c["joint"])*1e6))
         peak = max(ab_peak,ceil(-min(r["restmin"] for r in c["joint"])*1e6)+high)
         ensure(max(mean,peak)<=s["available_ma"]*1000,"三路合计电流预算不足")
         return dict(input_ua=mean,peak_ua=peak)
@@ -73,6 +75,7 @@ def verify(s,c,items,*,legacy=False):
     ensure(legacy or chip.get("startup_us")==800 and chip["pages"].get("startup")==4,
            "缺少 DBV 软启动依据")
     if not legacy or "dcr_mohm" in proof:
+        ensure(("step_pct" in s)==("vendor" in proof),"阶跃试验与降压模型不一致")
         ensure(proof.get("dcr_mohm")==items["coil"]["dcr_mohm"] and
                chip["uh"]==items["coil"]["uh"] and
                all(r["cpeak"]*1000<=min(items["coil"]["isat_ma"],items["coil"]["rated_ma"])
@@ -116,7 +119,8 @@ def layout(plan,shapes,codes):
     plan["sections"].append(["同步降压", [["stepdown","coil","third"],["filterin","high","low","filterout"]]])
 
 
-def summary(c,items,limit):
+def summary(c,items,limit,pct=None):
+    from .load_step import summary as steps
     proof = c["buck"]
     runs = proof["runs"]
     worst = max(r["iterations"][-1]["ripple_mv"] for r in runs)
@@ -127,9 +131,9 @@ def summary(c,items,limit):
     return (f"\nA 纹波余量 {margin:.1f}%（设计目标 {RESERVE}%"
             + ("，余量偏小，请复核" if margin<RESERVE else "") + "）。"
             f"三路共源最低 {min(r['busmin'] for r in joint):.3f} V，"
-            f"C 平均模型最低稳态 {min(r['cmin'] for r in joint):.3f} V。"
+            f"C {'原厂适配模型' if pct else '平均模型'}最低稳态 {min(r['cmin'] for r in joint):.3f} V。"
             f"\nC 路 {items['stepdown']['mpn']} · TI {proof['chip']['edition']} 表 4。"
             f"R3/R4 {runs[0]['upper']}/{runs[0]['lower']} Ω，L2 {items['coil']['uh']} µH，"
             f"C7 {proof['cout_nf']/1000:g} µF。简化 PWM 两端点及降额最差纹波 {worst:.2f} mV，"
             f"导通损耗估算最低效率 {efficiency:.1f}%。峰值预算 {c['peak_ua']/1000:g} mA。"
-            "C 路仅做典型软启和简化控制，不代表实际开关尖峰。")
+            + (steps(joint,pct) if pct else "C 路仅做典型软启和简化控制，不代表实际开关尖峰。"))

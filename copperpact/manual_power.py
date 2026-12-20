@@ -25,7 +25,11 @@ def restore_marks(chat,job,obs,folder,source):
         return
     guard = saved_guard(folder,obs)
     by_ref = {p["ref"]:p["primitive"] for p in obs["parts"]}
-    protected = set(job.get("retained_refs",[]))
+    protected = protected_refs(job)
+    if job.get("retained_wires"):
+        live = {w["id"]:digest(edges(w["line"])) for w in obs["wires"]}
+        ensure(all(live.get(key)==entry["geometry"] for key,entry in job["retained_wires"].items()),
+               "恢复的手调导线与原生几何不符")
     ensure(protected<=by_ref.keys(),"手调对象与实际位号不符")
     for p in job["parts"].values():
         x,y = p["at"]
@@ -129,7 +133,7 @@ def wire_defaults(owner,source,group):
     if old.get("groupId")=="" and "groupId" not in new:
         new["groupId"] = ""
         changed.append("空分组")
-    added = group.keys()-source.keys()
+    added = {k for k in group.keys()-source.keys() if group[k][0]["type"]!="LINE"}
     if added:
         ensure(len(added)==1 and not any(row.get("key")=="Relevance" for _,row in source.values()),
                "导线子项重复或增加")
@@ -143,19 +147,46 @@ def wire_defaults(owner,source,group):
     return changed
 
 
-def line_geometry(group):
+def protected_refs(job):
+    touched = set(job.get("retained_refs",[]))
+    for saved in job.get("retained_wires",{}).values():
+        touched.update(saved["refs"])
+    return touched
+
+
+def line_geometry(group,owner):
     lines,other = [],{}
+    styles = {}
     for ident,(head,row) in group.items():
         if head["type"]!="LINE":
             other[ident] = (head,row)
             continue
         style = dict(row)
+        ensure(head==dict(type="LINE",id=ident) and style.get("lineGroup")==owner,
+               "线段身份或所属线组不符")
         for key in ("startX","startY","endX","endY"):
             v = style.pop(key)
             ensure(type(v) in (float,int) and math.isfinite(v) and v%5==0,"线段不在网格")
             lines.append(v)
-        other[ident] = (head,style)
-    return lines,other
+        styles[ident] = digest(style)
+    ensure(lines,"线组已清空")
+    return lines,other,styles
+
+
+def wire_change(owner,before,after,original):
+    # LCEDA may split one segment into three and regenerate their child IDs.
+    # Only an unambiguous single style can be carried to those new children.
+    a,left,old = line_geometry(before,owner)
+    group = deepcopy(after)
+    defaults = wire_defaults(owner,before,group)
+    b,right,new = line_geometry(group,owner)
+    ensure(digest(left)==digest(right) and edges(a)==edges(original) and edges(a)!=edges(b),
+           "导线主对象、网标变化或几何未改变")
+    if old!=new:
+        ensure(old.keys()!=new.keys() and len(set(old.values())|set(new.values()))==1,
+               "线段样式或锁定发生变化")
+        defaults.append(f"重建线段，{len(old)} 段 → {len(new)} 段")
+    return a,b,defaults
 
 
 def project_edits(job,obs,before,after,locked):
@@ -181,27 +212,27 @@ def project_edits(job,obs,before,after,locked):
         dx,dy = (b-a for a,b in zip(m["old"],m["at"]))
         p["at"] = parts[ref]["at"] = m["at"]
         p["points"] = [[x+dx,y+dy] for x,y in p["points"]]
-    pins = {tuple(pt):p["ref"] for p in obs["parts"] for pt in p["points"]}
+    pins = {tuple(pt):(p["ref"],i) for p in obs["parts"] for i,pt in enumerate(p["points"],1)}
+    retained = result.setdefault("retained_wires",{})
     for owner,w in wires.items():
         if digest(before[owner])==digest(after[owner]):
             continue
-        a,left = line_geometry(before[owner])
-        group = deepcopy(after[owner])
-        defaults = wire_defaults(owner,before[owner],group)
-        b,right = line_geometry(group)
-        ensure(owner not in locked and digest(left)==digest(right) and
-               edges(a)==edges(w["line"]) and edges(a)!=edges(b),"导线身份、锁定或样式变化")
+        ensure(owner not in locked,"导线已锁定")
+        a,b,defaults = wire_change(owner,before[owner],after[owner],w["line"])
         touched = {pins[p] for pair in edges(a) for p in pair if p in pins}
         ensure(touched,"导线无可追溯的器件端点")
         w["line"] = b
-        for ref in sorted(touched):
-            moves.append(dict(ref=ref,key="导线",old=a,at=b,defaults=defaults))
+        attached = sorted({ref for ref,i in touched})
+        retained[owner] = dict(refs=attached,geometry=digest(edges(b)))
+        points = "、".join(f"{ref}.{i}" for ref,i in sorted(touched))
+        moves.append(dict(ref=points,key="导线 "+w["net"],old=a,at=b,defaults=defaults,wire=owner))
     ensure(moves,"未发现已保存的位置调整")
-    affected = check_saved(sheet_content(obs),sheet_content(expected))
+    affected = check_saved(sheet_content(obs),sheet_content(expected),allow_junctions=True)
     ensure(not affected.intersection(locked),"涉及锁定器件或导线")
     # Keep this veto bound to the verified job across engine restarts and
     # subsequent electrical revisions, even when relative label offsets match.
-    result["retained_refs"] = sorted(set(job.get("retained_refs",[])) | {m["ref"] for m in moves})
+    result["retained_refs"] = sorted(set(job.get("retained_refs",[])) |
+                                     {m["ref"] for m in moves if "wire" not in m})
     return result,expected,moves
 
 
@@ -234,7 +265,7 @@ def prepare(chat,kind,*,render=False):
         target,expected,changes = reviewed(root,folder,job,obs)
         ensure(fingerprint(folder)==current,"核对期间手工副本发生变化")
         change.update(source=folder.name,current=current,moves=changes,target=digest(target),
-                      retained_refs=target["retained_refs"],
+                      retained_refs=target["retained_refs"],retained_wires=target["retained_wires"],
                       geometry=digest(normalized(sheet_content(expected))))
         if render:
             from .assistant import preview_sheet
@@ -312,14 +343,14 @@ def execute(chat,approval):
     store(project.folder,"receipt.json",receipt)
     store(project.folder,"manual.json",change)
     project.verify_visible = True
-    target = dict(deepcopy(job),retained_refs=change["retained_refs"])
+    target = dict(deepcopy(job),retained_refs=change["retained_refs"],retained_wires=change["retained_wires"])
     report = reopen(project,target,receipt,version,capture=True,retained=retained,
                     sources=[(root,sha),(folder,change["current"])])
     ensure(report["consistent"] and report["observation_identity"]=="matched","手工图页核验失败")
     actual,now,ids,_ = snapshot(project.folder)
     ensure(digest(actual)==change["target"] and ids==receipt and
            digest(normalized(sheet_content(now)))==change["geometry"],"手工版重开结果与预览不符")
-    check_saved(sheet_content(obs),sheet_content(now))
+    check_saved(sheet_content(obs),sheet_content(now),allow_junctions=True)
     guard = saved_guard(project.folder,now)
     protected_edits(page_state(root,obs["page"]),retained,saved_guard(root,obs),guard)
     check_clearance(actual,now,guard)
@@ -328,7 +359,7 @@ def execute(chat,approval):
     chat.view = deepcopy(saved["power_view"])
     chat.view["preview"] = preview_sheet(actual,chat.profile["reference"]["source"],observed=now)
     chat.view["protected_refs"] = sorted(set(saved["power_view"].get("protected_refs",[])) |
-                                         {m["ref"] for m in change["moves"]})
+                                         protected_refs(actual))
     chat.note("已重新核对器件和导线，后续修改将保留手调位置。")
     chat.hand = None
     return report

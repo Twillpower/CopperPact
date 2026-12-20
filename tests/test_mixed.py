@@ -115,7 +115,7 @@ class Markings(unittest.TestCase):
                    wires=[dict(id="w",line=[30,50,50,50],net="VA")])
         source = {"p":{"p":(dict(type="COMPONENT"),dict(x=60,y=50))},
                   "w":{"w":(dict(type="WIRE"),dict(locked=False)),
-                       "l":(dict(type="LINE"),dict(lineGroup="w",startX=30,startY=50,endX=50,endY=50))}}
+                       "l":(dict(type="LINE",id="l"),dict(lineGroup="w",startX=30,startY=50,endX=50,endY=50))}}
         target = deepcopy(source)
         target["p"]["p"][1]["x"] = 75
         target["w"]["l"][1]["endX"] = 65

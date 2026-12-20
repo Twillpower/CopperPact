@@ -139,15 +139,23 @@ def send(chat, text, model):
         plan(chat,spec,proposal)
         return
     if chat.dual:
+        timing = "按输入 300 µs 上升、800～900 µs 加载进行 A/B 联合仿真。"
         extra = (f"\nC 路从输入同步降压至 {spec['third_mv']} mV / {spec['third_ma']} mA，"
                  f"纹波 ≤ {spec['third_ripple']} mV，效率目标 {spec['third_eff']}%。"
                  "三路共源 0.1 Ω，C 路平均模型软启动 800 µs，1100～1200 µs 加载。"
                  "另做简化 PWM 及降额筛查。" if spec.get("mixed") else "")
+        if "step_pct" in spec:
+            pct = spec["step_pct"]
+            timing = "共源 0.1 Ω，输入 300 µs 上升。"
+            extra = (f"\nC 路同步降压 {spec['third_mv']} mV / {spec['third_ma']} mA，"
+                     f"纹波 ≤ {spec['third_ripple']} mV，效率目标 {spec['third_eff']}%。"
+                     f"按三路额定负载 {pct}% → 满载 → {pct}% 同步阶跃，边沿各 20 µs。"
+                     "联合使用 TI 宏模型，Buck 内部逻辑电阻作数值适配。加载、卸载和恢复按稳态容差筛查。")
         chat.note("Codex 提案 · "+proposal["summary"]+
                   f"\nA {spec['out_mv']} mV / {spec['load_ma']} mA，B {spec['aux_mv']} mV / {spec['aux_ma']} mA。"
                   f"输入 {spec['in_mv']}～{spec['max_mv']} mV，稳态 ±{spec['tolerance_pct']}%，"
                   f"A 纹波 ≤ {spec['ripple_mv']} mV。将查库、核对 TI 手册并用原厂模型比较直供和级联，"
-                  "按输入 300 µs 上升、800～900 µs 加载进行 A/B 联合仿真。"+extra)
+                  +timing+extra)
         return
     if chat.converter:
         chat.note("Codex 提案 · "+proposal["summary"]+"\n"+why+
@@ -189,8 +197,9 @@ def preview(chat):
         from .revision import snapshot
         original,observed,_,sha = snapshot(prior["folder"])
         ensure(sha==prior["sha256"] and digest(original)==prior["job_sha256"],"原图已变更")
-        if "retained_refs" in original:
-            job["retained_refs"] = original["retained_refs"]
+        for field in ("retained_refs","retained_wires"):
+            if field in original:
+                job[field] = original[field]
         for key,p in job["parts"].items():
             old_part = original["parts"].get(key)
             ensure(old_part and p["ref"]==old_part["ref"],"器件身份不符")
@@ -218,6 +227,8 @@ def preview(chat):
         if prior["power_view"].get("protected_refs"):
             chat.view["protected_refs"] = prior["power_view"]["protected_refs"]
             chat.view["edit"] += " 保留手调位置 "+ "、".join(chat.view["protected_refs"])+"。"
+        if job.get("retained_wires"):
+            chat.view["edit"] += f" 原样保留 {len(job['retained_wires'])} 组手调导线。"
     chat.job = job
     chat.profile["reference"] = reference
     selected = selection(study)

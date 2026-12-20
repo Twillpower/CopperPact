@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from .sheet import ensure
 from .spice import executable, _number, _run
 from .ti_power import MODELS
+from . import load_step
 
 WINDOW = "from=1.3m to=1.6m"
 
@@ -58,6 +59,12 @@ def circuit(s,c,names,vin,step=100):
     # Compare two windows after the last load ramp. Preserve dual-rail decks.
     stop,early = ("1.9m","from=1.45m to=1.6m") if "buck" in c else ("1.6m","from=1.1m to=1.3m")
     window = "from=1.6m to=1.9m" if "buck" in c else WINDOW
+    pulsed = "step_pct" in s
+    if pulsed:
+        ensure(s.get("mixed") and "buck" in c,"同步阶跃要求三路电源")
+        stop = "2.16m"
+    def load(key):
+        return load_step.profile(s,key) if pulsed else f"pwl(0 0 800u 0 900u {n(s[key])}m)"
     ensure(names=={"boost":"TPS61040_TRANS","ldo":f"TLV755{s['aux_mv']//100}P_TRANS"}
            and names["ldo"][:-6] in MODELS, "联合仿真模型与目标规格不符")
     # Separate wrapper scopes isolate macro-internal names. C3 is a real branch
@@ -87,8 +94,8 @@ Ric feed ic 0.02
 C3 ic 0 {n(c['local_nf'])}n
 Roc ana oc 0.02
 C4 oc 0 {n(c['local_nf'])}n
-Iload out 0 pwl(0 0 800u 0 900u {n(s['load_ma'])}m)
-Iana ana 0 pwl(0 0 800u 0 900u {n(s['aux_ma'])}m)
+Iload out 0 {load('load_ma')}
+Iana ana 0 {load('aux_ma')}
 C1 vin 0 {n(c['cin_nf'])}n
 Vin vs 0 pwl(0 0 300u {n(vin)})
 Rsrc vs vin 0.1
@@ -103,7 +110,7 @@ Rsrc vs vin 0.1
 """
     rails = [("a","out","out_mv"),("b","ana","aux_mv")]
     if "buck" in c:
-        netlist += averaged(s,c["buck"])
+        netlist += load_step.branch(s,c["buck"]) if pulsed else averaged(s,c["buck"])
         rails.append(("c","vc","third_mv"))
     for key,net,field in rails:
         netlist += f""".meas tran {key}early avg v({net}) {early}
@@ -114,13 +121,17 @@ Rsrc vs vin 0.1
 .meas tran {key}start max v({net})
 .meas tran {key}rise when v({net})={n(s[field]*0.0009)} rise=1
 """
+        if pulsed:
+            netlist += load_step.windows(key,net)
     return netlist+".end\n"
 
 
-def measurements(log,triple=False):
+def measurements(log,triple=False,pulsed=False):
     names = ["peak","imax","ibus","feedmin","feedmax"]
     if triple:
         names.extend(["cpeak","busmin","restmin"])
+    if pulsed:
+        names.extend(load_step.metrics())
     rails = "abc" if triple else "ab"
     names.extend(k+x for k in rails for x in ("early","mean","min","max","pp","start","rise"))
     result = {}
@@ -150,28 +161,48 @@ def simulate(path,s,c,data,libs,vin,step=100):
     with TemporaryDirectory(prefix="copperpact-joint-") as tmp:
         version = re.search(r"\bngspice-([\d.]+)",_run(exe,["-n","--version"],tmp))
         ensure(version,"无法核实仿真器版本")
+        pulsed = "step_pct" in s
+        if pulsed:
+            ensure(version[1]=="47" and sha256(libs.get("buck",b"")).hexdigest()==load_step.RUNTIME,
+                   "原厂降压模型或 ngspice 版本不符")
+            (Path(tmp)/"buck.lib").write_bytes(libs["buck"])
         for key,info in models.items():
             ensure(sha256(libs[key]).hexdigest()==info["runtime"],"联合模型校验失败")
             (Path(tmp)/(key+".lib")).write_bytes(libs[key])
         (Path(tmp)/"joint.cir").write_bytes(deck.encode("ascii"))
-        log = _run(exe,["-n","-D","ngbehavior=ps","-b","joint.cir"],tmp,timeout=135)
-        result = measurements(log,"buck" in c)
+        log = _run(exe,["-n","-D","ngbehavior=ps","-b","joint.cir"],tmp,timeout=1800 if pulsed else 135)
+        result = measurements(log,"buck" in c,pulsed)
     return dict(result,vin=vin,step_ns=step,version=version[1],deck=deck,
                 sha256=sha256(deck.encode("ascii")).hexdigest(),
-                models={k:v["runtime"] for k,v in models.items()})
+                models=origins(s,data))
+
+
+def origins(s,data):
+    hashes = {k:data[k]["model"]["runtime"] for k in ("boost","ldo")}
+    if "step_pct" in s:
+        hashes["buck"] = load_step.RUNTIME
+    return hashes
 
 
 def check(s,c,data,runs):
+    if "step_pct" in s:
+        ensure(s.get("mixed") and c.get("buck",{}).get("vendor")==load_step.MODEL,
+               "缺少匹配的降压阶跃模型记录")
     ensure([r["vin"] for r in runs]==sorted({s["in_mv"]/1000,s["max_mv"]/1000}),"输入端点不完整")
     rails = dict(a="out_mv",b="aux_mv")
     if "buck" in c:
         rails["c"] = "third_mv"
     for r in runs:
+        if "step_pct" in s:
+            load_step.verify(s,r,data["ldo"]["drop_mv"])
         check_window(r,rails)
         if "c" in rails:
             chip = c["buck"]["chip"]
+            # With a switching branch, Vsense includes C6. C6 can supply
+            # the other branches during a pulse. Bound that residual separately.
+            lower = -s["available_ma"]/1000 if "step_pct" in s else r["imax"]
             ensure(chip["vin_mv"][0]<=r["busmin"]*1000<=r["vin"]*1000 and
-                   r["imax"]<=r["restmin"]<0 and 0<r["cpeak"]*1000<=chip["max_ma"] and
+                   lower<=r["restmin"]<0 and 0<r["cpeak"]*1000<=chip["max_ma"] and
                    -r["ibus"]*r["vin"]*1e6>=sum(s[v]*s[i] for v,i in
                        (("out_mv","load_ma"),("aux_mv","aux_ma"),("third_mv","third_ma")))
                    *(1-s["tolerance_pct"]/100),"三路输入压降、电流或功率不合理")
@@ -189,7 +220,7 @@ def check(s,c,data,runs):
                f"仿真输入峰值 {-r['imax']*1000:.1f} mA，超过可用 {s['available_ma']} mA")
         ensure(r["app"]*1000<=s["ripple_mv"],f"联合仿真纹波 {r['app']*1000:.2f} mV 超限")
         ensure(r["sha256"]==sha256(r["deck"].encode("ascii")).hexdigest() and
-               r["models"]=={k:data[k]["model"]["runtime"] for k in ("boost","ldo")} and
+               r["models"]==origins(s,data) and
                r["deck"]==circuit(s,c,{k:data[k]["model"]["name"] for k in ("boost","ldo")},
                                   r["vin"],r["step_ns"]),"联合网表与选型或接线不符")
 

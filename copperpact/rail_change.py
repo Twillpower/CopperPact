@@ -102,9 +102,15 @@ def refeed(saved,updated,approval=None, *, foreground=False):
     ensure(sha==saved["sha256"] and digest(old)==saved["job_sha256"] and
            not design_check(updated),"源图或提案已变化")
     before,after,pins = targets(old,updated)
+    if old.get("retained_wires"):
+        live = {w["id"]:digest(edges(w["line"])) for w in obs["wires"]}
+        ensure(all(live.get(key)==entry["geometry"] for key,entry in old["retained_wires"].items()),
+               "改接前手调导线与原生几何不符")
     groups = page(root,obs["page"])
     expected = deepcopy(sheet_content(obs))
     fields,protected = edits(groups,obs,expected,before,after,pins)
+    ensure(not protected.intersection(old.get("retained_wires",{})),
+           "目标供电导线已有手调，停止改接")
     guard = saved_guard(root,obs)
     check_writable(guard,protected)
     # Compare all groups, including target labels, to the precomputed payload.

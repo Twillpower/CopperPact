@@ -68,6 +68,10 @@ def research(spec,simulator,folder,prior=None):
         calc = tune(spec,data,libs,simulator,prior)
         if spec.get("mixed"):
             mixed.research(project,spec,calc,items,simulator,folder,prior)
+            if "step_pct" in spec:
+                from . import load_step
+                libs["buck"] = load_step.vendor(folder)
+                calc["buck"]["vendor"] = dict(load_step.MODEL)
         joint.validate(simulator,spec,calc,data,libs)
         if spec.get("mixed"):
             calc.update(mixed.budget(spec,calc,calc["buck"]["runs"]))
@@ -183,4 +187,4 @@ def summary(study):
             f"\n联合启动及带载复核，A 最差纹波 {max(x['app'] for x in c['joint'])*1000:.2f} mV，"
             f"B {c['joint'][0]['bmean']:.3f} V，{rails}输入峰值 {max(-r['imax'] for r in c['joint'])*1000:.2f} mA。"
             "仅覆盖指定上升时间，降额、热和实板仍需复核。"
-            + (mixed.summary(c,items,study["spec"]["ripple_mv"]) if coupled else ""))
+            + (mixed.summary(c,items,study["spec"]["ripple_mv"],study["spec"].get("step_pct")) if coupled else ""))

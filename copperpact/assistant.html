@@ -267,10 +267,13 @@ function review(s) {
   const power = s.kind === "power";
   const switching = power && !!spec.topology;
   facts(card, power ? [
-    [spec.modular ? "A 路负载" : switching ? "恒定负载" : "负载上限",spec.load_ma+" mA"],["环境温度",spec.ambient_c+" ℃"],
+    [spec.modular || spec.dual ? "A 路负载" : switching ? "恒定负载" : "负载上限",spec.load_ma+" mA"],["环境温度",spec.ambient_c+" ℃"],
     ...(spec.modular ? [["B 路负载",spec.aux_ma+" mA"],["共用使能","高有效 · 10 kΩ 上拉"]] :
       spec.dual ? [["B 路负载",spec.aux_ma+" mA"],["A 路纹波上限",spec.ripple_mv+" mV"]] :
       switching ? [["效率目标",spec.efficiency_pct+"%"],["纹波上限",spec.ripple_mv+" mV"]] : []),
+    ...(spec.mixed ? [["C 路负载",spec.third_ma+" mA"],["C 路纹波上限",spec.third_ripple+" mV"],
+      ["C 路效率目标",spec.third_eff+"%"]] : []),
+    ...(spec.step_pct ? [["同步阶跃",spec.step_pct+"% → 100% → "+spec.step_pct+"% · 20 µs"]] : []),
     ["输出容差","±"+spec.tolerance_pct+"%"],
     [spec.modular ? "输入峰值 / 可用" : "输入 / 可用",s.rail.allocated_ma+" / "+spec.available_ma+" mA"],
     ["方案",Object.values(s.selected).join(" · ")],
@@ -328,12 +331,26 @@ function review(s) {
       sweep("C2 "+t.cout_nf/1000+" µF · "+(t.passed ? "通过标称筛查" : "输出越界，重新选容"),t.cases);
     if (d.feed==="VHI") sweep("B 路按升压纹波上下界复核",d.linear);
     if (d.joint) {
-      el(sim,"h2","两路联合启动与加载");
-      el(sim,"small","输入在 300 µs 内升至目标值。800～900 µs 加至额定负载。");
+      const triple = !!d.buck?.dcr_mohm;
+      const rails = triple ? ["a","b","c"] : ["a","b"];
+      el(sim,"h2",spec.step_pct ? "三路联合负载阶跃" : triple ? "三路联合启动" : "两路联合启动与加载");
+      el(sim,"small","输入在 300 µs 内升至目标值。"+(spec.step_pct ?
+        "1.32 ms 增载，1.90 ms 卸载。三路均使用 TI 模型，C 路内部逻辑门已适配。" :
+        triple ? "A/B 在 800～900 µs 加载。C 路使用平均模型，1100～1200 µs 加载。" :
+        "800～900 µs 加至额定负载。"));
       for (const r of d.joint) {
         el(sim,"p",r.vin.toFixed(3)+" V 输入 · 峰值 "+(-1000*r.imax).toFixed(1)+" mA");
-        facts(sim,["a","b"].map(k=>[k.toUpperCase()+" 路",r[k+"mean"].toFixed(4)+" V · "+
+        facts(sim,rails.map(k=>[k.toUpperCase()+" 路",r[k+"mean"].toFixed(4)+" V · "+
           (1000*r[k+"pp"]).toFixed(3)+" mVpp · "+(1e6*r[k+"rise"]).toFixed(1)+" µs 达目标的 90%"]));
+        if (spec.step_pct) {
+          for (const [phase,caption] of [["up","增载"],["down","卸载"]]) {
+            facts(sim,rails.map(k=>[k.toUpperCase()+" 路"+caption,
+              r[k+phase+"min"].toFixed(4)+"～"+r[k+phase+"max"].toFixed(4)+" V"]));
+          }
+          facts(sim,rails.map(k=>[k.toUpperCase()+" 路恢复",
+            r[k+"preavg"].toFixed(4)+" → "+r[k+"postavg"].toFixed(4)+" V"]));
+          el(sim,"small","恢复值为卸载结束后 170～240 µs 的均值。");
+        }
         el(sim,"small","ngspice "+r.version+" · "+r.sha256);
       }
       el(sim,"small","仅标称模型，未验证其他上升时间、热和元件容差。");
@@ -349,6 +366,17 @@ function review(s) {
       el(evidence,"small","PDF SHA-256 · "+m.sha256);
       el(evidence,"code",m.model.url);
       el(evidence,"small",m.model.name+" · "+m.model.normalization+" · "+m.model.runtime);
+    }
+    if (d.buck) {
+      const b = d.buck;
+      el(evidence,"h2",s.study.selected.stepdown.mpn+" · "+b.chip.edition);
+      el(evidence,"code",b.chip.url);
+      el(evidence,"small","PDF SHA-256 · "+b.chip.sha256);
+      if (b.vendor) {
+        el(evidence,"code",b.vendor.url);
+        el(evidence,"small",b.vendor.name+" · "+b.vendor.ports+" · "+b.vendor.adapter);
+        el(evidence,"small","运行模型 SHA-256 · "+b.vendor.runtime);
+      }
     }
     el(evidence,"p","VFB × (1 + R1/R2) ≈ "+d.nominal_mv+" mV。L1 "+d.uh+" µH，C5 "+d.ff_pf+" pF。");
   } else if (switching && s.study) {

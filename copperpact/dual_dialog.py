@@ -38,7 +38,10 @@ def screen(s):
            f"TLV755{s['aux_mv']//100}P" in MODELS,"需要 A 全程升压，B 为已审核的固定 LDO 电压")
     ensure(s["ambient_c"]==25 and 1<=s["tolerance_pct"]<=10 and 0<s["ripple_mv"]<=200
            and min(s["load_ma"],s["aux_ma"])>0 and s["load_ma"]+s["aux_ma"]<=40,
-           "仅支持 25 ℃ 小电流恒载，两路合计不超过 40 mA，容差 1～10%，纹波不超过 200 mV")
+           "仅支持 25 ℃ 小电流输出，两路合计不超过 40 mA，容差 1～10%，纹波不超过 200 mV")
+    if "step_pct" in s:
+        ensure(s.get("mixed") and type(s["step_pct"]) is int and 10<=s["step_pct"]<=90,
+               "同步阶跃要求三路并指定 10%～90% 起始负载")
     ensure(s["available_ma"]>=450,"输入供电能力需覆盖开关限流峰值，另请复核启动浪涌")
     if s.get("mixed"):
         from .mixed import branch
@@ -81,7 +84,7 @@ def interpret(turns,q,old=None):
         return s
     text = units("，".join(turns))
     ensure(not re.search(r"负压|隔离|反相|交流|充电|保护|时序|可调|脉冲|禁止|不得|不要|电池|动态|串口|四路|升降压|独立使能|指定型号",text,re.I)
-           and (mixed or not re.search(r"效率|Buck",text,re.I)), "仅支持共地常开恒载升压、固定 LDO 和可选同步降压")
+           and (mixed or not re.search(r"效率|Buck",text,re.I)), "仅支持共地常开升压、固定 LDO 和可选同步降压")
     rules = dict(in_mv=(r"(?:输入(?:电压)?(?:最低|下限)|最低输入电压)","m?V","输入最低"),
                  max_mv=(r"(?:输入(?:电压)?(?:最高|上限)|最高输入电压)","m?V","输入最高"),
                  available_ma=(r"(?:可用电流|供电能力|电流上限)","m?A","输入可用电流"),
@@ -117,8 +120,21 @@ def interpret(turns,q,old=None):
             ensure(type(pair) is list and len(pair)==2 and all(n in NODES for n in pair),"C 路外围定义无效")
             legs[key] = sorted(pair,key=NODES.index)
         s.update(mixed=True,topology="Boost + LDO + Buck",third_links=legs)
-    ensure(not re.search(r"\d",re.sub(r"3路","三路","".join(remaining)) if mixed else "".join(remaining)) and re.search("恒定负载|恒载|负载恒定",text),
-           "存在未归属的工程数值，或未明确恒定负载")
+    steady = re.search("恒定负载|恒载|负载恒定",text)
+    if re.search(r"阶跃|满载|半载|卸载|变载",text):
+        pattern = (r"(?:三|3)路(?:负载)?(?:同步|同时)(?:做|进行)?(?:负载)?(?:阶跃)?[，,：:]?(?:从|由)?"
+                   r"(\d{1,2})[%％](?:升至|升到|到|→)(?:满载|100[%％])[，,]?(?:再)?"
+                   r"(?:降回|回到|降至|→)(\d{1,2})[%％]")
+        compact = re.sub(r"\s","","".join(remaining)).replace("半载","50%")
+        matches = re.findall(pattern,compact)
+        rest = re.sub(pattern,"",compact)
+        ensure(mixed and not steady and len(matches)==1 and matches[0][0]==matches[0][1] and
+               not re.search("阶跃|满载|卸载|变载|异步|错开|不同步|分时",rest),
+               "请说明三路同步阶跃从起始百分比升至满载再降回相同百分比")
+        s["step_pct"] = int(matches[0][0])
+        remaining = rest
+    ensure(not re.search(r"\d",re.sub(r"3路","三路","".join(remaining)) if mixed else "".join(remaining))
+           and (steady or "step_pct" in s),"存在未归属的工程数值，或未明确恒载或三路同步阶跃")
     ensure(q["mode"]=="design" and all(type(q[k]) is int and q[k]==s[k]
            for k in ("in_mv","max_mv","out_mv","aux_mv")),"双路电压提案和原话不符")
     screen(s)
@@ -144,6 +160,7 @@ def design(turns,old):
     if is_mixed(turns,old):
         contract = mixed_schema()
         prompt = PROMPT.replace("双路","三路").replace("用户数组\n","""另有 C 路从原始输入同步降压，third 取 Buck，third_mv 填输出毫伏。要求明确 C 路负载、效率目标和纹波。
+可支持三路同步负载阶跃，给出的各路电流作为满载，工具从原话读取起始百分比并使用厂商模型复核。
 推导 C 路 inductor 电感、upper 上臂、lower 下臂、cin 输入电容、cout 输出电容的端点。
 仅用 C 路局部网络 VIN、SW、VOUT、FB、GND，每个元件两个端点。修改 A 或输入时 third 为 keep，
 third_mv 填 0，五项网络数组均留空。其余改图规则相同。用户数组
