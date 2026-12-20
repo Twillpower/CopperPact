@@ -77,11 +77,14 @@ def calculate(spec, chip, coil):
                 input_ua=ceil(vmax*load*100000/(vin*spec["efficiency_pct"])))
 
 
-def tune(spec, chip, coil, simulator, evaluate=simulate):
+def tune(spec, chip, coil, simulator, evaluate=simulate, *, fixed_nf=None):
     calc = calculate(spec,chip,coil)
     ensure(calc["input_ua"]<=spec["available_ma"]*1000,"最大输出角点下输入电流预算不足")
     # Table 4, 2.2 uH row. Only single-capacitor combinations are supported.
     candidates = [10000,22000] if calc["nominal_mv"]>=1800 else [22000]
+    if fixed_nf is not None:
+        ensure(fixed_nf in candidates,"指定输出电容不在已审核范围")
+        candidates = [fixed_nf]
     history = []
     for nf in candidates:
         calc["cout_nf"] = nf

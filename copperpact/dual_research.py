@@ -7,15 +7,18 @@ from .converter_research import ceramic, resistor
 from .datasheets import check_connectors
 from .dual_dialog import screen
 from .dual_spice import feedback, tune
-from . import joint
+from . import joint, mixed
 from .library import Project, complete, search, symbol_shapes
 from .power_research import connectors, matched, passive
 from .sheet import prepare, design_check, ensure
 from .ti_power import consult
 
 
-def ports():
-    return [dict(code=connectors()[0]["code"],ports=[net,"GND"]) for net in ("VIN","VHI","VLO")]
+def ports(spec=None):
+    rails = ["VIN","VHI","VLO"]
+    if spec and spec.get("mixed"):
+        rails.append("VC")
+    return [dict(code=connectors()[0]["code"],ports=[net,"GND"]) for net in rails]
 
 
 def discover(project,s,folder):
@@ -65,6 +68,8 @@ def research(spec,simulator,folder,prior=None):
         calc = tune(spec,data,libs,simulator,prior)
         joint.validate(simulator,spec,calc,data,libs)
         items.update(passives(project,calc))
+        if spec.get("mixed"):
+            mixed.research(project,spec,calc,items,simulator,folder,prior)
         codes = list(dict.fromkeys([p["code"] for p in items.values()]+[ports()[0]["code"]]))
         rows = project.query(codes)
     ensure([r.get("code") for r in rows]==codes and all(map(complete,rows)),"实际器件身份、焊盘或符号缺失")
@@ -75,9 +80,11 @@ def research(spec,simulator,folder,prior=None):
 
 def verify(spec,data,c,items,*,legacy=False):
     screen(spec)
-    if not legacy or "joint" in c:
+    if not legacy or "joint" in c or spec.get("mixed"):
         ensure(c.get("joint"),"缺少双路联合仿真")
         joint.check(spec,c,data,c["joint"])
+    if spec.get("mixed"):
+        mixed.verify(spec,c,items)
     ensure(all(c[k]==v for k,v in feedback(spec,data).items()) and c["iterations"][-1]["passed"]
            and c["iterations"][-1]["cout_nf"]==c["cout_nf"]==items["cout"]["nf"]
            and c["iterations"][-1]["ripple_mv"]<=spec["ripple_mv"]
@@ -89,17 +96,22 @@ def verify(spec,data,c,items,*,legacy=False):
 
 def build(project_id,spec,proposal,provider,items,data,calc,ranking,report):
     verify(spec,data,calc,items)
-    check_connectors([report],ports())
+    check_connectors([report],ports(spec))
     ensure(digest({k:v for k,v in report.items() if k!="sha256"})==report["sha256"],"库报告已变化")
     rows = {r["code"]:r for r in report["rows"]}
     for key,item in items.items():
         ensure(item["code"] in rows and matched(rows[item["code"]],item),"库详情与选型不符 "+key)
     codes = {k:v["code"] for k,v in items.items()}
     codes.update(source=ports()[0]["code"],sink=ports()[1]["code"],aux=ports()[2]["code"])
+    triple = spec.get("mixed")
+    if triple:
+        codes["third"] = ports(spec)[3]["code"]
     ensure(set(codes.values())==rows.keys() and len(rows)==len(report["rows"]),"器件集合不符")
     special = {codes["regulator"]:data["boost"]["pins"],codes["ldo"]:data["ldo"]["pins"],
                codes["diode"]:{"1":"K","2":"A"}}
     bindings = {}
+    if triple:
+        special[codes["stepdown"]] = calc["buck"]["chip"]["pins"]
     for code,row in rows.items():
         pins = dict(row["pins"])
         ensure(pins==special.get(code,{"1":"1","2":"2"}) and len(pins)==len(row["pins"]),
@@ -118,6 +130,9 @@ def build(project_id,spec,proposal,provider,items,data,calc,ranking,report):
                    ("ldoin",feed),("ldoout","VLO"),("lower","FB")):
         links[k] = [rail,"GND"]
     links.update(inductor=["VIN","SW"],upper=["VHI","FB"],ff=["VHI","FB"])
+    if triple:
+        refs.update(stepdown="U3",coil="L2",high="R3",low="R4",filterin="C6",filterout="C7",third="J4")
+        mixed.connect(spec,links,bindings,codes)
     nets,nc = {},[]
     for k,pins in links.items():
         for i,net in enumerate(pins,1):
@@ -127,7 +142,11 @@ def build(project_id,spec,proposal,provider,items,data,calc,ranking,report):
                   regulator=["SW","GND","FB","VIN","VIN"],ldo=[feed,"GND",feed,None,"VLO"],
                   diode=["VHI","SW"],inductor=["VIN","SW"],upper=["VHI","FB"],lower=["FB","GND"],
                   cin=["VIN","GND"],cout=["VHI","GND"],ff=["VHI","FB"],ldoin=[feed,"GND"],ldoout=["VLO","GND"])
-    ensure(links==expect,"升压或线性支路的物理引脚与应用电路不符")
+    if triple:
+        expect.update(stepdown=["VIN","GND","SWC","VIN","FBC"],coil=["SWC","VC"],
+                      high=["VC","FBC"],low=["FBC","GND"],filterin=["VIN","GND"],
+                      filterout=["VC","GND"],third=["VC","GND"])
+    ensure(links==expect,"电源支路的物理引脚与应用电路不符")
     study = dict(spec=spec,provider=provider,manual=data,selected=items,calculation=calc,
                  proposal_sha256=digest(proposal),library=report["sha256"],ranking=ranking)
     source = f"TI {data['boost']['edition']} / {data['ldo']['edition']} · DBV · {digest(study)}"
@@ -138,7 +157,9 @@ def build(project_id,spec,proposal,provider,items,data,calc,ranking,report):
                             ["线性稳压",[["ldoin","ldo","ldoout","aux"]]]],
                   rotation=dict(regulator=180,diode=180),
                   rails={"GND":"AnalogGround","VIN":"Power","VHI":"Power","VLO":"Power"})
-    design = dict(schema="copperpact.sheet.v2",name="双路电源",project_id=project_id,source=digest(study),
+    if triple:
+        mixed.layout(layout,shapes,codes)
+    design = dict(schema="copperpact.sheet.v2",name="三路电源" if triple else "双路电源",project_id=project_id,source=digest(study),
                   parts={k:[refs[k],v] for k,v in codes.items()},nets=nets,nc=nc,layout=layout)
     job = prepare(design,oracle,library,shapes=shapes)
     ensure(not design_check(job),"电源网络与逐脚预期不符")
@@ -153,5 +174,6 @@ def summary(study):
             f"\nTI 分级仿真，C2 / 最差纹波 {trace}。"
             f"R1/R2 {c['upper']}/{c['lower']} Ω，L1 {c['uh']} µH。"
             f"\n联合启动及带载复核，A 最差纹波 {max(x['app'] for x in c['joint'])*1000:.2f} mV，"
-            f"B {c['joint'][0]['bmean']:.3f} V，输入峰值 {c['peak_ua']/1000:g} mA。"
-            "仅覆盖指定上升时间，降额、热和实板仍需复核。")
+            f"B {c['joint'][0]['bmean']:.3f} V，A/B 输入峰值 {max(-r['imax'] for r in c['joint'])*1000:.2f} mA。"
+            "仅覆盖指定上升时间，降额、热和实板仍需复核。"
+            + (mixed.summary(c,items) if study["spec"].get("mixed") else ""))

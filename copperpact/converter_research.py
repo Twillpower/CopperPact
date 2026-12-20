@@ -19,7 +19,7 @@ COILS = {
 COIL_SOURCE = "https://datasheet.lcsc.com/datasheet/pdf/dc27f0913034a1bfb18554ababd47a88.pdf"
 
 
-def discover(project, spec):
+def discover(project, spec, *, read=None):
     rows = search(project,"TLV625")
     matches,excluded = [],[]
     for row in rows:
@@ -44,7 +44,7 @@ def discover(project, spec):
             excluded.append(dict(mpn=name,reason="电流不足或手册版式未审核"))
             continue
         if family not in manuals:
-            pages,source = ti_pages(family)
+            pages,source = (read or ti_pages)(family)
             manuals[family] = dict(manual(pages,family),**source)
         data = manuals[family]
         if name in data["orders"] and data["max_ma"]==round(a*1000):

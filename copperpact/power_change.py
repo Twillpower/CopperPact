@@ -20,12 +20,18 @@ def check_values(folder, study):
     job, obs, receipt, _ = snapshot(folder)
     guard = saved_guard(folder,obs)
     values = {}
-    for key in ("upper","lower"):
+    arms = [("upper","upper"),("lower","lower")]
+    if study.get("spec",{}).get("mixed"):
+        arms.extend([("high","upper"),("low","lower")])
+    for key,leg in arms:
+        calc = study["calculation"]
+        if key!=leg:
+            calc = calc["buck"]["runs"][0]
         part = job["parts"][key]
         ident = receipt["ids"][part["ref"]]
         value = guard["display_names"].get(ident,"")
         found = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([kK]?)(Ω|[Oo]hm)", value.strip())
-        ensure(found and Decimal(found[1])*(1000 if found[2] else 1)==study["calculation"][key] and
+        ensure(found and Decimal(found[1])*(1000 if found[2] else 1)==calc[leg] and
                study["selected"][key]["code"]==part["code"], "重开后反馈物料或标称阻值不符 " + part["ref"])
         values[part["ref"]] = value
     return values
@@ -39,6 +45,7 @@ def replacement(saved, updated, approval=None, *, foreground=False):
     arm = "upper" if "inductor" in old["parts"] else "lower"
     original, target = old["parts"][arm],updated["parts"][arm]
     ref = original["ref"]
+    ensure(ref not in saved.get("power_view",{}).get("protected_refs",[]),"目标反馈电阻已有手工标注，停止替换")
     identity = receipt["ids"][ref]
     old_code, new_code = original["code"], target["code"]
     ensure(old_code!=new_code, "新旧电阻相同，没有可执行的功能变化")

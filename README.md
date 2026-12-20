@@ -10,6 +10,8 @@ CopperPact 算出需要 **48 W**，超出上限 **18 W**，会拒绝这项要求
 
 [首次体验](docs/try.md) · [模块选型与比较](docs/plan.md) · [原理图生成与改版](docs/schematic.md) · [多页原理图](docs/folio.md) · [电气约束复核](docs/electrical.md) · [多页手改保护](docs/folio-guard.md) · [版本记录](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md) · [授权](LICENSING.md)
 
+支持[三路混合电源](docs/assistant.md#三路混合电源)和[保留电源图手工标注](docs/assistant.md#保留电源图手工标注)。可在新副本调整位号、名称的位置，回到对话确认差异，再改接线性稳压支路。
+
 ## Quickstart
 
 在[两路独立稳压](docs/assistant.md#两路独立稳压与功能模块)对话中说明输入范围、两路电压和负载等工作条件。引擎比较已审核系列中的实时料号，核对 TI 产品页、PDF 与 PSpice 模型，通过 ngspice 标称筛查后显示预览。保存重开后，可继续要求增删欠压保护、外部开漏使能和 A 路状态指示灯。每次修改只作用于新副本，保留其余图元。

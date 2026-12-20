@@ -9,6 +9,9 @@ from .sheet import ensure
 
 
 def details(spec):
+    if spec.get("mixed"):
+        base = details(dict(spec,mixed=False))
+        return dict(base,mixed=True,rate_bps="直流 · 三路",target=base["target"]+f" · C {spec['third_mv']/1000:g} V")
     if spec.get("dual") or spec.get("modular"):
         return dict(spec,mv=spec["in_mv"],logic_mv=spec["out_mv"],rate_bps="直流 · 双路",
                     source=f"输入 {spec['in_mv']/1000:g}～{spec['max_mv']/1000:g} V",
@@ -23,6 +26,8 @@ def profile(spec):
         from .module_research import ports
         return dict(name="独立稳压",parameters=spec,connectors=ports(spec))
     from .dual_research import ports
+    if spec.get("mixed"):
+        return dict(name="三路电源",parameters=spec,connectors=ports(spec))
     return dict(name="双路电源" if spec.get("dual") else "直流稳压",parameters=spec,
                 connectors=ports() if spec.get("dual") else connectors())
 
@@ -32,6 +37,8 @@ def selection(study):
     chips = study["selected"]["regulator"]["mpn"]
     if study["spec"].get("dual"):
         chips += " + "+study["selected"]["ldo"]["mpn"]
+    if study["spec"].get("mixed"):
+        chips += " + "+study["selected"]["stepdown"]["mpn"]
     return dict(regulator=chips,upper=f"R1 {calc['upper']} Ω",
                 lower=f"R2 {calc['lower']} Ω",nominal=f"约 {calc['nominal_mv']} mV")
 
@@ -64,6 +71,8 @@ def resume(chat, job, obs, report, study, source):
     chat.view = dict(kind="power",spec=details(spec),study=study,preview=proof,feedback=values,
                      selected=selection(study),rail=dict(allocated_ma=calc["input_ua"]/1000),
                      codes=sorted(p["code"] for p in job["parts"].values()))
+    from .manual_power import restore_marks
+    restore_marks(chat,job,obs,report["folder"],source)
     chat._verified(report,job)
     chat.note("已从本机恢复电源核验版。选择 Codex，指定新输出电压" +
               ("或输入范围" if chat.dual else "") + "后重新查库，只修改副本。")
@@ -81,6 +90,9 @@ def send(chat, text, model):
         chat.view = deepcopy(saved["power_view"])
         chat.job = saved["job"]
         chat.profile = saved["profile"]
+        from .manual_power import plan as hand_plan
+        if hand_plan(chat,text):
+            return
     else:
         chat.view = {}
         chat.profile = None
@@ -127,11 +139,14 @@ def send(chat, text, model):
         plan(chat,spec,proposal)
         return
     if chat.dual:
+        extra = (f"\nC 路从输入同步降压至 {spec['third_mv']} mV / {spec['third_ma']} mA，"
+                 f"纹波 ≤ {spec['third_ripple']} mV，效率目标 {spec['third_eff']}%。"
+                 "C 路独立做简化 PWM 及降额筛查，不含 C 路启动。" if spec.get("mixed") else "")
         chat.note("Codex 提案 · "+proposal["summary"]+
                   f"\nA {spec['out_mv']} mV / {spec['load_ma']} mA，B {spec['aux_mv']} mV / {spec['aux_ma']} mA。"
                   f"输入 {spec['in_mv']}～{spec['max_mv']} mV，稳态 ±{spec['tolerance_pct']}%，"
                   f"A 纹波 ≤ {spec['ripple_mv']} mV。将查库、核对 TI 手册并用原厂模型比较直供和级联，"
-                  "按输入 300 µs 上升、800～900 µs 加载进行联合仿真。")
+                  "按输入 300 µs 上升、800～900 µs 加载进行 A/B 联合仿真。"+extra)
         return
     if chat.converter:
         chat.note("Codex 提案 · "+proposal["summary"]+"\n"+why+
@@ -188,6 +203,9 @@ def preview(chat):
                     f"{calc[arm]} Ω ({change['after']})，原图、其他物料和连线保持不变。")
         chat.pending = change
         chat.view["edit"] = note
+        if prior["power_view"].get("protected_refs"):
+            chat.view["protected_refs"] = prior["power_view"]["protected_refs"]
+            chat.view["edit"] += " 保留手工标注 "+ "、".join(chat.view["protected_refs"])+"。"
     chat.job = job
     chat.profile["reference"] = reference
     selected = selection(study)

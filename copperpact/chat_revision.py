@@ -21,7 +21,7 @@ def baseline(folder):
     ports = connectors() if "calculation" in study else terminals()
     if study["spec"].get("dual"):
         from .dual_research import ports as dual_ports
-        ports = dual_ports()
+        ports = dual_ports(study["spec"])
     if study["spec"].get("modular"):
         from .module_research import ports as module_ports
         ports = module_ports(study["spec"])

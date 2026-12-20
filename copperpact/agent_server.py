@@ -205,6 +205,7 @@ def main():
     parser = argparse.ArgumentParser(description="铜契本地助手，默认禁用模型和 EDA")
     parser.add_argument("--constraints", help="独立准备的工程约束与核对表")
     parser.add_argument("--resume", help="从 runs 下已核验的逻辑或电源模块目录继续改图")
+    parser.add_argument("--manual-copy", help="配合 --resume 指定本机手工标注副本，仍需在对话中核对并确认")
     parser.add_argument("--symbols", action="append", default=[], help="已有的查库报告，可重复")
     parser.add_argument("--eda", action="store_true", help="允许用户在界面分别确认查库和新建工程")
     mode = parser.add_mutually_exclusive_group()
@@ -215,6 +216,8 @@ def main():
     parser.add_argument("--ti-assets", help="双路电源手册和模型原包目录，仍须核对版本和摘要")
     parser.add_argument("--codex-calls", type=int, choices=range(4), default=0, help="本进程模型请求上限")
     args = parser.parse_args()
+    if args.manual_copy and not args.resume:
+        parser.error("--manual-copy 必须同时指定 --resume 原核验版")
     chat = Conversation(profile=read_request(args.constraints)[0] if args.constraints else None,
                         reports=[read_request(name)[0] for name in args.symbols],
                         allow_eda=args.eda, model_calls=args.codex_calls, online=args.datasheets,
@@ -223,6 +226,9 @@ def main():
     if args.resume:
         try:
             chat.resume(args.resume)
+            if args.manual_copy:
+                from .manual_power import resume_copy
+                resume_copy(chat,args.manual_copy)
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             parser.error(f"无法恢复已核验的原理图 · {exc}")
     with server(chat) as http:
