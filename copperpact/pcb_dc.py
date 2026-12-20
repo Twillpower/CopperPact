@@ -78,3 +78,23 @@ def distribution(reference, transfer, feeds, loads):
     _check(isfinite(power) and power >= external)
     return dict(feed_a=amps, drop_mv=drops, peak_mv=max(drops[i] for i in loads),
                 feed_mw=external, plane_mw=power-external, release_allowed=False)
+
+
+def sense_envelope(reference, transfer, feeds, loads, sense):
+    """Bound signed load errors for any split of a fixed total current."""
+    nominal = distribution(reference, transfer, feeds, loads)
+    _check(type(sense) is str and sense in nominal["drop_mv"]
+           and sense not in feeds and sense not in loads)
+
+    def errors(result):
+        v = result["drop_mv"]
+        delta = [v[k] - v[sense] for k in loads]
+        return dict(min_mv=min(delta), max_mv=max(delta), absolute_mv=max(map(abs, delta)))
+
+    total = fsum(loads.values())
+    # All load ports remain observation points even when only one draws current.
+    corners = {k: errors(distribution(reference, transfer, feeds, {k: total}))
+               for k in sorted(loads)}
+    return dict(nominal=errors(nominal), corners=corners, sense=sense,
+                maximum_mv=max(row["absolute_mv"] for row in corners.values()),
+                release_allowed=False)

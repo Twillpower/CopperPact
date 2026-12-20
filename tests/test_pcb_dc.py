@@ -1,6 +1,6 @@
 import unittest
 
-from copperpact.pcb_dc import distribution
+from copperpact.pcb_dc import distribution, sense_envelope
 
 
 class Distribution(unittest.TestCase):
@@ -42,3 +42,19 @@ class Distribution(unittest.TestCase):
                              ({"s": 1}, {"a": -1}), ({"s": 1}, {"missing": 1})):
             with self.assertRaises(ValueError):
                 distribution("s", {"a": {"a": 2}}, feeds, loads)
+
+    def test_sense_with_unloaded_ports(self):
+        for name in ("tap", "other"):
+            # Tap is one mOhm down the branch to A. B has an independent return.
+            z = {"A": {"A": 3, "B": 0, name: 1}, "B": {"A": 0, "B": 2, name: 0},
+                 name: {"A": 1, "B": 0, name: 1}}
+            inputs = ("root", z, {"root": 2}, {"A": 3, "B": 1})
+            case = sense_envelope(*inputs, name)
+            self.assertAlmostEqual(case["nominal"]["min_mv"], -1)
+            self.assertAlmostEqual(case["nominal"]["max_mv"], 6)
+            self.assertAlmostEqual(case["corners"]["A"]["min_mv"], -4)
+            self.assertAlmostEqual(case["maximum_mv"], 8)
+            self.assertFalse(case["release_allowed"])
+            for invalid in ("A", "root", "absent", None):
+                with self.assertRaises(ValueError):
+                    sense_envelope(*inputs, invalid)
