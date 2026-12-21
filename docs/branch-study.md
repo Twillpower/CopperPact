@@ -38,3 +38,19 @@ python -B -X utf8 -S -m copperpact.pspice runs/drawing-example --st-model --ngsp
 - `--st-model` 校验订货号、物料、极性、压缩包、库和单个模型摘要，仅替换本次复算的整流器。保留设计时的原始近似模型结果。新的工况标识与原对照不可混用。
 - `--ngspice` 在独立临时目录使用同一展开电路与 ngspice 求解选项，降压使用经核对的适配版。导出时额外生成 `ngspice.json`，含测量值、输入、降压库及网表摘要。该步骤不运行 PSpice，也不替代原工程验收。没有此选项时，比较参照仍是初始设计仿真，须同时考虑整流器和求解器的差异。
 - 在第四条产生的目录中完成原生复算后，将第五条的目录换成该目录。命令会重新计算 ngspice 参照，避免采信外部修改的测量文件。原生输出缺失、工况不符或模型版本发生变化时停止，不能混合不同目录的文件。
+
+## 升压输出电容筛查
+
+从仓库根目录使用上述三路阶跃依赖，替换已核验工程、厂商包和可执行文件路径。需要已核验的 ST 订货号才能带 `--st-model`。原设计使用通用整流器时省略该选项。建议先核对本地版本是否提供授权批处理接口。[TI 免费版](https://www.ti.com.cn/tool/cn/PSPICE-FOR-TI) 需要申请，尚未证实该版本可运行外部文本电路或批处理。这里只支持本人有权使用的运行方式。
+
+```powershell
+python -B -X utf8 -S -m unittest tests.test_ripple tests.test_load_step tests.test_cross_supply tests.test_joint -q
+python -B -X utf8 -S -m copperpact.ripple runs/drawing-example --st-model --ti-assets assets --ngspice ngspice_con.exe
+python -B -X utf8 -S -m copperpact.ripple runs/drawing-example --st-model --ti-assets assets --ngspice ngspice_con.exe --pspice-cmd "$env:PSPICE_CMD"
+python -B -X utf8 -S -m copperpact.ripple runs/drawing-example --st-model --ti-assets assets --ngspice ngspice_con.exe --compare runs/ripple-example
+```
+
+1. 第一条为隔离回归。第二条启动 ngspice 47，按电容档分别使用相同的三路阶跃、负载、温度及模型。保持原有供电路径、反馈、串联电阻与其余外围值。只改升压输出电容，记录每档的工况标识。每次运行在 `runs` 下新建 `ripple-` 目录，子目录名是电容量，单位 nF。
+2. 第三、四条是可选的两种原生对照方式。第三条要求环境变量 `PSPICE_CMD` 指向可信且获许可的工具绝对路径，按 [Cadence 社区的批处理说明](https://community.cadence.com/cadence_technology_forums/pcb-design/f/pspice/59392/monte-carlo-simulation-automatically-modifies-component-tolerances/1398289)逐工况调用 `psp_cmd.exe -r`。仅运行本次新建的网表。在支持导入文本电路的环境中也可分别运行第二条导出的每份电路，将同名 `.out` 放回各自的档位目录，再用第四条读取整轮目录。不能混用两种方式。任一工况缺失、输入文件变化、标识或采样不符时停止。文本核对不能证明其来源，需另核查求解器和日志。
+3. 搜索范围是原值及更高的已支持标称值，按 2.2、4.7、10 µF 排列。先复核 ngspice 的启动、压差、三路电压、纹波、电流与恢复。进行原生对照时也要求三路采样电压和指定纹波均通过。取所有输入端点和参与比较的求解器中最差的 A 路满载峰峰值，选择满足 15% 设计余量的最小合格档。无法达到时保留失败，不扩大搜索范围。
+4. 退出 0 时 `plan.json` 给出建议。2 表示无合格档，1 表示输入、运行或核对失败。查看每档的 `ngspice.json` 和原生对照时的 `comparison.json`。修复缺项后从核验工程重新运行。未写入原理图，不覆盖原始计算。单一 ESR 的标称仿真不覆盖直流偏压、温漂、容差、布线及不同负载条件。仍需核查实际器件和测量。

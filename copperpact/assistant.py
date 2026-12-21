@@ -179,11 +179,12 @@ class Conversation:
     """Caller serializes access. Each accepted operation invalidates earlier confirmations."""
 
     def __init__(self, *, profile=None, reports=(), allow_eda=False, model_calls=0, online=False,
-                 ngspice=None, ti_assets=None, foreground=False, integrated=True):
+                 ngspice=None, ti_assets=None, foreground=False, integrated=True, pspice_cmd=None):
         self.foreground = foreground
         self.integrated = foreground and integrated
         self.ti_assets = ti_assets
         self.ngspice = ngspice
+        self.pspice_cmd = pspice_cmd
         self.reports = reports
         self.allow_eda = allow_eda
         self.remaining = model_calls

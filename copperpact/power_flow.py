@@ -115,6 +115,20 @@ def send(chat, text, model):
         from .manual_power import plan as hand_plan
         if hand_plan(chat,text):
             return
+        if text.strip().rstrip("。") in ("优化升压纹波","优化升压输出纹波","请优化升压输出纹波",
+                                         "用 PSpice 优化升压输出纹波"):
+            from .ripple import optimize,summary
+            spec = chat.view["study"]["spec"]
+            ensure(chat.dual and spec.get("mixed") and "step_pct" in spec,
+                   "纹波优化需要已核验的三路同步负载阶跃设计")
+            ensure(chat.online or chat.ti_assets,"请提供已核实的原厂资料或允许查阅手册")
+            ensure("PSpice" not in text or chat.pspice_cmd,"原生复算需要本机 --pspice-cmd")
+            plan = optimize(saved["folder"],chat.ti_assets,chat.ngspice,expected=saved["sha256"],
+                            st_model=bool(spec.get("rectifier")),command=chat.pspice_cmd)
+            chat.view["ripple_plan"] = plan
+            chat.history.append(dict(role="user",text=text))
+            chat.note(summary(plan))
+            return
     else:
         chat.view = {}
         chat.profile = None

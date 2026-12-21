@@ -191,7 +191,7 @@ def origins(s,data,original=False):
     return hashes
 
 
-def check(s,c,data,runs,*,original=False):
+def check_electrical(s,c,data,runs):
     if "step_pct" in s:
         ensure(s.get("mixed") and c.get("buck",{}).get("vendor")==load_step.MODEL,
                "缺少匹配的降压阶跃模型记录")
@@ -226,6 +226,11 @@ def check(s,c,data,runs,*,original=False):
         ensure(-r["imax"]*1000<=s["available_ma"],
                f"仿真输入峰值 {-r['imax']*1000:.1f} mA，超过可用 {s['available_ma']} mA")
         ensure(r["app"]*1000<=s["ripple_mv"],f"联合仿真纹波 {r['app']*1000:.2f} mV 超限")
+
+
+def check(s,c,data,runs,*,original=False):
+    check_electrical(s,c,data,runs)
+    for r in runs:
         ensure(r["sha256"]==sha256(r["deck"].encode("ascii")).hexdigest() and
                r["models"]==origins(s,data,original) and
                r["deck"]==circuit(s,c,{k:data[k]["model"]["name"] for k in ("boost","ldo")},

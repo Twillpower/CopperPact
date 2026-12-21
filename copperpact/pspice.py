@@ -143,7 +143,7 @@ def adapted(path,assets,files,manifest,study):
             log = _run(exe,["-n","-D","ngbehavior=ps","-b","flat.cir"],tmp,timeout=1800)
         metrics = joint.measurements(log,True,True)
         load_step.verify(study["spec"],dict(metrics,vin=r["vin"],version="47"),study["manual"]["ldo"]["drop_mv"])
-        return dict(metrics,vin=r["vin"],deck_sha256=sha256(deck).hexdigest())
+        return dict(metrics,vin=r["vin"],version="47",deck_sha256=sha256(deck).hexdigest())
     with ThreadPoolExecutor(2) as pool:
         return list(pool.map(measure,zip(manifest["cases"],study["calculation"]["joint"],strict=True)))
 
