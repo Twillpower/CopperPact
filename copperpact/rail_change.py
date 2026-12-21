@@ -96,7 +96,7 @@ def edits(groups,obs,expected,old,new,pins):
     return fields,protected|owners
 
 
-def refeed(saved,updated,approval=None, *, foreground=False):
+def refeed(saved,updated,approval=None, *, foreground=False,negotiate=False):
     root = saved["folder"]
     old,obs,receipt,sha = snapshot(root)
     ensure(sha==saved["sha256"] and digest(old)==saved["job_sha256"] and
@@ -109,8 +109,8 @@ def refeed(saved,updated,approval=None, *, foreground=False):
     groups = page(root,obs["page"])
     expected = deepcopy(sheet_content(obs))
     fields,protected = edits(groups,obs,expected,before,after,pins)
-    ensure(not protected.intersection(old.get("retained_wires",{})),
-           "目标供电导线已有手调，停止改接")
+    overlap = sorted(protected.intersection(old.get("retained_wires",{})))
+    ensure(not overlap or negotiate,"目标供电导线已有手调，停止改接")
     guard = saved_guard(root,obs)
     check_writable(guard,protected)
     # Compare all groups, including target labels, to the precomputed payload.
@@ -118,6 +118,17 @@ def refeed(saved,updated,approval=None, *, foreground=False):
     change = dict(kind="refeed",base=sha,input_sha256=digest(old),target_sha256=digest(updated),
                   observed=digest(obs),native=digest(guard),retained_sha256=digest(retained),
                   before=before,after=after,fields=fields,pins=[f"{k}.{n+1}" for k,n in pins])
+    if overlap:
+        wires = {w["id"]:edges(w["line"]) for w in obs["wires"]}
+        points = {tuple(p["points"][i]):f"{ref}.{i+1}" for ref,i in pins
+                  for p in obs["parts"] if p["ref"]==ref}
+        conflicts = {}
+        for key in overlap:
+            ends = {tuple(pt) for edge in wires[key] for pt in edge}
+            matched = [pin for pt,pin in points.items() if pt in ends]
+            ensure(len(matched)==1,"手调供电线端点不唯一")
+            conflicts[key] = matched[0]
+        change.update(conflicts=conflicts,policy="labels-only")
     token = digest(change)
     if approval is None:
         return change,token

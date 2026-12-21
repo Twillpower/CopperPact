@@ -118,6 +118,29 @@ class NativeBends(TestCase):
         self.assertEqual(job["retained_refs"],[])
         self.assertEqual(list(job["retained_wires"]),["w"])
 
+    def test_bend_with_new_blank_label_and_empty_relevance(self):
+        empty = dict.fromkeys("x y rotation color fontFamily fontSize fontWeight italic underline align "
+                              "keyVisible valueVisible fillColor".split())
+        empty.update(parentId="w",key="Relevance",value="[]",zIndex=0,yAxisDirection="up")
+        group = self.changed["w"]
+        group["rel"] = (dict(type="ATTR",id="rel"),empty)
+        group["tag"] = (dict(type="ATTR",id="tag"),dict(empty,key="NET",value="",valueVisible=True,
+                                                         keyVisible=False,x=22.5,y=75,zIndex=5))
+        original = deepcopy(self.changed)
+        job,obs,moves = project_edits(self.job,self.obs,self.base,self.changed,[])
+        self.assertEqual(self.changed,original)
+        self.assertIn("空网标",moves[0]["defaults"])
+        for key,change in [("tag",dict(value="VB")),("tag",dict(locked=True)),("tag",dict(x=20)),
+                           ("tag",dict(parentId="v")),("tag",dict(zIndex=4)),("tag",dict(keyVisible=True)),
+                           ("rel",dict(value="[1]")),("rel",dict(zIndex=1)),("rel",dict(key="NET"))]:
+            with self.subTest(key=key,change=change), self.assertRaises(ValueError):
+                bad = deepcopy(original)
+                bad["w"][key][1].update(change)
+                project_edits(self.job,self.obs,self.base,bad,[])
+        del group["rel"]
+        with self.assertRaises(ValueError):
+            project_edits(self.job,self.obs,self.base,self.changed,[])
+
     def test_visible_net_local_order_after_bend(self):
         label = dict(parentId="w",key="NET",value="VD",valueVisible=True,keyVisible=False,
                      x=10,y=50,locked=False,zIndex=87)
@@ -178,20 +201,32 @@ class NativeBends(TestCase):
             groups[name] = {name:(dict(type="WIRE"),{}),
                             "n":(dict(type="ATTR"),dict(parentId=name,key="NET",value=net))}
         guard = dict(states=dict.fromkeys([*groups,"p","q"],"unlocked"))
-        def preview(wire):
+        def preview(wire,**options):
             original = job("VIN",wire)
             saved = dict(folder="source",sha256="sha",job_sha256=digest(original))
             with (patch.object(rail_change,"snapshot",return_value=(original,obs,{},"sha")),
                   patch.object(rail_change,"page",return_value=deepcopy(groups)),
                   patch.object(rail_change,"saved_guard",return_value=guard),
                   patch.object(rail_change,"design_check",return_value=[])):
-                return rail_change.refeed(saved,job("VHI",wire))
+                return rail_change.refeed(saved,job("VHI",wire),**options)
         change,token = preview("out")
         self.assertEqual({row["owner"] for row in change["fields"]},{"en","vin","cap"})
         self.assertEqual(token,digest(change))
         for wire in ("en","vin","cap"):
             with self.assertRaisesRegex(ValueError,"手调"):
                 preview(wire)
+            change,token = preview(wire,negotiate=True)
+            self.assertEqual(change["conflicts"],{wire:{"en":"U8.1","vin":"U8.3","cap":"C9.1"}[wire]})
+            self.assertEqual(change["policy"],"labels-only")
+            self.assertEqual(token,digest(change))
+            with self.assertRaisesRegex(ValueError,"过期"):
+                preview(wire,negotiate=True,approval="stale")
+            with self.assertRaisesRegex(ValueError,"手调"):
+                preview(wire,approval=token)
+        guard["states"]["cap"] = "locked"
+        with self.assertRaises(ValueError):
+            preview("cap",negotiate=True)
+        guard["states"]["cap"] = "unlocked"
         obs["wires"][2]["line"][-1] += 5
         with self.assertRaisesRegex(ValueError,"几何"):
             preview("out")

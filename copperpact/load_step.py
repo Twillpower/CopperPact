@@ -18,7 +18,7 @@ MODEL = dict(url="https://www.ti.com/lit/mo/slvmbw3a/slvmbw3a.zip",sha256=ARCHIV
 WINDOWS = dict(pre=(1250,1320),up=(1320,1600),down=(1900,2160),post=(2090,2160))
 
 
-def vendor(folder):
+def vendor(folder,*,original=False):
     raw,origin = asset("mo/slvmbw3a/slvmbw3a.zip",ARCHIVE,folder)
     ensure(origin["url"]==MODEL["url"] and sha256(raw).hexdigest()==ARCHIVE,"降压模型包不符")
     with ZipFile(BytesIO(raw)) as z:
@@ -28,6 +28,8 @@ def vendor(folder):
     ensure(sha256(lib).hexdigest()==LIB and
            lib.splitlines().count(b".SUBCKT TLV62569_TRANS EN FB SW VIN GND")==1,
            "降压模型版本或端口不符")
+    if original:
+        return lib
     # Two equal-strength logic outputs can leave LDRV at exactly VTHRESH
     # indefinitely in ngspice. Split only the feedback inverter, retaining
     # every power device and control path. Do not write to the original ZIP.

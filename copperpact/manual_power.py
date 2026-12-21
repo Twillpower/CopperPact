@@ -127,7 +127,7 @@ def editor_defaults(before,after,parts,refs):
 
 
 def wire_defaults(owner,source,group):
-    """A dragged wire may acquire one empty, invisible Relevance child."""
+    """Compare editor-created empty attributes on a disposable copy only."""
     changed = []
     old,new = source[owner][1],group[owner][1]
     if old.get("groupId")=="" and "groupId" not in new:
@@ -135,13 +135,32 @@ def wire_defaults(owner,source,group):
         changed.append("空分组")
     added = {k for k in group.keys()-source.keys() if group[k][0]["type"]!="LINE"}
     if added:
+        empty = dict.fromkeys("x y rotation color fontFamily fontSize fontWeight italic underline align "
+                              "keyVisible valueVisible fillColor".split())
+        empty.update(parentId=owner,key="Relevance",value="[]",zIndex=0,yAxisDirection="up")
+        if len(added)==2:
+            labels = [k for k in added if group[k][1].get("key")=="NET"]
+            ensure(len(labels)==1 and all(h["type"]=="LINE" for k,(h,_) in source.items() if k!=owner),
+                   "原线组已有属性或新增网标不唯一")
+            tag = labels[0]
+            head,label = group.pop(tag)
+            added.remove(tag)
+            # On a flag-fed wire LCEDA adds a blank label at a segment midpoint.
+            # Check the exact child schema and local stacking order, not just value.
+            ident, = added
+            lines = [v for h,v in group.values() if h["type"]=="LINE"]
+            x,y = label.get("x"),label.get("y")
+            ensure(head==dict(type="ATTR",id=tag) and digest(group[ident][1])==digest(empty)
+                   and type(x) in (int,float) and type(y) in (int,float)
+                   and digest(label)==digest(dict(empty,key="NET",value="",keyVisible=False,
+                                    valueVisible=True,zIndex=len(lines)+1,x=x,y=y))
+                   and any(2*x==v["startX"]+v["endX"] and 2*y==v["startY"]+v["endY"] for v in lines),
+                   "导线新增网标非空或位置、层次异常")
+            changed.append("空网标")
         ensure(len(added)==1 and not any(row.get("key")=="Relevance" for _,row in source.values()),
                "导线子项重复或增加")
         ident, = added
         head,row = group.pop(ident)
-        empty = dict.fromkeys("x y rotation color fontFamily fontSize fontWeight italic underline align "
-                              "keyVisible valueVisible fillColor".split())
-        empty.update(parentId=owner,key="Relevance",value="[]",zIndex=0,yAxisDirection="up")
         if row.get("zIndex")!=0:
             # Reference-point moves can number WIRE, its LINEs, Relevance,
             # then NET locally. Compare on a copy. Reopen checks the actual
@@ -196,8 +215,9 @@ def wire_change(owner,before,after,original):
     # Only an unambiguous single style can be carried to those new children.
     a,left,old = line_geometry(before,owner)
     group = deepcopy(after)
+    b,_,new = line_geometry(group,owner)
     defaults = wire_defaults(owner,before,group)
-    b,right,new = line_geometry(group,owner)
+    right = {k:v for k,v in group.items() if k not in new}
     ensure(digest(left)==digest(right) and edges(a)==edges(original) and edges(a)!=edges(b),
            "导线主对象、网标变化或几何未改变")
     if old!=new:

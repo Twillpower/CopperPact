@@ -42,8 +42,14 @@ def asset(path, checksum, folder):
     return raw,dict(url=url,sha256=checksum)
 
 
-def model(part, folder):
-    ensure(part in MODELS,"缺少匹配的厂商模型")
+def supported(part):
+    return part in MODELS or bool(re.fullmatch(r"TLV755(?:2[5-9]|[34]\d)P",part))
+
+
+def extract(part,folder):
+    if part not in MODELS:
+        from .ldo_index import discover
+        return discover(part,folder)
     key, archive, checksum = MODELS[part]
     raw, source = asset(f"mo/{key}/{key}.zip",archive,folder)
     try:
@@ -54,6 +60,13 @@ def model(part, folder):
     except BadZipFile as exc:
         raise ValueError("厂商模型压缩包异常") from exc
     ensure(sha256(lib).hexdigest()==checksum,"厂商模型内容不符")
+    return lib,source
+
+
+def model(part, folder):
+    ensure(supported(part),"缺少匹配的厂商模型")
+    lib,source = extract(part,folder)
+    checksum = sha256(lib).hexdigest()
     boost = part=="TPS61040"
     ports = "EN FB SW VIN GND" if boost else "EN GND VIN VOUT NC"
     name = part+"_TRANS"
@@ -137,6 +150,7 @@ def parse(pages, part, aux_mv):
 
 
 def consult(part, aux_mv, folder):
+    ensure(part=="TPS61040" or (aux_mv%100==0 and part==f"TLV755{aux_mv//100}P"),"固定档位与需求不符")
     family = part if part=="TPS61040" else "TLV755P"
     raw, source = asset("ds/symlink/"+family.lower()+".pdf",PDF[family][1],folder)
     data = parse(read_pdf(raw,ordered=False),part,aux_mv)

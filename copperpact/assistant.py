@@ -511,6 +511,8 @@ class Conversation:
             from .power_change import replacement
             from .rail_change import refeed
             apply = refeed if self.pending.get("kind")=="refeed" else replacement
+            if apply is refeed and self.pending.get("policy")=="labels-only":
+                options["negotiate"] = True
             if self.modular:
                 from .module_change import apply
             report = apply(self.saved,self.job,approval,**options)

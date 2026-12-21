@@ -319,6 +319,17 @@ function review(s) {
   } else if (spec.dual && s.study) {
     const d = s.study.calculation;
     const sim = details(card,"供电路径 · "+(d.feed==="VIN" ? "输入直供 LDO" : "升压后供给 LDO"));
+    const found = s.study.manual.ldo?.model;
+    if (found?.index) {
+      el(card,"h2","TI 索引发现 · "+found.part);
+      el(card,"p","未改写的 LDO 模型 · 分压校验 "+found.divider_mv+" mV · DBV 引脚已匹配");
+      el(card,"code",found.index);
+    }
+    if (d.comparison) {
+      el(card,"h2","Buck 原文件对照 · ngspice");
+      for (const r of d.comparison) el(card,"p",r.vin+" V · "+(r.passed ? "通过筛查" : "未通过 · "+r.error));
+      el(card,"small","设计按适配版测量值筛查。请用原生 PSpice 和实物复核。");
+    }
     el(sim,"p",d.reason+"。B 路输入接 "+d.feed+"。");
     function sweep(title,runs) {
       el(sim,"h2",title);
@@ -461,6 +472,15 @@ function review(s) {
     el(table,"p",part.ref+" · "+part.name+" · "+part.code);
     el(table,"code",part.pins.map((pin,i) => (i+1)+"  "+part.roles[i]+"  →  "+(pin ?? "NC")).join("\n"));
   }
+  if (s.stage === "conflict") {
+    el(proof,"h2","改接涉及手调导线 · "+s.conflict.join("、"));
+    el(proof,"p",s.edit);
+    el(proof,"p","取消后不采用新输入条件。选择改网名后仍须确认预览。");
+    for (const text of ["保留手改，取消改版","保留走线，仅改网名"]) {
+      const button = el(proof,"button",text);
+      button.onclick = () => run({action:"send",text,model:"local"});
+    }
+  }
   if (s.stage === "preview") {
     if (s.edit) el(proof,"p",s.edit);
     el(proof,"small","本次确认 "+s.approval.slice(0,12)+" · 新建独立工程，保存、关闭后重开核验。");
@@ -513,7 +533,7 @@ function render(s) {
   $("mode").lastElementChild.disabled = !s.model_calls;
   if (!s.model_calls) $("mode").value = "local";
   privacy();
-  const steps = {start:1,input:1,blocked:1,plan:2,preview:3,failed:3,complete:4,verified:4};
+  const steps = {start:1,input:1,blocked:1,plan:2,conflict:3,preview:3,failed:3,complete:4,verified:4};
   [...$("progress").children].forEach((node,i) => node.classList.toggle("done",i<(s.manual ? 3 : steps[s.stage])));
   $("messages").replaceChildren();
   for (const msg of s.history) {
@@ -552,6 +572,17 @@ async function run(action) {
       }
       $("busy").hidden = false;
       $("busy").textContent = messages[result.busy];
+      if (result.progress) {
+        const {label,done,total,seconds} = result.progress;
+        $("busy").textContent = label+" · "+Math.floor(seconds/60)+" 分 "+seconds%60+" 秒";
+        if (total) {
+          const bar = el($("busy"),"progress");
+          bar.max = total;
+          bar.value = done;
+          bar.setAttribute("aria-label","已结束工况");
+          $("busy").append(" "+done+" / "+total+" 已结束");
+        }
+      }
       if (result.busy === "create" && result.integrated && !watching) watch();
       await new Promise(resolve => setTimeout(resolve,650));
     }

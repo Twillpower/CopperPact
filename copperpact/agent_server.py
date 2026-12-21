@@ -11,6 +11,9 @@ from pathlib import Path
 import re
 import secrets
 from threading import Condition, Lock, Thread
+from time import monotonic
+
+from .study_progress import listener
 
 from .assistant import Conversation
 from .contract import canonical, decode
@@ -68,6 +71,12 @@ class Engine:
         self.changed = Condition(self.lock)
         self.snapshot = deepcopy(conversation.state())
         self.busy = None
+        self.progress = None
+
+    def _progress(self,label,done,total):
+        with self.changed:
+            self.progress = dict(label=label,done=done,total=total)
+            self.changed.notify_all()
 
     def submit(self, body):
         with self.lock:
@@ -77,10 +86,12 @@ class Engine:
             if not isinstance(action, str) or action not in ("send", "lookup", "create", "configure", "reset"):
                 raise ValueError("未知操作")
             self.busy = action
+            self.started = monotonic()
             Thread(target=self._work, args=(body,), daemon=False).start()
 
     def _work(self, body):
         error = None
+        token = listener.set(self._progress)
         try:
             if body["action"] == "create" and getattr(self.chat,"integrated",False):
                 with self.control.bind():
@@ -92,7 +103,9 @@ class Engine:
         except Exception:
             error = "任务未完成，请检查约束和本机环境。未自动重试。"
         finally:
+            listener.reset(token)
             with self.lock:
+                self.progress = None
                 self.snapshot = deepcopy(self.chat.state())
                 if error:
                     self.snapshot["error"] = error
@@ -104,7 +117,11 @@ class Engine:
             # Coalesce duplicate polls while EDA is working. Completing a job
             # wakes every reader immediately. Only the read path can wait.
             if wait and self.busy in ("send", "lookup", "create"):
-                self.changed.wait_for(lambda: self.busy is None, timeout=wait)
+                last = self.progress
+                self.changed.wait_for(lambda: self.busy is None or last is not self.progress, timeout=wait)
+            if self.progress:
+                return dict(self.snapshot,busy=self.busy,progress=dict(self.progress,
+                            seconds=int(monotonic()-self.started)))
             return dict(self.snapshot, busy=self.busy)
 
     def image(self, revision):

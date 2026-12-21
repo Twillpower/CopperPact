@@ -1,5 +1,5 @@
 """One source for two vendor subcircuits and an optional averaged buck."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from hashlib import sha256
 from math import ceil,isfinite
 from pathlib import Path
@@ -8,8 +8,9 @@ from tempfile import TemporaryDirectory
 
 from .sheet import ensure
 from .spice import executable, _number, _run
-from .ti_power import MODELS
+from .ti_power import supported
 from . import load_step
+from .study_progress import update
 
 WINDOW = "from=1.3m to=1.6m"
 
@@ -66,7 +67,7 @@ def circuit(s,c,names,vin,step=100):
     def load(key):
         return load_step.profile(s,key) if pulsed else f"pwl(0 0 800u 0 900u {n(s[key])}m)"
     ensure(names=={"boost":"TPS61040_TRANS","ldo":f"TLV755{s['aux_mv']//100}P_TRANS"}
-           and names["ldo"][:-6] in MODELS, "联合仿真模型与目标规格不符")
+           and supported(names["ldo"][:-6]), "联合仿真模型与目标规格不符")
     # Separate wrapper scopes isolate macro-internal names. C3 is a real branch
     # here, so it must not be added to C2. Neither output is driven externally.
     netlist = f"""Coupled supply startup and rated load
@@ -154,7 +155,7 @@ def check_window(result,rails):
     ensure(result["app"]>0,"升压纹波测量异常")
 
 
-def simulate(path,s,c,data,libs,vin,step=100):
+def simulate(path,s,c,data,libs,vin,step=100,*,original=False):
     exe = executable(path)
     models = {k:data[k]["model"] for k in ("boost","ldo")}
     deck = circuit(s,c,{k:v["name"] for k,v in models.items()},vin,step)
@@ -163,28 +164,34 @@ def simulate(path,s,c,data,libs,vin,step=100):
         ensure(version,"无法核实仿真器版本")
         pulsed = "step_pct" in s
         if pulsed:
-            ensure(version[1]=="47" and sha256(libs.get("buck",b"")).hexdigest()==load_step.RUNTIME,
+            buck = libs["original" if original else "buck"]
+            checksum = load_step.LIB if original else load_step.RUNTIME
+            ensure(version[1]=="47" and sha256(buck).hexdigest()==checksum,
                    "原厂降压模型或 ngspice 版本不符")
-            (Path(tmp)/"buck.lib").write_bytes(libs["buck"])
+            (Path(tmp)/"buck.lib").write_bytes(buck)
         for key,info in models.items():
             ensure(sha256(libs[key]).hexdigest()==info["runtime"],"联合模型校验失败")
             (Path(tmp)/(key+".lib")).write_bytes(libs[key])
         (Path(tmp)/"joint.cir").write_bytes(deck.encode("ascii"))
         log = _run(exe,["-n","-D","ngbehavior=ps","-b","joint.cir"],tmp,timeout=1800 if pulsed else 135)
+        if original:
+            hits = re.findall(r"(?im)^\s*cmean\s*=\s*([-+.\de]+)(?=\s|$)",log)
+            if len(hits)==1 and abs(float(hits[0])*1000-s["third_mv"])>s["third_mv"]*s["tolerance_pct"]/100:
+                raise ValueError(f"原文件满载输出 {float(hits[0]):.5f} V 越界")
         result = measurements(log,"buck" in c,pulsed)
     return dict(result,vin=vin,step_ns=step,version=version[1],deck=deck,
                 sha256=sha256(deck.encode("ascii")).hexdigest(),
-                models=origins(s,data))
+                models=origins(s,data,original))
 
 
-def origins(s,data):
+def origins(s,data,original=False):
     hashes = {k:data[k]["model"]["runtime"] for k in ("boost","ldo")}
     if "step_pct" in s:
-        hashes["buck"] = load_step.RUNTIME
+        hashes["buck"] = load_step.LIB if original else load_step.RUNTIME
     return hashes
 
 
-def check(s,c,data,runs):
+def check(s,c,data,runs,*,original=False):
     if "step_pct" in s:
         ensure(s.get("mixed") and c.get("buck",{}).get("vendor")==load_step.MODEL,
                "缺少匹配的降压阶跃模型记录")
@@ -220,15 +227,44 @@ def check(s,c,data,runs):
                f"仿真输入峰值 {-r['imax']*1000:.1f} mA，超过可用 {s['available_ma']} mA")
         ensure(r["app"]*1000<=s["ripple_mv"],f"联合仿真纹波 {r['app']*1000:.2f} mV 超限")
         ensure(r["sha256"]==sha256(r["deck"].encode("ascii")).hexdigest() and
-               r["models"]==origins(s,data) and
+               r["models"]==origins(s,data,original) and
                r["deck"]==circuit(s,c,{k:data[k]["model"]["name"] for k in ("boost","ldo")},
                                   r["vin"],r["step_ns"]),"联合网表与选型或接线不符")
 
 
+def compare(path,s,c,data,libs,v):
+    # Independently execute the exact same deck with the untouched library.
+    # This observation can never stand in for the design's required run.
+    record = dict(vin=v,library=load_step.LIB,passed=False)
+    try:
+        r = simulate(path,s,c,data,libs,v,original=True)
+        check(dict(s,in_mv=round(v*1000),max_mv=round(v*1000)),c,data,[r],original=True)
+        return dict(record,passed=True,run=r)
+    except ValueError as exc:
+        return dict(record,error=str(exc)[:200])
+
+
 def validate(path,s,c,data,libs):
     inputs = sorted({s["in_mv"]/1000,s["max_mv"]/1000})
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        runs = list(pool.map(lambda v:simulate(path,s,c,data,libs,v),inputs))
+    runs,comparison = [],[]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        tasks = {pool.submit(simulate,path,s,c,data,libs,v):(False,v) for v in inputs}
+        if "step_pct" in s:
+            tasks.update({pool.submit(compare,path,s,c,data,libs,v):(True,v) for v in inputs})
+        active = set(tasks.values())
+        def report():
+            labels = [("原版 " if raw else "适配 " if comparison or "step_pct" in s else "")+f"{v:g} V"
+                      for raw,v in sorted(active)]
+            update("联合仿真 · "+("、".join(labels) or "正在核对测量值"),len(tasks)-len(active),len(tasks))
+        report()
+        for task in as_completed(tasks):
+            raw,v = tasks[task]
+            (comparison if raw else runs).append(task.result())
+            active.remove((raw,v))
+            report()
+    runs.sort(key=lambda x:x["vin"])
     check(s,c,data,runs)
+    if comparison:
+        c["comparison"] = sorted(comparison,key=lambda x:x["vin"])
     c.update(joint=runs,input_ua=max(c["input_ua"],ceil(-min(x["ibus"] for x in runs)*1e6)),
              peak_ua=ceil(-min(x["imax"] for x in runs)*1e6))

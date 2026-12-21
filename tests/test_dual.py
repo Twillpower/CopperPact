@@ -87,6 +87,23 @@ class Dual(unittest.TestCase):
         self.assertEqual(c2["cout_nf"],2200)
         self.assertEqual(c2["linear"],c2["direct"])
 
+    def test_step_prefers_a_capacitor_that_does_not_need_the_movable_bypass(self):
+        def trial(path,s,c,data,libs,stage,vin):
+            row = simulate(path,s,c,data,libs,stage,vin)
+            if stage=="boost" and c["feed"]=="VIN" and c["cout_nf"]==4700:
+                row.update(vmin=4.85,vmax=4.95,ripple=.10)
+            return row
+        # The first estimate is 4.25 µF including credit for the bypass.
+        spec = dict(self.s,mixed=True,step_pct=60,ripple_mv=75)
+        with patch.object(spice,"simulate",trial):
+            c = spice.tune(spec,DATA,{},None)
+            self.assertEqual([x["cout_nf"] for x in c["iterations"]],[2200,4700,10000])
+            self.assertEqual(c["iterations"][1]["standalone"][0]["ripple"],.10)
+            self.assertEqual(c["feed"],"VHI")
+            fixed = spice.tune(spec,DATA,{},None,dict(cout_nf=4700))
+            self.assertEqual(fixed["cout_nf"],4700)
+            self.assertNotIn("standalone",fixed["iterations"][0])
+
     @patch("copperpact.dual_spice.simulate",simulate)
     def test_fail_closed(self):
         for args in (dict(ripple_mv=30),dict(available_ma=2)):

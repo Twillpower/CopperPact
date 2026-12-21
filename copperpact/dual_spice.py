@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 
 from .sheet import ensure
 from .spice import executable, _number, _run
+from .study_progress import update
 
 CAPS = (2200,4700,10000)
 RESERVE = 15
@@ -128,9 +129,11 @@ def tune(s,data,libs,path,prior=None):
     ldo = data["ldo"]
     headroom = (s["aux_mv"]+ldo["drop_mv"])/1000
 
-    def sweep(stage, volts):
+    def sweep(stage, volts, context=None):
+        update("LDO 压差与带载复核" if stage=="ldo" else
+               f"升压纹波 · {c['cout_nf']/1000:g} µF"+(" · 移出旁路电容" if context else ""))
         with ThreadPoolExecutor(max_workers=2) as pool:
-            return list(pool.map(lambda v:simulate(path,s,c,data,libs,stage,v),volts))
+            return list(pool.map(lambda v:simulate(path,s,context or c,data,libs,stage,v),volts))
 
     direct = sweep("ldo",inputs)
     works = regulated(s,"aux_mv",direct) and min(inputs)>=headroom
@@ -150,6 +153,14 @@ def tune(s,data,libs,path,prior=None):
         c["iterations"].append(dict(cout_nf=nf,cases=runs,ripple_mv=round(ripple,5),passed=ok))
         ensure(max(r["peak"] for r in runs)*1000<=data["boost"]["ilim_ma"][-1],
                "电感峰值超出已核对的开关电流范围")
+        # C3 follows the LDO when its supply is moved. Prefer an A filter
+        # that can carry its own load without relying on this extra bypass.
+        if ok and not works and not prior and "step_pct" in s and ripple<=goal and nf<CAPS[-1]:
+            alone = sweep("boost",inputs,dict(c,feed="VIN"))
+            c["iterations"][-1]["standalone"] = alone
+            if max(r["ripple"] for r in alone)*1000>goal or not regulated(s,"out_mv",alone):
+                nf = next(x for x in CAPS if x>nf)
+                continue
         if ok and (ripple<=goal or nf==CAPS[-1]):
             break
         ensure(not prior and nf<CAPS[-1],f"输出或纹波未达标，末轮 {nf} nF、{ripple:.2f} mV，停止出图")

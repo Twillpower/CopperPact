@@ -82,6 +82,28 @@ def send(chat, text, model):
     saved = chat.saved
     turns = [text] if saved else [*chat.turns,text]
     validate_turns(turns)
+    if chat.stage=="conflict":
+        from .rail_change import refeed
+        choice = text.strip().rstrip("。")
+        ensure(choice in ("保留手改，取消改版","保留走线，仅改网名"),"请先选择取消改版或仅改网名")
+        if choice=="保留走线，仅改网名":
+            change,token = refeed(saved,chat.job,negotiate=True)
+            ensure(change==chat.pending and change.get("conflicts"),"冲突提案已变化，停止改接")
+            chat.revise_preview()
+            chat.view.pop("conflict")
+            chat.view["approval"] = token
+            chat.stage = "preview"
+            chat.history.append(dict(role="user",text=text))
+            chat.note("将保留手工线形，仅改供电标记。请核对最终预览后另行确认。")
+        else:
+            chat.revise_preview()
+            chat.pending = None
+            chat.stage = "verified"
+            chat.view = deepcopy(saved["power_view"])
+            chat.job,chat.profile = saved["job"],saved["profile"]
+            chat.history.append(dict(role="user",text=text))
+            chat.note("取消改版，保留已核验的手工版本。新输入范围未应用。")
+        return
     chat.revise_preview()
     chat.pending = None
     chat.power = True
@@ -150,7 +172,7 @@ def send(chat, text, model):
             extra = (f"\nC 路同步降压 {spec['third_mv']} mV / {spec['third_ma']} mA，"
                      f"纹波 ≤ {spec['third_ripple']} mV，效率目标 {spec['third_eff']}%。"
                      f"按三路额定负载 {pct}% → 满载 → {pct}% 同步阶跃，边沿各 20 µs。"
-                     "联合使用 TI 宏模型，Buck 内部逻辑电阻作数值适配。加载、卸载和恢复按稳态容差筛查。")
+                     "并行对照 Buck 原文件和内部逻辑电阻适配版。设计按适配版筛查，原文件结果单列，不能据此投板。")
         chat.note("Codex 提案 · "+proposal["summary"]+
                   f"\nA {spec['out_mv']} mV / {spec['load_ma']} mA，B {spec['aux_mv']} mV / {spec['aux_ma']} mA。"
                   f"输入 {spec['in_mv']}～{spec['max_mv']} mV，稳态 ±{spec['tolerance_pct']}%，"
@@ -211,7 +233,7 @@ def preview(chat):
         ensure(old["manual"]==data, "原厂手册已变更，请先重新审查")
         if chat.dual and chat.input["proposal"]["out_mv"]==0:
             from .rail_change import refeed
-            change, approval = refeed(prior,job)
+            change, approval = refeed(prior,job,negotiate=True)
             note = (f"输入改为 {spec['in_mv']}～{spec['max_mv']} mV。"
                     f"仅改接 {', '.join(change['pins'])}，{change['before']} → {change['after']}。"
                     "只改副本，保留元件、布局与导线几何。编辑器会写入网标的默认位置和显示层次。")
@@ -228,7 +250,7 @@ def preview(chat):
             chat.view["protected_refs"] = prior["power_view"]["protected_refs"]
             chat.view["edit"] += " 保留手调位置 "+ "、".join(chat.view["protected_refs"])+"。"
         if job.get("retained_wires"):
-            chat.view["edit"] += f" 原样保留 {len(job['retained_wires'])} 组手调导线。"
+            chat.view["edit"] += f" 保留 {len(job['retained_wires'])} 组手调导线几何。"
     chat.job = job
     chat.profile["reference"] = reference
     selected = selection(study)
@@ -238,6 +260,13 @@ def preview(chat):
     if chat.dual:
         from .dual_research import summary
         chat.note(note+"\n"+summary(study))
+        if prior and change.get("conflicts"):
+            chat.stage = "conflict"
+            chat.view.pop("approval")
+            chat.view["conflict"] = sorted(change["conflicts"].values())
+            chat.note("供电改接涉及手调导线 "+ "、".join(chat.view["conflict"])+
+                      "。已暂停。取消本次改版可保留原电源条件，也可以保留线形，仅更改所列引脚的供电网名。")
+            return
         chat.stage = "preview"
         return
     if chat.converter:

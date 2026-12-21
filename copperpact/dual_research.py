@@ -12,6 +12,7 @@ from .library import Project, complete, search, symbol_shapes
 from .power_research import connectors, matched, passive
 from .sheet import prepare, design_check, ensure
 from .ti_power import consult
+from .study_progress import update
 
 
 def ports(spec=None):
@@ -61,20 +62,24 @@ def passives(project,c):
 
 def research(spec,simulator,folder,prior=None):
     screen(spec)
+    update("查询立创库 · 核对 TI 手册、订货号与模型")
     project = Project()
     version = project.initialize()
     with project.opened():
         items,data,libs,ranking = discover(project,spec,folder)
         calc = tune(spec,data,libs,simulator,prior)
         if spec.get("mixed"):
+            update("降压支路 · 校验手册、选型与降额仿真")
             mixed.research(project,spec,calc,items,simulator,folder,prior)
             if "step_pct" in spec:
                 from . import load_step
+                libs["original"] = load_step.vendor(folder,original=True)
                 libs["buck"] = load_step.vendor(folder)
                 calc["buck"]["vendor"] = dict(load_step.MODEL)
         joint.validate(simulator,spec,calc,data,libs)
         if spec.get("mixed"):
             calc.update(mixed.budget(spec,calc,calc["buck"]["runs"]))
+        update("联合仿真核验通过 · 正在匹配外围物料与封装")
         items.update(passives(project,calc))
         codes = list(dict.fromkeys([p["code"] for p in items.values()]+[ports()[0]["code"]]))
         rows = project.query(codes)
@@ -180,7 +185,13 @@ def summary(study):
     coupled = "dcr_mohm" in c.get("buck",{})
     rails = "三路" if coupled else "A/B"
     trace = " → ".join(f"{x['cout_nf']/1000:g} µF / {x['ripple_mv']:.2f} mV" for x in c["iterations"])
-    return (f"{items['regulator']['mpn']} + {items['ldo']['mpn']}。"
+    model = study["manual"]["ldo"]["model"]
+    extra = (f"从 TI 索引发现 {model['part']}，原始模型分压 {model['divider_mv']} mV。\n"
+             if "index" in model else "")
+    if c.get("comparison"):
+        extra += "Buck 原文件对照 " + "、".join(
+            f"{r['vin']:g} V "+("通过" if r["passed"] else "未通过") for r in c["comparison"])+"。以下为适配版。\n"
+    return (extra+f"{items['regulator']['mpn']} + {items['ldo']['mpn']}。"
             f"低端直供 B {c['direct'][0]['vmean']:.3f} V，{c['reason']}，选 {c['feed']} 供电。"
             f"\nTI 分级仿真，C2 / 最差纹波 {trace}。"
             f"R1/R2 {c['upper']}/{c['lower']} Ω，L1 {c['uh']} µH。"
