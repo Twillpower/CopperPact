@@ -342,7 +342,8 @@ async function prune() {
 async function refeed() {
   const {fields,before,after,ids} = args;
   assert(before !== after && [before,after].every(n=>["VHI","VIN"].includes(n)) &&
-    fields.length >= 3 && fields.length <= 6 && new Set(fields.map(x=>x.id)).size === fields.length,
+    ((fields.length === 1 && fields[0].key === "NET") || (fields.length >= 3 && fields.length <= 6)) &&
+    new Set(fields.map(x=>x.id)).size === fields.length,
     "rail scope");
   await activate();
   async function current({owner,id,key}) {

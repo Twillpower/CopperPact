@@ -241,6 +241,10 @@ class Conversation:
             from .dual_dialog import recognize as dual
             if (action=="send" and not self.power and not self.saved and not self.profile
                     and not self.turns and isinstance(body["text"],str)):
+                if re.match(r"\s*(?:请)?查阅\s*ST\s",body["text"],re.I):
+                    from .st_review import lookup
+                    lookup(self,body["text"])
+                    return
                 if re.match(r"\s*(?:请)?查阅\s*TI",body["text"],re.I):
                     from .part_review import lookup
                     lookup(self,body["text"])

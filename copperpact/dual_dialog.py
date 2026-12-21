@@ -11,6 +11,7 @@ PROMPT = """为共地常开双路直流电源提出候选设计，仅返回结�
 当前工具可比较 A 路升压加 B 路 LDO 直供或级联。A 为高轨，B 为低轨。判断方向及适用性，
 提出要比较的两条 LDO 输入路径，分别用 VIN、VHI 表示原始输入、A 路输出。
 in_mv 和 max_mv 是输入上下限，out_mv 和 aux_mv 分别为 A 和 B 的输出电压，均为整数毫伏。
+整流器低漏电或低正向压降偏好、共用供电分支由工具从原文读取，不要求用户提供型号或元件值。
 设计用 design。缺关键工况用 clarify 并一次性追问，未知数填 0。不要追问由工具核实的物料和接线。
 已有原理图仅修改 A 路电压用 retarget，只有 out_mv 填新值，其余数值填 0，保留路径候选，不追问。
 已有原理图仅修改输入电压范围也用 retarget，in_mv 和 max_mv 填新上下限，out_mv 与 aux_mv 均填 0。
@@ -95,6 +96,12 @@ def interpret(turns,q,old=None):
         rules[key] = (name+r"\s*路输出(?:电压)?","m?V",name+" 路输出")
         rules[load] = (name+r"\s*路负载(?:电流)?","m?A",name+" 路负载")
     s,remaining,missing = dict(dual=True,topology="Boost + LDO"),list(text),[]
+    priorities = set(re.findall(r"低漏电|低正向压降",text))
+    ensure(len(priorities)<=1,"请选择整流器低漏电或低正向压降中的一种优先目标")
+    if priorities:
+        s["rectifier"] = "leak_ua" if "低漏电" in priorities else "vf_mv"
+    if re.search(r"共用供电分支|共用供电线|共享供电分支",text):
+        s["supply_tree"] = True
     if mixed:
         rules.update(third_mv=(r"C\s*路输出(?:电压)?","m?V","C 路输出"),
                      third_ma=(r"C\s*路负载(?:电流)?","m?A","C 路负载"),

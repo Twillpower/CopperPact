@@ -378,6 +378,17 @@ class Board:
 def measured(job,pins):
     page=job["page"]
     routes=[]
+    shared=set()
+    for role,index in page.get("supply_tree",[]):
+        part=job["parts"][role]
+        shared.add((part["group"],part["pins"][index]))
+    if shared:
+        require(len(shared)==1,"共用取电端不在同一网络和功能区")
+        group,name=next(iter(shared))
+        actual={(role,i) for role,p in job["parts"].items() if p["group"]==group
+                for i,net in enumerate(p["pins"]) if net==name}
+        require(name in page["rails"] and len(actual)>=3 and
+                actual=={tuple(x) for x in page["supply_tree"]},"供电树含未指定的端点")
     for g,frame in enumerate(page["frames"]):
         board=Board(frame)
         nets=defaultdict(list)
@@ -396,7 +407,9 @@ def measured(job,pins):
         for net,terms in nets.items():
             terms.sort()
             flag=page["rails"].get(net)
-            if flag or len(terms)==1:
+            if (g,net) in shared:
+                local.append((net,terms))
+            elif flag or len(terms)==1:
                 stubs.extend((term,net,flag) for term in terms)
             else:
                 local.append((net,terms))

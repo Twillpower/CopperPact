@@ -1,4 +1,5 @@
-"""Reassign only isolated, labelled input leads of an existing LDO branch."""
+"""Reassign verified power stubs or an entire exclusive supply tree."""
+from collections import Counter
 from copy import deepcopy
 
 from .contract import digest
@@ -6,7 +7,7 @@ from .drawing import invoke, reopen, store
 from .native_locks import check_writable
 from .pageguard import page_groups
 from .revision import snapshot
-from .sheet import design_check, ensure, sheet_content
+from .sheet import design_check, ensure, leads, sheet_content
 from .terminals import edges, saved_guard
 from .workspace import clone, files_of, fingerprint
 
@@ -58,21 +59,35 @@ def edits(groups,obs,expected,old,new,pins):
     wires = {w["id"]:w for w in expected["wires"]}
     links = {i:[p for edge in edges(w["line"]) for p in edge] for i,w in wires.items()}
     owners,fields,protected = set(),[],set()
+    wanted = {points[ref,index] for ref,index in pins}
+    ensure(len(wanted)==len(pins) and len(set(points.values()))==len(points),"改接引脚重合")
     for ref,index in pins:
         start = points[ref,index]
         part = parts[ref]
         ensure(part["pins"][index]==old,"原生引脚网络已变化")
         part["pins"][index] = new
         matches = [k for k,v in links.items() if start in v]
-        ensure(len(matches)==1,"供电引脚缺少独立导线")
+        ensure(len(matches)==1,"供电引脚缺少唯一线组")
         wire = matches[0]
         protected.update((part["primitive"],wire))
         nodes = links[wire]
-        ends = [n for n in set(nodes) if nodes.count(n)==1 and n!=start]
-        ensure(len(ends)==1 and nodes.count(start)==1 and all(nodes.count(n)<=2 for n in nodes)
-               and all(n==start or n not in points.values() for n in nodes)
-               and not any(set(nodes).intersection(v) for k,v in links.items() if k!=wire),
-               "改动力涉及分支、共享引脚或接点，请人工审图")
+        degree = Counter(nodes)
+        leaves = {p for p in degree if degree[p]==1}
+        attached = set(degree).intersection(points.values())
+        ensure(start in leaves and not any(set(degree).intersection(v) for k,v in links.items() if k!=wire),
+               "改接涉及外部接点或引脚位于分支内部")
+        if len(attached)>1:
+            # A named wire can move atomically only when ALL of its terminals
+            # are the requested loads. Validate the unedited graph first.
+            ensure(leaves==attached==wanted and len(leaves)>=3 and
+                   any(n>=3 for n in degree.values()),"分支含非目标引脚或悬空端，停止改接")
+            if wire in owners:
+                continue
+            leads(obs)
+            ensure(wires[wire]["net"]==old,"分支没有唯一原网名")
+        else:
+            ensure(len(leaves)==2 and max(degree.values())<=2,"改接涉及未识别分支")
+        ends = sorted(leaves-{start})
         if wires[wire]["net"]:
             ensure(wires[wire]["net"]==old,"导线网标冲突")
             owner,keys = wire,["NET"]
@@ -92,6 +107,10 @@ def edits(groups,obs,expected,old,new,pins):
             ident,item = found[0]
             item["value"] = new
             label_style(groups[owner][owner][1],item,key)
+            if len(attached)>1:
+                # The editor orders NET after WIRE and its segments. A hidden
+                # Relevance added by a manual move does not count as a segment.
+                item["zIndex"] = len(nodes)//2+2
             fields.append(dict(owner=owner,id=ident,key=key))
     return fields,protected|owners
 
@@ -126,8 +145,8 @@ def refeed(saved,updated,approval=None, *, foreground=False,negotiate=False):
         for key in overlap:
             ends = {tuple(pt) for edge in wires[key] for pt in edge}
             matched = [pin for pt,pin in points.items() if pt in ends]
-            ensure(len(matched)==1,"手调供电线端点不唯一")
-            conflicts[key] = matched[0]
+            ensure(matched,"手调供电线缺少目标端点")
+            conflicts[key] = "、".join(sorted(matched))
         change.update(conflicts=conflicts,policy="labels-only")
     token = digest(change)
     if approval is None:

@@ -44,13 +44,14 @@ def discover(project,s,folder):
     return items,data,libs,ranking
 
 
-def passives(project,c):
+def passives(project,c,rectified=None):
     coil = passive(project,"SWPA4018S100MT","IND-SMD_L4.0-W4.0","Sunlord")
-    diode = passive(project,"B5819W","SOD-123F_L2.7-W1.6-LS3.8-RD-1","GOODWORK")
+    diode = rectified or passive(project,"B5819W","SOD-123F_L2.7-W1.6-LS3.8-RD-1","GOODWORK")
     ff = passive(project,"CL10C100JB8NNNC","C0603","SAMSUNG")
     for row,conditions in [
         (coil,[f"电感值:{c['uh']}uH;","额定电流:840mA;","饱和电流(Isat):1.6A;"]),
-        (diode,["正向压降(Vf):580mV@1A;","直流反向耐压(Vr):40V;","整流电流:1A;"]),
+        (diode,["整流电流:1A;"] if rectified else
+               ["正向压降(Vf):580mV@1A;","直流反向耐压(Vr):40V;","整流电流:1A;"]),
         (ff,[f"容值:{c['ff_pf']}pF;","额定电压:50V;","温度系数:C0G;"])]:
         ensure(all(token in row["description"] for token in conditions),"无源件参数不符 "+row["mpn"])
     caps = {nf:ceramic(project,nf) for nf in sorted({c["cin_nf"],c["cout_nf"],c["local_nf"]})}
@@ -67,6 +68,12 @@ def research(spec,simulator,folder,prior=None):
     version = project.initialize()
     with project.opened():
         items,data,libs,ranking = discover(project,spec,folder)
+        diode = None
+        if spec.get("rectifier"):
+            from .rectifier import choose
+            update("查询 ST 整流器 · 核对手册、极性与压降、漏电条件")
+            row,doc,candidates = choose(project,spec,data["boost"],folder)
+            diode = dict(row,evidence=doc,candidates=candidates)
         calc = tune(spec,data,libs,simulator,prior)
         if spec.get("mixed"):
             update("降压支路 · 校验手册、选型与降额仿真")
@@ -80,7 +87,7 @@ def research(spec,simulator,folder,prior=None):
         if spec.get("mixed"):
             calc.update(mixed.budget(spec,calc,calc["buck"]["runs"]))
         update("联合仿真核验通过 · 正在匹配外围物料与封装")
-        items.update(passives(project,calc))
+        items.update(passives(project,calc,diode))
         codes = list(dict.fromkeys([p["code"] for p in items.values()]+[ports()[0]["code"]]))
         rows = project.query(codes)
     ensure([r.get("code") for r in rows]==codes and all(map(complete,rows)),"实际器件身份、焊盘或符号缺失")
@@ -91,6 +98,9 @@ def research(spec,simulator,folder,prior=None):
 
 def verify(spec,data,c,items,*,legacy=False):
     screen(spec)
+    if spec.get("rectifier"):
+        from .rectifier import check
+        check(items["diode"],items["diode"]["evidence"],spec,data["boost"])
     if not legacy or "joint" in c or spec.get("mixed"):
         ensure(c.get("joint"),"缺少双路联合仿真")
         context = c
@@ -124,6 +134,8 @@ def build(project_id,spec,proposal,provider,items,data,calc,ranking,report):
     special = {codes["regulator"]:data["boost"]["pins"],codes["ldo"]:data["ldo"]["pins"],
                codes["diode"]:{"1":"K","2":"A"}}
     bindings = {}
+    if spec.get("rectifier"):
+        special[codes["diode"]] = items["diode"]["evidence"]["pins"]
     if triple:
         special[codes["stepdown"]] = calc["buck"]["chip"]["pins"]
     for code,row in rows.items():
@@ -138,7 +150,7 @@ def build(project_id,spec,proposal,provider,items,data,calc,ranking,report):
                 upper="R1",lower="R2",cin="C1",cout="C2",ldoin="C3",ldoout="C4",ff="C5")
     feed = calc["feed"]
     functions = dict(regulator=dict(SW="SW",GND="GND",EN="VIN",VIN="VIN",FB="FB"),
-                     ldo=dict(IN=feed,EN=feed,GND="GND",OUT="VLO",NC=None),diode=dict(A="SW",K="VHI"))
+                     ldo=dict(IN=feed,EN=feed,GND="GND",OUT="VLO",NC=None),diode=dict(A="SW",K="VHI",C="VHI"))
     links = {k:[mapping[role] for role in bindings[codes[k]]["roles"]] for k,mapping in functions.items()}
     for k,rail in (("source","VIN"),("sink","VHI"),("aux","VLO"),("cin","VIN"),("cout","VHI"),
                    ("ldoin",feed),("ldoout","VLO"),("lower","FB")):
@@ -176,6 +188,8 @@ def build(project_id,spec,proposal,provider,items,data,calc,ranking,report):
     design = dict(schema="copperpact.sheet.v2",name="三路电源" if triple else "双路电源",project_id=project_id,source=digest(study),
                   parts={k:[refs[k],v] for k,v in codes.items()},nets=nets,nc=nc,layout=layout)
     job = prepare(design,oracle,library,shapes=shapes)
+    if spec.get("supply_tree"):
+        job["page"]["supply_tree"] = [["ldo",0],["ldo",2],["ldoin",0]]
     ensure(not design_check(job),"电源网络与逐脚预期不符")
     return job,study,dict(source=source,pins=pins)
 
@@ -188,6 +202,10 @@ def summary(study):
     model = study["manual"]["ldo"]["model"]
     extra = (f"从 TI 索引发现 {model['part']}，原始模型分压 {model['divider_mv']} mV。\n"
              if "index" in model else "")
+    if study["spec"].get("rectifier"):
+        doc = items["diode"]["evidence"]
+        extra += (f"ST {doc['part']} · 25 ℃ 时 1 A 压降上限 {doc['vf_mv']} mV，"
+                  f"20 V 漏电上限 {doc['leak_ua']} µA。仿真使用通用肖特基近似。\n")
     if c.get("comparison"):
         extra += "Buck 原文件对照 " + "、".join(
             f"{r['vin']:g} V "+("通过" if r["passed"] else "未通过") for r in c["comparison"])+"。以下为适配版。\n"

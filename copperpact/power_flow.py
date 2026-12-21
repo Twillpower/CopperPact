@@ -236,7 +236,11 @@ def preview(chat):
             change, approval = refeed(prior,job,negotiate=True)
             note = (f"输入改为 {spec['in_mv']}～{spec['max_mv']} mV。"
                     f"仅改接 {', '.join(change['pins'])}，{change['before']} → {change['after']}。"
-                    "只改副本，保留元件、布局与导线几何。编辑器会写入网标的默认位置和显示层次。")
+                    "只改副本，保留元件、布局与导线几何。")
+            if len(change["fields"])==1:
+                note += " 这三个叶端共用同一分支，只改一处网标，重开核对显示层次。"
+            else:
+                note += "编辑器会写入网标的默认位置和显示层次。"
         else:
             change, approval = replacement(prior,job)
             proof["routes"] = deepcopy(prior["preview"]["routes"])
