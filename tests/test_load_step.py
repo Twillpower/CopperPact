@@ -118,6 +118,34 @@ class NativeBends(TestCase):
         self.assertEqual(job["retained_refs"],[])
         self.assertEqual(list(job["retained_wires"]),["w"])
 
+    def test_visible_net_local_order_after_bend(self):
+        label = dict(parentId="w",key="NET",value="VD",valueVisible=True,keyVisible=False,
+                     x=10,y=50,locked=False,zIndex=87)
+        self.base["w"]["tag"] = (dict(type="ATTR",id="tag"),label)
+        group = self.changed["w"]
+        group["tag"] = (dict(type="ATTR",id="tag"),dict(label,zIndex=6))
+        empty = dict.fromkeys("x y rotation color fontFamily fontSize fontWeight italic underline align "
+                              "keyVisible valueVisible fillColor".split())
+        empty.update(parentId="w",key="Relevance",value="[]",zIndex=5,yAxisDirection="up")
+        group["hidden"] = (dict(type="ATTR",id="hidden"),empty)
+        original = deepcopy(self.changed)
+        job,obs,moves = project_edits(self.job,self.obs,self.base,self.changed,[])
+        self.assertEqual(self.changed,original)
+        self.assertIn("网标层次 87 → 6",moves[0]["defaults"])
+        self.assertEqual(obs["wires"][0]["net"],"VD")
+        for key,changes in [
+                ("tag",dict(value="VB")),("tag",dict(x=15)),("tag",dict(zIndex=5)),
+                ("tag",dict(parentId="other")),("tag",dict(locked=True)),("tag",dict(zIndex=6.0)),
+                ("hidden",dict(zIndex=4)),("hidden",dict(value="[1]")),("hidden",dict(valueVisible=True)),
+                ("hidden",dict(key="NET")),("hidden",dict(parentId="other"))]:
+            with self.subTest(key=key,changes=changes), self.assertRaises(ValueError):
+                bad = deepcopy(self.changed)
+                bad["w"][key][1].update(changes)
+                project_edits(self.job,self.obs,self.base,bad,[])
+        del self.changed["w"]["hidden"]
+        with self.assertRaises(ValueError):
+            project_edits(self.job,self.obs,self.base,self.changed,[])
+
     def test_group_lock_net_style_and_endpoints(self):
         for bad in (dict(strokeWidth=5),dict(lineGroup="z"),dict(startX=20),
                     dict(startY=40),dict(locked=True),dict(endY=78)):

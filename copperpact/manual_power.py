@@ -142,6 +142,24 @@ def wire_defaults(owner,source,group):
         empty = dict.fromkeys("x y rotation color fontFamily fontSize fontWeight italic underline align "
                               "keyVisible valueVisible fillColor".split())
         empty.update(parentId=owner,key="Relevance",value="[]",zIndex=0,yAxisDirection="up")
+        if row.get("zIndex")!=0:
+            # Reference-point moves can number WIRE, its LINEs, Relevance,
+            # then NET locally. Compare on a copy. Reopen checks the actual
+            # saved group, including the new order and hidden attribute.
+            labels = [k for k,(h,_) in group.items() if h["type"]=="ATTR"]
+            ensure(len(labels)==1 and labels[0] in source and
+                   all(h["type"]=="LINE" for k,(h,_) in group.items() if k not in (owner,labels[0])),
+                   "手调导线没有唯一原网标")
+            key = labels[0]
+            previous,current = source[key][1],group[key][1]
+            a,b = previous.get("zIndex"),current.get("zIndex")
+            ensure(previous.get("parentId")==owner and previous.get("key")=="NET"
+                   and previous.get("valueVisible") is True and previous.get("locked") is False
+                   and type(a) is type(b) is int and a>=0 and b==len(group),
+                   "导线网标层次或身份异常")
+            empty["zIndex"] = b-1
+            current["zIndex"] = a
+            changed.append(f"网标层次 {a} → {b}")
         ensure(head==dict(type="ATTR",id=ident) and digest(row)==digest(empty),"导线新增非空关联或网标")
         changed.append("空关联")
     return changed
