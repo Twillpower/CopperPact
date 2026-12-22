@@ -1,6 +1,7 @@
 """Build local PSpice text circuits and compare exported voltages with a verified study."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
 from hashlib import sha256
 import json
 from math import fsum, isfinite
@@ -16,6 +17,8 @@ from .sheet import ensure
 
 DEFINITION = re.compile(rb"(?im)^[ \t]*\.(?:subckt|model)\s+([a-z0-9_]+)\b")
 FILES = ("boost.lib","ldo.lib","buck.lib")
+OPEN_NC = "Icp_nc nc 0 DC 0"
+PRINT = ".PRINT TRAN V([out]) V([ana]) V([vc])"
 SIGNATURE = re.compile(r"\bCPCASE_[A-F0-9]{24}\b",re.I)
 
 
@@ -60,6 +63,11 @@ def native(deck,case):
         elif line.startswith("X"):
             pins,key = line.rsplit(" ",1)
             result.append(pins+" "+wrappers.pop(key))
+            if key=="linear":
+                # PSpice checks even the unconnected terminal. An ideal
+                # zero-current branch leaves the device electrically open.
+                ensure(pins.split()[-1]=="nc","线性稳压器 NC 端口不符")
+                result.append(OPEN_NC)
         elif line.startswith((".save ",".meas ","Brest ","* ",".options ",".tran ",".end")):
             continue
         else:
@@ -67,7 +75,7 @@ def native(deck,case):
             result.append(line)
     ensure(not wrappers and sum(line.startswith("X") for line in result)==3,"未识别三路电源")
     result.extend([".OPTIONS NUMDGT=8 LIMPTS=0 RELTOL=.001 CHGTOL=1E-13 ITL4=150 ABSTOL=1E-8 VNTOL=1E-5",
-                   ".TRAN 100n 2.16m 0 100n SKIPBP",".PRINT TRAN V(out) V(ana) V(vc)",".END",""])
+                   ".TRAN 100n 2.16m 0 100n SKIPBP",PRINT,".END",""])
     return "\r\n".join(result).encode("ascii")
 
 
@@ -100,7 +108,7 @@ def prepare(folder,assets,*,st_model=False):
         # Rebuild from numeric values and requalified names. No caller-provided circuit text is executed.
         deck = joint.circuit(s,c,{k:v["model"]["name"] for k,v in data.items()},r["vin"],r["step_ns"])
         ensure(r["step_ns"]==100 and deck==r["deck"],"设计仿真网表与记录不一致")
-        identity = [manifest["project"],manifest["library"],r["sha256"]]
+        identity = [manifest["project"],manifest["library"],r["sha256"],PRINT,OPEN_NC]
         if st_model:
             identity.append(manifest["rectifier"])
         stamp = "CPCASE_"+digest(identity)[:24].upper()
@@ -149,9 +157,14 @@ def adapted(path,assets,files,manifest,study):
 
 
 def wave(text,case):
+    # Vendor library comments can contain words like "Error EOUT redefined".
+    # Only skip actual comment lines. An ORPSIM failure can return exit code 0.
+    errors = re.search(r"(?im)^(?![ \t]*\*)[^\r\n]*?\b(?:error|aborted|convergence problem|simulation interrupted)\b[^\r\n]*",text)
+    if errors:
+        raise ValueError("原生仿真失败 "+errors[0].strip()[:180])
     ensure(set(SIGNATURE.findall(text.upper()))=={case} and
            re.search(r"(?i)\bPSpice\b",text) and
-           not re.search(r"(?i)\b(?:error|aborted|convergence problem|simulation interrupted)\b",text),
+           len(re.findall(r"(?im)^[ \t]*JOB CONCLUDED[ \t]*\r?$",text))==1,
            "原生输出版本、工况标识或运行状态不符")
     rows = []
     reading = False
@@ -161,8 +174,12 @@ def wave(text,case):
             reading = True
         elif reading and cells:
             if len(cells)==4 and all(re.fullmatch(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:E[-+]?\d+)?",v) for v in cells):
-                t,*voltages = map(float,cells)
-                ensure(abs(t-len(rows)*1e-7)<1e-10 and all(isfinite(v) for v in voltages),
+                # The last time can print as 2.1599999E-03. Compare in decimal
+                # so an exact 100 ps rounding difference survives conversion.
+                t = Decimal(cells[0])
+                voltages = list(map(float,cells[1:]))
+                ensure(0<=t<=1 and abs(t-Decimal(len(rows)).scaleb(-7))<=Decimal("1e-10")
+                       and all(isfinite(v) for v in voltages),
                        "原生波形缺样、重号、步长或电压异常")
                 rows.append(voltages)
             elif not set(line.strip())<={"-"," "}:
@@ -194,6 +211,13 @@ def compare(study,r,rows):
     return dict(vin=r["vin"],windows=checks,voltage_ok=all(x["voltage_ok"] for x in checks))
 
 
+def read_wave(path,stamp):
+    ensure(path.is_file() and path.resolve()==path and path.stat().st_size<=32000000,
+           "缺少完整的本机 PSpice 输出 "+path.name)
+    raw = path.read_bytes()
+    return wave(raw.decode("latin1"),stamp),sha256(raw).hexdigest()
+
+
 def inspect(folder,files,manifest,study,*,reference=None):
     for name,content in files.items():
         path = folder/name
@@ -204,11 +228,8 @@ def inspect(folder,files,manifest,study,*,reference=None):
     for case,r in zip(manifest["cases"],runs,strict=True):
         ensure(case["vin"]==r["vin"],"参照输入端点不符")
         path = folder/(case["stem"]+".out")
-        ensure(path.is_file() and path.resolve()==path and path.stat().st_size<=32000000,
-               "缺少完整的本机 PSpice 输出 "+path.name)
-        raw = path.read_bytes()
-        rows = wave(raw.decode("latin1"),case["stamp"])
-        reports.append(dict(compare(study,r,rows),sha256=sha256(raw).hexdigest()))
+        rows,checksum = read_wave(path,case["stamp"])
+        reports.append(dict(compare(study,r,rows),sha256=checksum))
     return dict(endpoints=reports,voltage_ok=all(x["voltage_ok"] for x in reports),
                 equivalent=None,release_allowed=False)
 

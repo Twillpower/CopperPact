@@ -175,6 +175,18 @@ python -B -X utf8 -S -m copperpact.agent_server --eda --datasheets --codex-calls
 
 ### 优化升压输出纹波
 
+如果安装了 PSpice for TI 23.1，在原本的助手启动命令中追加 `--pspice-cmd` 和本机可信的 `pspice.exe` 绝对路径。运行时会依次打开和退出独立仿真，完成后对话分别列出 PSpice 与 ngspice 的最差峰峰值。原生仿真器只打印三路电压。输入峰值、启动和电流仍使用 ngspice 筛查。
+
+若单颗电容达到目标，但其中一套求解器预测的纹波增大，助手会追加一次两颗同规格电容并联的仿真。建议采用并联方案时会列出每颗的容量和总标称值。若未同时改善两套结果或联合最差值未进一步降低，保留原设计。
+
+例如，设置环境变量 `PSPICE_CMD` 后，从仓库根目录恢复已核验的测试工程。将示例路径换成本机核验目录、厂商资料目录和 ngspice 47 控制台程序路径。
+
+```powershell
+python -B -X utf8 -S -m copperpact.agent_server --eda --resume runs/drawing-example --ti-assets assets --ngspice ngspice_con.exe --pspice-cmd "$env:PSPICE_CMD"
+```
+
+使用配对码连接后再发出优化指令。恢复工程需要 `--eda`，复算自身没有工程写入步骤。退出时用 Ctrl+C 停止本机服务。
+
 在已核验的三路同步阶跃对话中输入「优化升压输出纹波」。使用本机求解器测量原值和更高的电容档位，若选用受支持的 ST 整流器则使用其专用模型。无需调用外部语言模型。结果列出各档最差满载纹波、ngspice 输入峰值电流和建议，保留原图与手调导线。启动时显式提供 `--pspice-cmd` 才会另外执行原生批处理。输入「用 PSpice 优化升压输出纹波」会强制要求这个选项。命令和限制见[原生对照与纹波筛查](branch-study.md#升压输出电容筛查)。
 
 ## 保留电源图手工调整

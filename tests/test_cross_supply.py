@@ -150,6 +150,7 @@ class NativeReplay(TestCase):
         result = pspice.native(deck,stamp).decode("ascii").splitlines()
         self.assertEqual(result[:4],[stamp,'.INC "boost.lib"','.INC "ldo.lib"','.INC "buck.lib"'])
         self.assertEqual(result[4:8],["X0 in0 gnd chip0","X1 in1 gnd chip1","X2 in2 gnd chip2","Rfeed a b 1"])
+        self.assertEqual(result[-2],".PRINT TRAN V([out]) V([ana]) V([vc])")
         self.assertFalse(any("rest" in line for line in result))
         ref = ".tran 10n 2m\nVsource x y 12\n.save v(x)\n.meas tran v avg v(x)\n"
         check = pspice.adapted_deck(pspice.native(deck,stamp),ref).decode().splitlines()
@@ -173,12 +174,31 @@ class NativeReplay(TestCase):
             with self.assertRaises(ValueError):
                 pspice.qualify([other,other,other])
 
+    def test_nc_is_still_open_and_other_pins_are_unchanged(self):
+        stamp = "CPCASE_"+"3"*24
+        lines = ["test"]
+        for key,lib,pins in (("hi","boost","a b"),("linear","ldo","x y z w nc"),("low","buck","n m")):
+            lines.extend([f".subckt {key} {pins}",f".include {lib}.lib",f"XIC {pins} chip_{key}",
+                          f".ends {key}",f"X{key} {pins} {key}"])
+        deck = "\n".join(lines)
+        raw = pspice.native(deck,stamp).decode("ascii").splitlines()
+        self.assertEqual(raw[4:8],["Xhi a b chip_hi","Xlinear x y z w nc chip_linear",
+                                   "Icp_nc nc 0 DC 0","Xlow n m chip_low"])
+        with self.assertRaisesRegex(ValueError,"NC"):
+            pspice.native(deck.replace("w nc linear","w supply linear"),stamp)
+
     def test_output_identity_time_grid_and_voltage_windows(self):
         stamp = "CPCASE_"+"A"*24
         header = "PSpice - fixture\n"+stamp+"\n TIME V(OUT) V(ANA) V(VC)\n"
-        text = header+"\n".join(f"{i*1e-7:.8E} 4.8 2.7 1.6" for i in range(21601))
+        text = header+"\n".join(f"{i*1e-7:.8E} 4.8 2.7 1.6" for i in range(21601))+"\n  JOB CONCLUDED\n"
         data = pspice.wave(text,stamp)
-        for bad in (text.replace(stamp,"wrong"),text+"\nERROR",text.rsplit("\n",1)[0],
+        rounded = text.replace("2.16000000E-03","2.1599999E-03")
+        self.assertNotEqual(rounded,text)
+        self.assertEqual(pspice.wave("** Error in old release\r\n"+rounded,stamp),data)
+        for bad in (text.replace(stamp,"wrong"),text+"\nERROR",text.rsplit("\n",3)[0],
+                    text.replace("JOB CONCLUDED",""),text+"JOB CONCLUDED\n",
+                    text+"  ERROR(ORPSIM-16306): invalid output\n",
+                    rounded.replace("2.1599999E-03","2.1599998E-03"),
                     text.replace("0.00000000E+00","1.00000000E-07"),text.replace("V(VC)","V(VIN)")):
             with self.assertRaises(ValueError):
                 pspice.wave(bad,stamp)

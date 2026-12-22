@@ -60,6 +60,78 @@ class FilterStudy(TestCase):
         with self.assertRaises(ValueError):
             ripple.rank(self.spec,2200,self.rows)
 
+    def test_parallel_branches_keep_separate_esr_and_identity(self):
+        files,meta=source()
+        with self.assertRaisesRegex(ValueError,"串联电阻"):
+            ripple.variant(files,meta,2200,4700,parallel=True)
+        deck=files["example.cir"].replace(b"C2 c",b"Resr out c 0.035\r\nC2 c")
+        files["example.cir"]=deck
+        meta["cases"][0]["circuit"]=sha256(deck).hexdigest()
+        _,single=ripple.variant(files,meta,2200,4700)
+        updated,pair=ripple.variant(files,meta,2200,4700,parallel=True)
+        self.assertEqual(updated["example.cir"].splitlines()[2:6],
+                         [b"Resr out c 0.035",b"C2 c 0 4700n",b"Resr2 out cpar 0.035",b"C2par cpar 0 4700n"])
+        self.assertEqual(pair["trial"]["total_nf"],9400)
+        self.assertNotEqual(pair["cases"][0]["stamp"],single["cases"][0]["stamp"])
+        self.assertEqual(files["example.cir"],deck)
+
+    def test_one_extra_trial_requires_both_solvers_to_improve(self):
+        def native(row,worst,ok=True):
+            return dict(row,native=dict(endpoints=[
+                dict(vin=v,voltage_ok=ok,windows=[dict(rail="a",window="full",pp_mv=worst)])
+                for v in (3.1,3.2)]))
+        rows=[native(r,p) for r,p in zip(self.rows,(24,35,38))]
+        def evaluate(pair=None):
+            return ripple.rank(self.spec,2200,rows,native=True,paired=pair)
+        self.assertEqual(ripple.retry_size(evaluate()),4700)
+        self.assertIsNone(ripple.retry_size(ripple.rank(self.spec,2200,self.rows)))
+        pair=trial(9400,22,25)
+        result=evaluate(native(pair,20))
+        self.assertEqual((result["proposed_nf"],result["unit_nf"],result["proposed_count"]),(9400,4700,2))
+        self.assertIn("2 × 4.7 µF 并联",ripple.summary(dict(result,folder="test")))
+        self.assertFalse(result["release_allowed"])
+        self.assertIsNone(ripple.retry_size(result))
+        for bad in (native(pair,24),native(pair,14,False),native(trial(9400,50,48),22)):
+            plan=evaluate(bad)
+            self.assertIsNone(plan["proposed_nf"])
+            self.assertIn("保留原设计",ripple.summary(dict(plan,folder="test")))
+        with self.assertRaisesRegex(ValueError,"分歧档位"):
+            evaluate(native(trial(10000,23,24),12))
+        rows[1]=native(rows[1],19)
+        self.assertIsNone(ripple.retry_size(evaluate()))
+        with self.assertRaisesRegex(ValueError,"分歧档位"):
+            evaluate(native(pair,17))
+
+    def test_native_optimization_runs_a_bounded_follow_up(self):
+        study=dict(calculation=dict(cout_nf=2200),spec=self.spec)
+        meta=dict(project="ok")
+        def fake_variant(files,m,old,nf,parallel=False):
+            return {"manifest.json":b"test"},dict(nf=nf,paired=parallel)
+        def inspect(folder,files,m,study,reference):
+            expected=str(m["nf"])+("x2" if m["paired"] else "")
+            self.assertEqual(folder.name,expected)
+            mv={"2200":25,"4700":34,"10000":38,"4700x2":20}[expected]
+            return dict(endpoints=[dict(vin=r["vin"],voltage_ok=True,
+                windows=[dict(rail="a",window="full",pp_mv=mv)]) for r in reference])
+        with TemporaryDirectory() as tmp,patch.object(ripple,"fingerprint",return_value="ok"), \
+                patch.object(ripple,"variant",side_effect=fake_variant), \
+                patch.object(ripple.pspice,"prepare",return_value=({},meta,study)), \
+                patch.object(ripple.pspice,"inspect",side_effect=inspect), \
+                patch.object(ripple,"native_batch") as batch:
+            root=Path(tmp).resolve()
+            exe=root/"pspice.exe"
+            exe.touch()
+            for name in ("2200","4700","10000","4700x2"):
+                (root/name).mkdir()
+                (root/name/"manifest.json").write_bytes(b"test")
+            with patch.object(ripple,"sweep",return_value=(root,study,self.rows)), \
+                    patch.object(ripple,"evaluate",return_value=trial(9400,18,24)) as extra:
+                plan=ripple.optimize(root,None,None,command=exe,notify=lambda *args:None)
+            self.assertEqual(plan["proposed_nf"],9400)
+            self.assertEqual(batch.call_count,4)
+            extra.assert_called_once()
+            self.assertTrue((root/"4700x2"/"comparison.json").is_file())
+
     def test_input_peak_reported_independently_of_worst_ripple(self):
         self.rows[0]["endpoints"][0]["imax"]=-0.835
         plan = ripple.rank(self.spec,2200,self.rows)
@@ -78,12 +150,35 @@ class FilterStudy(TestCase):
                 for v in (3.1,3.2)])
         result=ripple.rank(self.spec,2200,self.rows,native=True)
         self.assertEqual(result["proposed_nf"],10000)
+        message = ripple.summary(dict(result,folder="local"))
+        self.assertIn("PSpice 53.000",message)
+        self.assertIn("ngspice 49.000",message)
         self.assertFalse(result["release_allowed"])
         self.rows[2]["native"]["endpoints"][1]["voltage_ok"]=False
         self.assertIsNone(ripple.rank(self.spec,2200,self.rows,native=True)["proposed_nf"])
         self.rows[1]["native"]["endpoints"].pop()
         with self.assertRaises(ValueError):
             ripple.rank(self.spec,2200,self.rows,native=True)
+
+    def test_native_flags_and_zero_exit_with_solver_error(self):
+        files,meta=source()
+        for name,flags in (("psp_cmd.exe",["-r"]),("PSpice.exe",["-r","-e"])):
+            with self.subTest(name=name),TemporaryDirectory() as tmp:
+                folder=Path(tmp).resolve()
+                exe=folder/name
+                exe.touch()
+                for key,data in files.items():
+                    (folder/key).write_bytes(data)
+                def send_failure(args,**kwargs):
+                    self.assertEqual(args,[str(exe),*flags,str(folder/"example.cir")])
+                    self.assertEqual(kwargs["cwd"],folder)
+                    (folder/"example.out").write_text("ERROR(ORPSIM-15141): disconnected",encoding="ascii")
+                    return ripple.subprocess.CompletedProcess(args,0)
+                with patch.object(ripple.subprocess,"run",side_effect=send_failure):
+                    with self.assertRaisesRegex(ValueError,"ORPSIM-15141"):
+                        ripple.native_batch(exe,folder,files,meta)
+                with self.assertRaises(ValueError):
+                    ripple.executable(folder/"other.exe")
 
     def test_no_launch_if_input_changed_or_out_exists(self):
         files,meta=source()
