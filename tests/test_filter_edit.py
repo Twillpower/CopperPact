@@ -1,0 +1,124 @@
+"""Synthetic filter branches and evidence checks without a host or model."""
+from copy import deepcopy
+from hashlib import sha256
+from unittest import TestCase
+from unittest.mock import patch
+
+from copperpact import filter_edit as edit, filter_flow as flow
+from copperpact.assistant import Conversation
+
+
+def decision():
+    return dict(before_nf=2200,unit_nf=4700,proposed_nf=9400,proposed_count=2,goal_mv=48,
+                candidates=[dict(nf=2200,native_mv=36,adapted_mv=60,worst_mv=60,adapted_peak_a=.29),
+                            dict(nf=4700,native_mv=42,adapted_mv=39,worst_mv=42,adapted_peak_a=.34),
+                            dict(nf=9400,unit_nf=4700,count=2,native_mv=28,adapted_mv=32,worst_mv=32,
+                                 eligible=True,adapted_peak_a=.39)])
+
+
+class FilterReview(TestCase):
+    def test_feedback_dividers_are_still_verified_after_replacement(self):
+        from copperpact import power_change
+        names = ("upper","lower","high","low")
+        parts = {k:dict(ref=f"R{i}",code=f"C{i}") for i,k in enumerate(names,1)}
+        study = dict(selected=parts,spec=dict(mixed=True),filter_revision=dict(count=2),
+                     calculation=dict(cout_nf=9400),
+                     baseline_calculation=dict(upper=17000,lower=11000,
+                                               buck=dict(runs=[dict(upper=35000,lower=9000)])))
+        labels = {str(i):f"{v}kΩ" for i,v in enumerate([17,11,35,9],1)}
+        receipt = dict(ids={"R"+i:i for i in labels})
+        with patch.object(power_change,"snapshot",return_value=(dict(parts=parts),{},receipt,"abc")), \
+                patch.object(power_change,"saved_guard",return_value=dict(display_names=labels)):
+            self.assertEqual(power_change.check_values("test",study)["R3"],"35kΩ")
+            labels["3"]="34kΩ"
+            with self.assertRaisesRegex(ValueError,"反馈"):
+                power_change.check_values("test",study)
+
+    def test_model_has_no_command_or_override(self):
+        sample = decision()
+        sample["project"]="private"
+        with patch.object(flow,"propose") as model:
+            model.return_value = dict(index=2,reason="两边均改善"),dict(kind="codex")
+            result = flow.decide("优化升压滤波",sample,dict(available_ma=800))
+            self.assertNotIn("private",str(model.call_args))
+            self.assertEqual(result["proposal"]["index"],2)
+            for invalid in (-1,0,1,3,True,"2"):
+                model.return_value[0]["index"]=invalid
+                with self.assertRaises(ValueError):
+                    flow.decide("修改滤波",sample,dict(available_ma=800))
+            model.return_value[0]["index"]=2
+            with self.assertRaises(ValueError):
+                flow.decide("修改滤波",sample,dict(available_ma=350))
+            model.return_value[0]["command"]="run"
+            with self.assertRaises(ValueError):
+                flow.decide("修改滤波",sample,dict(available_ma=800))
+
+    def test_copy_requires_real_improvement_and_both_endpoints(self):
+        spec = dict(in_mv=3150,max_mv=3350)
+        evidence = dict(voltage_ok=True,endpoints=[
+            dict(vin=v,windows=[dict(rail="a",window="full",pp_mv=p)])
+            for v,p in ((3.15,26),(3.35,27))])
+        runs = [dict(vin=v,app=.031,imax=-.37,arise=.00025) for v in (3.15,3.35)]
+        self.assertEqual(flow.assess(decision(),evidence,runs,spec)["native_mv"],27)
+        for bad in (dict(evidence,voltage_ok=False),dict(evidence,endpoints=evidence["endpoints"][:1])):
+            with self.assertRaises(ValueError):
+                flow.assess(decision(),bad,runs,spec)
+        for app in (.042,.062):
+            with self.assertRaises(ValueError):
+                flow.assess(decision(),evidence,[dict(r,app=app) for r in runs],spec)
+        evidence["endpoints"][1]["windows"][0]["pp_mv"]=36
+        with self.assertRaises(ValueError):
+            flow.assess(decision(),evidence,runs,spec)
+
+    def test_exact_two_new_conductors(self):
+        prior = [dict(id="old",line=[35,80,85,80],net="P")]
+        add = [dict(id="one",line=[30,70,55,70],net="X"),dict(id="two",line=[95,70,125,70],net="Y")]
+        wires=deepcopy(prior+add)
+        wires[1]["line"]=[55,70,30,70]
+        self.assertEqual(edit.additions(dict(wires=wires),prior,add),{"one","two"})
+        for idx in range(3):
+            wrong=deepcopy(wires)
+            wrong[idx]["net"]="bad"
+            with self.assertRaises(ValueError):
+                edit.additions(dict(wires=wrong),prior,add)
+        with self.assertRaises(ValueError):
+            edit.additions(dict(wires=wires+wires[:1]),prior,add)
+
+    def test_readback_changes_stamp_and_actual_capacitance(self):
+        title = "CPCASE_"+"A"*24
+        raw = (title+"\r\nResr out c 0.03\r\nC2 c 0 2200n\r\n.END\r\n").encode()
+        case = dict(stem="low",stamp=title,circuit=sha256(raw).hexdigest())
+        inputs = ({"low.cir":raw},dict(cases=[case]),dict(calculation=dict(cout_nf=2200)))
+        branches=[dict(nf=4700,code="C234",ref=ref,pins=["VHI","GND"]) for ref in ("C9","C31")]
+        a,m=flow.rebuild(inputs,branches,{},"first")
+        b,_=flow.rebuild(inputs,branches,{},"second")
+        self.assertEqual(a["low.cir"].count(b"4700n"),2)
+        self.assertNotEqual(a["low.cir"],b["low.cir"])
+        self.assertEqual(m["project"],"first")
+        for key,value in (("nf",2200),("ref","C9"),("pins",["VIN","GND"])):
+            with self.assertRaises(ValueError):
+                flow.rebuild(inputs,[branches[0],dict(branches[1],**{key:value})],{},"third")
+
+    def test_no_writes_on_stale_approval(self):
+        c=Conversation(allow_eda=True,foreground=True)
+        c.stage="preview"
+        c.power=c.dual=True
+        c.pending=dict(kind="filter")
+        c.saved={"job":{}}
+        c.view=dict(approval="current")
+        with patch.object(edit,"apply") as write,self.assertRaises(ValueError):
+            c.advance(dict(action="create",approval="stale",revision=c.revision))
+        write.assert_not_called()
+
+    def test_values_and_library_constraints(self):
+        item = dict(footprint="same",mpn="CL21A475KPFNNNE",code="C200",name="CL21A475KPFNNNE",
+                    brand="SAMSUNG(test)",package="C0805",
+                    description="容值:4.7uF;精度:±10%;额定电压:16V;温度系数:X5R;")
+        self.assertTrue(edit.suitable(item,4700,"same"))
+        self.assertFalse(edit.suitable(item,10000,"same"))
+        self.assertFalse(edit.suitable(item,4700,"other"))
+        self.assertFalse(edit.suitable(dict(item,description=item["description"].replace("16V","6.3V")),4700,"same"))
+        for label in ("4.7uF","4.7µF","4700nF"):
+            self.assertEqual(edit.capacity(label),4700)
+        with self.assertRaises(ValueError):
+            edit.capacity("4700pF")

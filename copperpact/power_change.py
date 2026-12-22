@@ -24,7 +24,8 @@ def check_values(folder, study):
     if study.get("spec",{}).get("mixed"):
         arms.extend([("high","upper"),("low","lower")])
     for key,leg in arms:
-        calc = study["calculation"]
+        # Parallel output capacitors leave both feedback dividers unchanged.
+        calc = study["baseline_calculation"] if "filter_revision" in study else study["calculation"]
         if key!=leg:
             calc = calc["buck"]["runs"][0]
         part = job["parts"][key]

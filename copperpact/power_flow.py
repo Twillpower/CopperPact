@@ -48,6 +48,9 @@ def resume(chat, job, obs, report, study, source):
     from .power_change import check_values
     from .regulator import feedback
     spec, calc = study["spec"], study["calculation"]
+    if study.get("filter_revision"):
+        from .filter_flow import resume as restore_filter
+        return restore_filter(chat,job,obs,report,study,source)
     if spec.get("dual"):
         from .dual_research import verify
         verify(spec,study["manual"],calc,study["selected"],legacy=True)
@@ -80,6 +83,7 @@ def resume(chat, job, obs, report, study, source):
 
 def send(chat, text, model):
     saved = chat.saved
+    prior_filter = chat.view.get("ripple_plan")
     turns = [text] if saved else [*chat.turns,text]
     validate_turns(turns)
     if chat.stage=="conflict":
@@ -112,6 +116,10 @@ def send(chat, text, model):
         chat.view = deepcopy(saved["power_view"])
         chat.job = saved["job"]
         chat.profile = saved["profile"]
+        ensure(not chat.view.get("filter_result"),"滤波副本为复核版，继续改版请恢复原核验版")
+        if ("纹波" in text and "升压" in text and any(w in text for w in ("改图","并联","应用","预览"))):
+            from .filter_flow import preview as filter_preview
+            return filter_preview(chat,text,model,prior_filter)
         from .manual_power import plan as hand_plan
         if hand_plan(chat,text):
             return

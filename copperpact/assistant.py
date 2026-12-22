@@ -193,6 +193,7 @@ class Conversation:
         self.profile = constraints(profile) if profile is not None else None
 
     def reset(self):
+        self.filter_sources = None
         self.project = secrets.token_hex(6)
         self.saved = self.pending = self.hand = None
         self.history = []
@@ -218,10 +219,15 @@ class Conversation:
 
     def state(self):
         config = self.profile
+        view = self.view
+        if view.get("study",{}).get("filter_revision"):
+            # Older clients render a single-capacitor sweep for any dual study.
+            # Show the current comparison via chat and omit historical runs.
+            view = {k:v for k,v in view.items() if k!="study"}
         return dict(project=self.project, revision=self.revision, stage=self.stage, history=self.history,
                     model_calls=self.remaining, eda=self.allow_eda, cached=bool(self.reports),
                     profile=config and {k: config[k] for k in ("name", "parameters", "connectors")},
-                    foreground=self.foreground, integrated=self.integrated, release_allowed=False, **self.view)
+                    foreground=self.foreground, integrated=self.integrated, release_allowed=False, **view)
 
     def note(self, text):
         self.history.append(dict(role="assistant", text=text))
@@ -512,6 +518,9 @@ class Conversation:
             report = execute(self,approval)
             if report is None:
                 return
+        elif self.pending and self.power and self.pending.get("kind")=="filter":
+            from .filter_flow import execute
+            report = execute(self,approval)
         elif self.pending and self.power:
             from .power_change import replacement
             from .rail_change import refeed
@@ -541,7 +550,8 @@ class Conversation:
             self._verified(report, job)
             self.note(("改图副本" if self.pending else "新工程") +
                       "已保存并重开，逐脚、封装、连线和原生规则核验通过。仍需人工审图。" +
-                      ("可继续增删欠压保护、外部使能或状态指示灯。" if self.modular else
+                      ("滤波改版仅供复核。再次改图请恢复原核验版。" if self.view.get("filter_result") else
+                       "可继续增删欠压保护、外部使能或状态指示灯。" if self.modular else
                        "可继续修改 A 路输出电压或输入范围。"+("输入「打开手工副本」可调整器件、导线和标注。" if self.foreground else "") if self.dual else
                        "可继续指定新的输出电压。" if self.power else "可继续输入位号和移动距离。"))
         else:

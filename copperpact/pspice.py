@@ -81,6 +81,8 @@ def native(deck,case):
 
 def prepare(folder,assets,*,st_model=False):
     job,_,report,study,_ = baseline(folder)
+    ensure("filter_revision" not in study and "parallel" not in job["parts"],
+           "并联改版需使用与重开副本绑定的复算记录，禁止套用原单颗网表")
     s,c = study["spec"],study["calculation"]
     ensure(s.get("mixed") and "step_pct" in s,"需要经过重开核验的三路阶跃工程")
     screen(s)

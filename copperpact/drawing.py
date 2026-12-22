@@ -68,7 +68,7 @@ def reopen(project, job, receipt, version, **checks):
 
 
 def _reopen(project, job, receipt, version, *, expected=None, capture=False, sources=(), guard=None,
-            retained=None, authorized=frozenset(), module_guard=None):
+            retained=None, authorized=frozenset(), module_guard=None, added_wires=None):
     with (project.opened(visible=True) if getattr(project,"verify_visible",False) else project.opened()):
         page = job.get("page", {})
         observed = invoke(project, "read", titles=bool(page.get("titles")),
@@ -113,6 +113,9 @@ def _reopen(project, job, receipt, version, *, expected=None, capture=False, sou
     if retained is not None:
         from .pageguard import page_state
         from .preservation import outside
+        if added_wires is not None:
+            from .filter_edit import additions
+            authorized = authorized | additions(observed,*added_wires)
         saved = outside(page_state(folder,observed["page"]),authorized)
         require(saved == retained, "重开后保护范围内存在原生改动")
         report.update(retained_sha256=digest(saved),retained_groups=len(saved))
