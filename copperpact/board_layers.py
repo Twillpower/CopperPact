@@ -38,7 +38,8 @@ def _aperture(shape, numbers, macro):
         _check(d > 0 and x == -u and y == v and x < 0 < y, "圆角矩形方向或尺寸无效")
         return "rect", 2*u+d, 2*y+d, d/2
     _check(min(values) > 0 and len(values) == (1 if shape == "C" else 2), "光圈外廓错误")
-    return ("circle" if shape == "C" else "rect", values[0], values[-1], Decimal(0))
+    _check(shape != "O" or values[0] != values[1], "长圆光圈长短轴相等")
+    return ({"C": "circle", "R": "rect", "O": "oval"}[shape], values[0], values[-1], Decimal(0))
 
 
 def _parse(raw, layer, *, precise=False):
@@ -61,7 +62,7 @@ def _parse(raw, layer, *, precise=False):
             elif not macro and row == _round_macro():
                 macro = True
             else:
-                m = re.fullmatch(r"%ADD([1-9]\d{1,4})(C|R|RoundRect),([^*]+)\*%", row)
+                m = re.fullmatch(r"%ADD([1-9]\d{1,4})(C|R|O|RoundRect),([^*]+)\*%", row)
                 _check(m and m[1] not in tools, "光圈定义不支持或重复")
                 tools[m[1]] = _aperture(m[2], m[3], macro)
             continue
@@ -139,6 +140,9 @@ def verify_layers(board, raw_zip_bytes):
     """Check both copper faces, top paste and mask openings. Never authorize manufacture."""
     _check(board.get("unit") == "um" and type(raw_zip_bytes) is bytes and
            len(raw_zip_bytes) <= 5500000, "需要微米板级数据及有界的原生 ZIP")
+    _check(all(p.get("side", "Top") == "Top" for p in board.get("parts", []))
+           and all(p.get("side", "Top") == "Top" for p in board["pads"]),
+           "原生光绘核对仅支持顶面装配")
     required = {"GTL", "GTS"}
     if any(not p["drill"] for p in board["pads"]):
         required.add("GTP")

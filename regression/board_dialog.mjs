@@ -60,6 +60,24 @@ picker.files = [{size: 500, text: async () => JSON.stringify(request.profile)}];
 await picker.onchange();
 assert.deepEqual(calls.pop(), request);
 
+const layout = show({eda:true, preview:{parts:[{ref:"F7",pins:["rail","rail",null]}]}});
+const controls = nodes.filter(n => n.tag==="select");
+const inputs = nodes.filter(n => n.tag==="input");
+assert.equal(inputs.length,fields.length+1);
+fields.slice(0,10).forEach((f,i)=>inputs[i].value=f.value);
+controls[0].value = "Bottom";
+controls[1].value = "auto";
+inputs.at(-2).value = "0.35";
+layout[1].click();
+assert.equal(calls.length,0);
+layout[0].click();
+const rotated = calls.pop();
+assert.deepEqual(rotated.profile.placement,{F7:{side:"Bottom",rotations:[0,90,180,270]}});
+assert.deepEqual(rotated.profile.rules.widths,{rail:350});
+inputs.at(-2).value = "0.05";
+layout[0].click();
+assert.equal(calls.length,0);
+
 const board = {native: true, image: "<svg/>", cam_check: {parts: 3, placements: 2, holes: 1},
   rules: request.profile.rules, placements: [["Q4", 5600, 6700, "Top", 270]],
   silk: [["Q4", 5600, 6700, 3900, 7850, 42, 7]], board_sha256: "a".repeat(64), approval: "synthetic"};

@@ -27,7 +27,7 @@ def sample(net="P", ref="D7"):
     pin = [ref, "1"]
     source = dict(source_sha256="a"*64, parts=[
         dict(ref=ref, code="item", footprint="shape", uid="identity", pins=[["1", net]])])
-    board = dict(board=[0, 0, 10160, 12700], parts=[dict(ref=ref, at=[2540, 2540],
+    board = dict(board=[0, 0, 10160, 12700], parts=[dict(ref=ref, at=[2540, 2540], rotation=0,
                  box=[2000, 1800, 3100, 3200])], pads=[dict(ref=pin[0], pin=pin[1], net=net,
                  at=[2540, 2540], size=[508, 1016], shape="rect", drill=0)],
                  lines=[[net, 1, 254, 2540, 2540, 2540, 5080],
@@ -36,7 +36,7 @@ def sample(net="P", ref="D7"):
     path = [0, 0, "L", 400, 0, 400, 500, 0, 500, 0, 0]
     raw = record("DOCHEAD", None, dict(docType="FOOTPRINT", uuid="shape"))
     raw += record("PAD", "pad", dict(num="1", centerX=0, centerY=0, padOffsetX=0, padOffsetY=0,
-                  padAngle=90, specialPad=[], layerId=1, hole=None, plated=True,
+                  padAngle=90, specialPad=[], layerId=1, hole=None, plated=True, padType="NORMAL",
                   defaultPad=dict(padType="RECT", width=40, height=20)))
     raw += record("DOCHEAD", None, dict(docType="PCB", uuid="pcb"))
     raw += record("RULE", "width", dict(width=10))
@@ -44,6 +44,11 @@ def sample(net="P", ref="D7"):
         raw += record("LAYER", str(layer), dict(layerId=layer, use=True))
     raw += record("COMPONENT", "dev", dict(x=100, y=100, angle=0, layerId=1,
                   locked=False, attrs={"Unique ID": "identity"}))
+    label = dict(parentId="dev", key="Designator", value=ref, origin="LEFT_BOTTOM",
+                 x=(2460-550*len(ref))/25.4, y=3500/25.4, layerId=3, angle=0,
+                 keyVisible=False, valueVisible=True, fontSize=42, strokeWidth=7,
+                 mirror=False, reverse=False, locked=False)
+    raw += record("ATTR", "label", label)
     raw += record("POLY", "edge", dict(path=path, layerId=11, width=4, locked=False))
     raw += record("VIA", "via", dict(locked=False, viaType="NORMAL", netName=net, centerX=100,
                   centerY=200, viaDiameter=30, holeDiameter=15))
@@ -52,7 +57,8 @@ def sample(net="P", ref="D7"):
     for name, _, layer, width, x, y, u, v in lines:
         raw += record("LINE", name, dict(netName=net, layerId=layer, width=width, locked=False,
                       startX=x, startY=y, endX=u, endY=v))
-    read = dict(items=[dict(ref=ref, id="dev", angle=0, layer=1, x=100, y=100, uid="identity",
+    read = dict(labels=[dict(label, id="label")],
+                items=[dict(ref=ref, id="dev", angle=0, layer=1, x=100, y=100, uid="identity",
                 footprint="shape", locked=False, pads=[["1", net, "pad"]])], lines=lines,
                 vias=[["via", net, 100, 200, 30, 15]], pins=deepcopy(source["parts"]),
                 border=[["edge", path]], ratlines=0, drc=dict(state="passed", totalCount=0,
@@ -107,7 +113,7 @@ class BoardNative(unittest.TestCase):
             return {"read":observed, "gerber":archive()}[op]
 
         with patch.object(native, "run_folder"), patch.object(native, "_source", return_value=(
-             {"pcb":"pcb"}, source, {})), patch.object(native, "clone", return_value=project), \
+             {"pcb":"pcb"}, source, {}, None)), patch.object(native, "clone", return_value=project), \
              patch.object(native, "_invoke", side_effect=invoke), patch.object(native, "_unchanged",
              return_value=raw), patch.object(native, "fingerprint", return_value="a"*64), \
              patch.object(native, "recovery", return_value=resume), patch.object(native, "_write") as write:
@@ -186,7 +192,7 @@ class BoardNative(unittest.TestCase):
                     "lines": dict(ids=["x", "y"]), "read": observed}[op]
 
         with patch.object(native, "run_folder"), patch.object(native, "_source", return_value=(
-             {"pcb": "pcb"}, source, {})), patch.object(native, "clone", return_value=project), \
+             {"pcb": "pcb"}, source, {}, None)), patch.object(native, "clone", return_value=project), \
              patch.object(native, "_invoke", side_effect=invoke), patch.object(native, "_unchanged",
              return_value=raw), patch.object(native, "fingerprint", return_value="a"*64):
             with self.assertRaisesRegex(EdaError, "DRC"):

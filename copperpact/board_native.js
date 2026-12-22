@@ -50,10 +50,13 @@ async function run() {
     const labels = (await A.getAll()).filter(v => v.getState_Key() === "Designator");
     const byOwner = new Map(labels.map(v => [v.getState_ParentPrimitiveId(),v]));
     check(items.length === a.points.length && byOwner.size === items.length &&
-          labels.length === items.length, "component count");
-    for (const [k,ref] of a.points) {
+          labels.length === items.length && new Set(a.points.map(row => row[0])).size === items.length,
+          "component count");
+    for (const [k,ref,x,y,sx,sy,fontSize,lineWidth,rotation] of a.points) {
       const c = byId.get(k), v = byOwner.get(k);
-      check(c && c.getState_Designator() === ref && !c.getState_PrimitiveLock() &&
+      check([x,y,sx,sy].every(Number.isSafeInteger) && [0,90,180,270].includes(rotation) &&
+            fontSize === 42 && lineWidth === 7 &&
+            c && c.getState_Designator() === ref && !c.getState_PrimitiveLock() &&
             c.getState_Layer() === 1 && c.getState_Rotation() === 0 && v &&
             !v.getState_PrimitiveLock() && v.getState_Value() === ref && v.getState_ValueVisible(),
             "component changed " + ref);
@@ -62,8 +65,11 @@ async function run() {
     const path = eda.pcb_MathPolygon.createPolygon([l,b,"L",r,b,r,t,l,t,l,b]);
     const outline = await P.create("",11,path,4,false);
     check(outline,"outline");
-    for (const [k,ref,x,y,sx,sy,fontSize,lineWidth] of a.points) {
-      check(await C.modify(k,{x:mil(x),y:mil(y)}), "move " + ref);
+    for (const [k,ref,x,y,sx,sy,fontSize,lineWidth,rotation] of a.points) {
+      check(await C.modify(k,{x:mil(x),y:mil(y),rotation}), "move " + ref);
+      const current = await C.get(k);
+      check(current && current.getState_Layer() === 1 &&
+            (current.getState_Rotation()+360)%360 === rotation, "rotation " + ref);
       check(await A.modify(id(byOwner.get(k)),{x:mil(sx),y:mil(sy),rotation:0,fontSize,lineWidth}),
             "label " + ref);
     }
@@ -88,6 +94,13 @@ async function run() {
     return {ids};
   }
   if (a.op === "read") {
+    const labels = (await A.getAll()).filter(v => v.getState_Key() === "Designator").map(v => ({
+      id:id(v), parentId:v.getState_ParentPrimitiveId(), key:v.getState_Key(), value:v.getState_Value(),
+      keyVisible:v.getState_KeyVisible(), valueVisible:v.getState_ValueVisible(), layerId:v.getState_Layer(),
+      x:v.getState_X(), y:v.getState_Y(), angle:v.getState_Rotation(), mirror:v.getState_Mirror(),
+      reverse:v.getState_Reverse(), fontSize:v.getState_FontSize(), strokeWidth:v.getState_LineWidth(),
+      locked:v.getState_PrimitiveLock()
+    }));
     const border = (await P.getAll(undefined,11)).map(p => [id(p),p.getState_Polygon().getSource()]);
     const lines = (await L.getAll()).map(l => [id(l),l.getState_Net(),l.getState_Layer(),
       l.getState_LineWidth(),l.getState_StartX(),l.getState_StartY(),l.getState_EndX(),l.getState_EndY()]);
@@ -95,7 +108,7 @@ async function run() {
       v.getState_Diameter(),v.getState_HoleDiameter()]);
     const ratlines = (await D.getRatlines()).total;
     const drc = await eda.pcb_Drc.checkDetailed({includeGroups:true});
-    return {...await components(),border,lines,vias,ratlines,drc};
+    return {...await components(),labels,border,lines,vias,ratlines,drc};
   }
   if (a.op === "gerber") {
     const file = await eda.pcb_ManufactureData.getGerberFile("Gerber");

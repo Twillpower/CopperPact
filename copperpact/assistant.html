@@ -22,6 +22,7 @@ nav .done{color:var(--accent);border-color:var(--accent)}
 .card{padding:14px;border:1px solid var(--line);border-radius:15px;margin-top:13px}.result{background:var(--card);border:0}
 .pcb-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(122px,1fr));gap:8px 12px;margin-top:10px}
 .pcb-grid label{color:var(--muted);font-size:12px}
+.pcb-grid select{display:block;width:100%;margin:5px 0}
 .process-failed{color:var(--warn);font-weight:600;margin:10px 0 5px}
 .measurements{font-variant-numeric:tabular-nums}
 .measurements dl{grid-template-columns:minmax(0,35%) minmax(0,1fr);gap:6px 10px}
@@ -338,6 +339,31 @@ function boardReview(parent, s) {
   for (const [name,label] of Object.entries({diameter:"外径", drill:"钻孔", ring:"最小孔环", space:"过孔净距"})) {
     input(name,label,holes);
   }
+  const parts = s.preview?.parts || [];
+  const poses = [], widths = [];
+  if (parts.length) {
+    const limits = details(manual,"可选 · 器件方向和分网线宽");
+    el(limits,"p","角度从顶面观察，逆时针为正。尝试多个方向时仍须核实连接器朝向。底面仅限离线贴片。","hint");
+    const controls = el(limits,"div",null,"pcb-grid");
+    for (const {ref} of parts) {
+      const item = el(controls,"label",ref);
+      const side = el(item,"select"), angle = el(item,"select");
+      el(side,"option","顶面").value = "Top";
+      el(side,"option","底面 · 离线").value = "Bottom";
+      for (const value of ["0","90","180","270","auto"])
+        el(angle,"option",value === "auto" ? "尝试四个方向" : value+"°").value = value;
+      side.value = "Top";
+      angle.value = "0";
+      poses.push({ref,side,angle});
+    }
+    el(limits,"p","以下线宽可留空。输入毫米数可单独加宽该网络。","hint");
+    const wiring = el(limits,"div",null,"pcb-grid");
+    for (const net of new Set(parts.flatMap(p => p.pins || []).filter(Boolean))) {
+      const field = el(el(wiring,"label",net),"input");
+      field.inputMode = "decimal";
+      widths.push([net,field]);
+    }
+  }
   function prepare(native) {
     const values = {};
     for (const [name,field] of Object.entries(entry)) {
@@ -352,7 +378,30 @@ function boardReview(parent, s) {
     }
     const {w,h,diameter,drill,ring,space,...rules} = values;
     rules.bridge = via.checked ? {diameter, drill, ring, clearance:space} : null;
-    const profile = {schema:"copperpact.board.v1",unit:"um",board:[0,0,w,h],keepouts:[],placement:{},rules};
+    const placement = Object.create(null);
+    for (const {ref,side,angle} of poses) {
+      if (side.value === "Bottom" && native) {
+        $("notice").textContent = "底贴仅支持离线预览，请核对 "+ref+" 的板面。";
+        side.focus();
+        return;
+      }
+      if (side.value === "Top" && angle.value === "0") continue;
+      placement[ref] = angle.value === "auto" ? {rotations:[0,90,180,270]} : {rotation:Number(angle.value)};
+      if (side.value === "Bottom") placement[ref].side = "Bottom";
+    }
+    for (const [net,field] of widths) {
+      const value = field.value.trim();
+      if (!value) continue;
+      const um = Math.round(Number(value)*1000);
+      if (!/^\d{1,4}(?:\.\d{1,3})?$/.test(value) || um < rules.width) {
+        $("notice").textContent = "请以毫米填写分网线宽，不得低于基准线宽。";
+        field.focus();
+        return;
+      }
+      rules.widths ??= Object.create(null);
+      rules.widths[net] = um;
+    }
+    const profile = {schema:"copperpact.board.v1",unit:"um",board:[0,0,w,h],keepouts:[],placement,rules};
     run({action:"board", profile, native});
   }
   const actions = el(manual,"div");
@@ -397,13 +446,13 @@ function boardReview(parent, s) {
     const placement = details(panel, "器件原点（µm）、板面与逆时针角度");
     placement.open = true;
     facts(placement, b.placements.map(([ref,x,y,side,angle]) =>
-      [ref, x + ", " + y + " · " + (side === "Top" ? "顶面" : side || "板面待核") +
+        [ref, x + ", " + y + " · " + (side === "Top" ? "顶面" : side === "Bottom" ? "底面" : "板面待核") +
         " · " + (angle == null ? "角度待核" : angle + "°")]));
     if (b.native && b.silk?.length) {
       const silk = details(panel, "位号丝印写入预览");
       silk.open = true;
       el(silk, "p", "分别列出器件原点、丝印锚点、字号和线宽，实际间距仍需复核原生光绘。", "hint");
-      facts(silk, b.silk.map(([ref,x,y,sx,sy,font,width]) => [ref,
+      facts(silk, b.silk.map(([ref,x,y,sx,sy,font,width,rotation=0]) => [ref + " · " + rotation + "°",
         "原点 " + x + ", " + y + " µm · 锚点 " + sx + ", " + sy + " µm · 字号 " + font +
         " mil · 线宽 " + width + " mil"]));
     }

@@ -1,4 +1,4 @@
-"""Review the BOM and top-side placement list against a board and independent assembly data."""
+"""Review the BOM and placement list against a board and independent assembly data."""
 
 import csv
 from hashlib import sha256
@@ -25,13 +25,15 @@ def _ints(values, length=2):
 
 
 def _angle(angle):
-    _require(type(angle) is int and angle in (0, 90, 180, 270), "需要顶面逆时针直角方向")
+    _require(type(angle) is int and angle in (0, 90, 180, 270), "需要逆时针直角方向")
     return angle
 
 
-def _absolute(origin, angle, offset):
-    # Local coordinates refer to the documented zero-degree pose, not to the observed pad.
+def _absolute(origin, angle, offset, side):
+    # The independent drawing uses a top-side zero pose. Reflect before turning.
     x, y = offset
+    if side == "Bottom":
+        x = -x
     a, b = [(x, y), (-y, x), (-x, -y), (y, -x)][angle // 90]
     return [origin[0]+a, origin[1]+b]
 
@@ -80,13 +82,17 @@ def _index(rows, external):
     for row in rows:
         _require(type(row) is dict, "装配物料格式无效")
         if external:
-            fields(row, ("ref", *_IDENTITY, "rotation", "origin", "pickup", "pin1"))
+            fields(row, {"ref", *_IDENTITY, "rotation", "origin", "pickup", "pin1"}
+                   | (row.keys() & {"side"}))
         for key in ("ref", *_IDENTITY):
             if not external and key in ("package", "manufacturer") and row.get(key, "") == "":
                 continue
             string(row.get(key))
         ref = row["ref"]
         _require(ref not in parts and row["assembly"] in ("smd", "pth"), "位号重复或装配类型无效 " + ref)
+        side = row.get("side", "Top")
+        _require(side in ("Top", "Bottom") and (side == "Top" or row["assembly"] == "smd"),
+                 "装配面无效或通孔器件未顶装 " + ref)
         _angle(row.get("rotation"))
         if external:
             _ints(row["origin"])
@@ -127,6 +133,11 @@ def _pads(board, parts):
         _ints(pad.get("at"))
         _require(min(_ints(pad.get("size"))) > 0 and type(pad.get("drill")) is int
                  and 0 <= pad["drill"] < min(pad["size"]), "焊盘尺寸或孔径错误 " + ref + "." + pin)
+        _require("side" not in pad, "焊盘板面由器件决定 " + ref + "." + pin)
+        w, h = pad["size"]
+        shape = pad.get("shape", "circle" if pad["drill"] else "rect")
+        _require(shape == "rect" or (shape == "circle" and w == h) or (shape == "oval" and w != h),
+                 "焊盘形状或尺寸无效 " + ref + "." + pin)
         indexed[ref][pin] = pad
     return indexed
 
@@ -158,10 +169,10 @@ def inspect_assembly(board, cam, reference=None):
     for ref in sorted(parts):
         part, contacts, wanted = parts[ref], pads[ref], basis.get(ref)
         origin, box, angle = part["at"], part["box"], part["rotation"]
-        for key in ("side", "layer"):
-            value = part.get(key, "Top")
-            if value != "Top" and not (type(value) is int and value == 1):
-                mismatch(ref, "geometry."+key, "Top", value)
+        side = part.get("side", "Top")
+        layer = part.get("layer", side)
+        if layer != side and not (type(layer) is int and layer == (1 if side == "Top" else 2)):
+            mismatch(ref, "geometry.layer", side, layer)
         if not (_inside(bounds, box[:2]) and _inside(bounds, box[2:]) and _inside(box, origin)):
             mismatch(ref, "geometry.origin_or_box", "inside", dict(origin=origin, box=box))
         for pin, pad in contacts.items():
@@ -183,8 +194,8 @@ def inspect_assembly(board, cam, reference=None):
         if ref in cpl:
             row = cpl[ref]
             position = [_microns(row[k], ref) for k in ("Mid X", "Mid Y")]
-            if row["Layer"] != "Top":
-                mismatch(ref, "cpl.layer", "Top", row["Layer"])
+            if row["Layer"] != side:
+                mismatch(ref, "cpl.layer", side, row["Layer"])
             if row["Rotation"] != str(angle):
                 mismatch(ref, "cpl.rotation", str(angle), row["Rotation"])
             if not _inside(box, position):
@@ -192,13 +203,13 @@ def inspect_assembly(board, cam, reference=None):
 
         # Envelope centres are diagnostic only. They are not evidence of a nozzle contact point.
         center = [(box[i]+box[i+2])/2 for i in (0, 1)]
-        detail = dict(ref=ref, assembly=part["assembly"], origin=origin, rotation=angle,
+        detail = dict(ref=ref, assembly=part["assembly"], side=side, origin=origin, rotation=angle,
                       envelope_center=center, envelope_offset=_delta(center, origin),
                       pin1=first, pin1_offset=_delta(first, origin) if first else None,
                       cpl=position, cpl_offset=_delta(position, origin) if position else None)
         details.append(detail)
         if wanted is None:
-            pending.append(dict(ref=ref, checks=["identity", "origin", "rotation", "pin1"] +
+            pending.append(dict(ref=ref, checks=["identity", "origin", "side", "rotation", "pin1"] +
                                 (["pickup"] if ref in smd else [])))
             if ref in smd and position and position != origin:
                 mismatch(ref, "cpl.origin", origin, position)
@@ -206,16 +217,19 @@ def inspect_assembly(board, cam, reference=None):
         for key in (*_IDENTITY, "rotation"):
             if part.get(key) != wanted[key]:
                 mismatch(ref, "reference."+key, wanted[key], part.get(key))
+        expected_side = wanted.get("side", "Top")
+        if side != expected_side:
+            mismatch(ref, "reference.side", expected_side, side)
         if not _inside(bounds, wanted["origin"]) or not _near(origin, wanted["origin"], tolerance):
             mismatch(ref, "reference.origin", wanted["origin"], origin)
         for key, actual in (("pin1", first), ("pickup", position)):
             if wanted[key] is None or actual is None:
                 continue
-            target = _absolute(wanted["origin"], wanted["rotation"], wanted[key])
+            target = _absolute(wanted["origin"], wanted["rotation"], wanted[key], expected_side)
             detail["expected_"+key] = target
             # Check both absolute position and offset. A shifted origin must not
             # compensate for an equal-and-opposite pin or pickup error.
-            local = _absolute(origin, wanted["rotation"], wanted[key])
+            local = _absolute(origin, wanted["rotation"], wanted[key], expected_side)
             if not _inside(bounds, target) or not _near(actual, target, tolerance):
                 mismatch(ref, "reference."+key, target, actual)
             elif not _near(actual, local, tolerance):

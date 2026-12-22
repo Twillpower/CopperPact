@@ -10,7 +10,7 @@ from .contract import digest
 _LAYERS = {
     "top.gtl": "Copper,L1,Top", "bottom.gbl": "Copper,L2,Bot",
     "top.gts": "Soldermask,Top", "bottom.gbs": "Soldermask,Bot",
-    "top.gtp": "Paste,Top", "outline.gko": "Profile,NP",
+    "top.gtp": "Paste,Top", "bottom.gbp": "Paste,Bot", "outline.gko": "Profile,NP",
 }
 _BOM = ["Designator", "Code", "Footprint", "MPN", "Quantity", "Assembly", "Package", "Manufacturer"]
 _CPL = ["Designator", "Mid X", "Mid Y", "Layer", "Rotation"]
@@ -76,10 +76,11 @@ def _read_gerber(data, function):
             if line == "G01*":
                 linear = True
                 continue
-            m = re.fullmatch(r"%ADD([1-9][0-9]+)([CR]),([0-9.X]+)\*%", line)
+            m = re.fullmatch(r"%ADD([1-9][0-9]+)([CRO]),([0-9.X]+)\*%", line)
             _require(m and m[1] not in tools, "光圈定义无效或重复")
             sizes = tuple(_um(number) for number in m[3].split("X"))
-            _require(len(sizes) == (1 if m[2] == "C" else 2) and min(sizes) > 0,
+            _require(len(sizes) == (1 if m[2] == "C" else 2) and min(sizes) > 0
+                     and (m[2] != "O" or sizes[0] != sizes[1]),
                      "光圈尺寸无效")
             tools[m[1]] = (m[2], sizes)
             continue
@@ -194,7 +195,14 @@ def _validate(board):
                      "物料文本或表格字段无效 " + key)
         ref = part["ref"]
         _require(ref not in parts and part.get("assembly") in ("smd", "pth"), "位号重复或装配类型不明")
-        _require(type(part.get("rotation")) is int and part["rotation"] == 0, "仅支持固定零度装配")
+        _require(type(part.get("rotation")) is int and part["rotation"] in (0, 90, 180, 270),
+                 "装配角度须为逆时针直角方向 " + ref)
+        side = part.get("side", "Top")
+        _require(side in ("Top", "Bottom") and (side == "Top" or part["assembly"] == "smd"),
+                 "装配面无效或通孔器件未顶装 " + ref)
+        layer = part.get("layer", side)
+        _require(layer == side or (type(layer) is int and layer == (1 if side == "Top" else 2)),
+                 "装配面与板层冲突 " + ref)
         inside(part.get("at"))
         parts[ref] = part["assembly"]
 
@@ -215,12 +223,14 @@ def _validate(board):
             nets.add(pad["net"])
         w, h = dimensions(pad.get("size"))
         inside(pad.get("at"), w+expansion, h+expansion)
-        if parts[key[0]] == "pth":
-            shape = pad.get("shape", "circle")
-            _require(shape == "rect" or (shape == "circle" and w == h), "通孔焊盘形状或尺寸无效")
+        _require("side" not in pad, "焊盘板面由器件决定")
+        pth = parts[key[0]] == "pth"
+        shape = pad.get("shape", "circle" if pth else "rect")
+        _require(shape == "rect" or (shape == "circle" and w == h)
+                 or (shape == "oval" and w != h), "焊盘形状或尺寸无效")
+        if pth:
             hole(pad["at"], min(w, h), pad.get("drill"))
         else:
-            _require(pad.get("shape", "rect") == "rect", "仅支持矩形贴片盘")
             _require(type(pad.get("drill")) is int and not pad["drill"], "贴片盘不得钻孔")
     _require(parts and set(parts) == {ref for ref, pin in pins}, "位号与焊盘集合不符")
     for line in board["lines"]:
@@ -244,23 +254,28 @@ def export_cam(board):
     layers = {name: [] for name in _LAYERS}
     holes = []
     expansion = 2 * board["rules"]["mask"]
+    mounting = {p["ref"]: p.get("side", "Top") for p in board["parts"]}
+    faces = {"Top": ("top.gtl", "top.gts", "top.gtp"),
+             "Bottom": ("bottom.gbl", "bottom.gbs", "bottom.gbp")}
     for pad in board["pads"]:
         x, y = pad["at"]
         w, h = pad["size"]
-        if pad["drill"] and pad.get("shape", "circle") == "circle":
-            item = ("C", (w,), x, y)
-            opening = ("C", (w+expansion,), x, y)
-        else:
-            item = ("R", (w, h), x, y)
-            opening = ("R", (w+expansion, h+expansion), x, y)
+        # Both faces use board coordinates. Rotation and reflection were applied at placement.
+        shape = pad.get("shape", "circle" if pad["drill"] else "rect")
+        aperture = {"circle": "C", "rect": "R", "oval": "O"}[shape]
+        dims = (w,) if aperture == "C" else (w, h)
+        item = (aperture, dims, x, y)
+        opening = (aperture, tuple(v+expansion for v in dims), x, y)
         if pad["drill"]:
-            layers["bottom.gbl"].append(item)
-            layers["bottom.gbs"].append(opening)
+            targets = faces.values()
             holes.append((x, y, pad["drill"]))
         else:
-            layers["top.gtp"].append(item)
-        layers["top.gtl"].append(item)
-        layers["top.gts"].append(opening)
+            targets = [faces[mounting[pad["ref"]]]]
+        for copper, mask, paste in targets:
+            layers[copper].append(item)
+            layers[mask].append(opening)
+            if not pad["drill"]:
+                layers[paste].append(item)
     for _, x, y, diameter, drill in board["vias"]:
         for name in ("top.gtl", "bottom.gbl"):
             layers[name].append(("C", (diameter,), x, y))
@@ -273,7 +288,7 @@ def export_cam(board):
     corners = [(0, 0), (w, 0), (w, h), (0, h), (0, 0)]
     layers["outline.gko"] = [("C", (100,), *a, *b) for a, b in zip(corners, corners[1:])]
     files = {name: _gerber(_LAYERS[name], features) for name, features in layers.items()
-             if features or name != "top.gtp"}
+             if features or not _LAYERS[name].startswith("Paste,")}
     if holes:
         files["plated.drl"] = _drill(holes)
     parts = sorted(board["parts"], key=lambda p: p["ref"])
@@ -281,7 +296,8 @@ def export_cam(board):
         [p["ref"], p["code"], p["footprint"], p["mpn"], 1, p["assembly"],
          p.get("package", ""), p.get("manufacturer", "")] for p in parts))
     files["cpl.csv"] = _csv(_CPL, (
-        [p["ref"], *map(_mm, p["at"]), "Top", p["rotation"]] for p in parts if p["assembly"] == "smd"))
+        [p["ref"], *map(_mm, p["at"]), mounting[p["ref"]], p["rotation"]]
+        for p in parts if p["assembly"] == "smd"))
     return files
 
 
@@ -293,16 +309,19 @@ def _expected_layer(board, name):
             (0, 0, w, 0), (w, 0, w, h), (w, h, 0, h), (0, h, 0, 0)))
     side = 2 if name.startswith("bottom.") else 1
     mask = name.endswith((".gts", ".gbs"))
-    paste = name.endswith(".gtp")
+    paste = name.endswith((".gtp", ".gbp"))
+    face = "Top" if side == 1 else "Bottom"
+    refs = {p["ref"] for p in board["parts"] if p.get("side", "Top") == face}
     expected = Counter()
     for pad in board["pads"]:
         drilled = pad["drill"] > 0
-        if (side == 2 and not drilled) or (paste and drilled):
+        if (not drilled and pad["ref"] not in refs) or (paste and drilled):
             continue
-        rectangular = not drilled or pad.get("shape") == "rect"
-        dims = pad["size"] if rectangular else pad["size"][:1]
+        shape = pad.get("shape", "circle" if drilled else "rect")
+        dims = pad["size"][:1] if shape == "circle" else pad["size"]
         sizes = tuple(d + 2 * board["rules"]["mask"] if mask else d for d in dims)
-        expected[("R" if rectangular else "C", sizes, *pad["at"])] += 1
+        code = "C" if shape == "circle" else "O" if shape == "oval" else "R"
+        expected[(code, sizes, *pad["at"])] += 1
     if not (paste or mask):
         expected.update(("C", (v[3],), v[1], v[2]) for v in board["vias"])
         expected.update(("C", (track[2],), *track[3:]) for track in board["lines"]
@@ -329,7 +348,8 @@ def _check_table(data, board, bom):
                      "物料、数量或装配方式不符 " + ref)
         else:
             x, y, layer, angle = row
-            _require([_um(x), _um(y)] == part["at"] and layer == "Top" and angle == str(part["rotation"]),
+            _require([_um(x), _um(y)] == part["at"] and layer == part.get("side", "Top")
+                     and angle == str(part["rotation"]),
                      "装配坐标、板面或旋转不符 " + ref)
     return len(observed)
 
@@ -344,8 +364,10 @@ def verify_cam(board, files):
     names = {*_LAYERS, "bom.csv", "cpl.csv"}
     if holes:
         names.add("plated.drl")
-    if not any(p["assembly"] == "smd" for p in board["parts"]):
-        names.remove("top.gtp")
+    mounted = {p.get("side", "Top") for p in board["parts"] if p["assembly"] == "smd"}
+    for side, paste in (("Top", "top.gtp"), ("Bottom", "bottom.gbp")):
+        if side not in mounted:
+            names.remove(paste)
     _require(names == files.keys(), "文件清单不符 " + str(sorted(names ^ files.keys())))
     counts = {}
     for name in sorted(files):

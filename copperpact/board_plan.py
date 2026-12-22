@@ -3,6 +3,7 @@
 from collections import defaultdict
 from copy import deepcopy
 from heapq import heappop, heappush
+from itertools import product
 from math import isqrt
 
 from . import pcb_batch, pcb_place, pcb_rules
@@ -20,13 +21,72 @@ def _pair(values):
     return values
 
 
+def _options(spec):
+    _require(type(spec) is dict and type(spec.get("parts")) is list
+             and 1 <= len(spec["parts"]) <= 1024, "需要非空器件列表")
+    options = []
+    for p in spec["parts"]:
+        _require(type(p) is dict and p.get("side", "Top") in ("Top","Bottom")
+                 and not ("rotation" in p and "rotations" in p), "器件板面或角度约束冲突")
+        angles = p.get("rotations", [p.get("rotation", 0)])
+        _require(type(angles) is list and 1 <= len(angles) <= 4 and all(
+            type(a) is int and a in (0,90,180,270) for a in angles) and
+            len(set(angles)) == len(angles), "需要不重复的直角方向列表")
+        options.append(angles)
+    return options
+
+
+def _candidates(options):
+    first = tuple(a[0] for a in options)
+    yield first
+    for i in range(1, max(map(len, options))):
+        yield tuple(a[i % len(a)] for a in options)
+    for i, angles in enumerate(options):
+        for a in angles[1:]:
+            yield first[:i] + (a,) + first[i+1:]
+    yield from product(*options)
+
+
+def _pose(spec, angles):
+    oriented = deepcopy(spec)
+    for p, angle in zip(oriented["parts"], angles):
+        p.pop("rotations", None)
+        p["rotation"] = angle
+        bottom = p.get("side") == "Bottom"
+
+        def transform(point):
+            x,y = _pair(point)
+            if bottom:
+                x = -x
+            for _ in range(angle//90):
+                x,y = -y,x
+            return [x,y]
+
+        _require(type(p.get("box")) is list and len(p["box"]) == 4, "缺少器件外廓")
+        l,b = _pair(p["box"][:2])
+        r,t = _pair(p["box"][2:])
+        _require(l < r and b < t, "器件外廓退化")
+        points = [transform([x,y]) for x in (l,r) for y in (b,t)]
+        p["box"] = [f(axis) for f in (min,max) for axis in zip(*points)]
+        _require(type(p.get("pads")) is list, "缺少焊盘表")
+        for pad in p["pads"]:
+            _require(type(pad) is dict, "焊盘数据无效")
+            pad["at"] = transform(pad.get("at"))
+            _pair(pad.get("size"))
+            if angle % 180:
+                pad["size"] = pad["size"][::-1]
+            _require(not bottom or pad.get("drill") == 0, "底面只支持贴片件")
+    return oriented
+
+
 def _placement(spec):
     fields(spec, ("unit", "board", "rules", "parts", "keepouts"))
     board, rules = spec["board"], spec["rules"]
     _require(type(board) is list and board[:2] == [0, 0] and min(_pair(board[2:])) > 0,
              "需要零原点矩形板框")
     dimensions = "edge gap grid clearance width step limit".split()
-    fields(rules, dimensions + ["mask", "bridge"])
+    _require(type(rules) is dict, "板级规则无效")
+    fields(rules, set(dimensions) | {"mask", "bridge"} | ({"widths"} & rules.keys()))
     _require(all(type(rules[k]) is int and 0 < rules[k] <= 10**7 for k in dimensions)
              and type(rules["mask"]) is int and 0 <= rules["mask"] < 10**7, "板级规则无效")
     via = rules["bridge"]
@@ -40,7 +100,8 @@ def _placement(spec):
         _require(type(p) is dict, "器件数据无效")
         optional = p.keys() & {"fixed", "target", "region"}
         labels = p.keys() & {"package", "manufacturer"}
-        fields(p, set("ref group box code footprint mpn uid pads".split()) | optional | labels)
+        fields(p, set("ref group box code footprint mpn uid pads".split()) | optional | labels |
+               (p.keys() & {"rotation","side"}))
         for key in ("code", "footprint", "mpn", "uid", *labels):
             string(p[key])
         _require(p["uid"] not in uids, "器件身份重复 " + p["uid"])
@@ -58,6 +119,10 @@ def _placement(spec):
                 nets[pad["net"]] = None
         rows.append(dict(ref=p["ref"], group=p["group"], box=p["box"], nets=list(nets),
                          **{k: p[k] for k in optional}))
+    widths = rules.get("widths", {})
+    _require(type(widths) is dict and widths.keys() <= {n for row in rows for n in row["nets"]} and
+             all(type(v) is int and rules["width"] <= v <= 10**7 for v in widths.values()),
+             "分网线宽须对应实际网络且不低于基准")
     return dict(unit=spec["unit"], board=board, edge=rules["edge"], gap=rules["gap"],
                 grid=rules["grid"], keepouts=spec["keepouts"], parts=rows)
 
@@ -75,7 +140,9 @@ def _absolute(spec, layout):
                  "装配原点超出板框 " + ref)
         part = {k: v for k, v in p.items() if k != "pads"}
         drilled = bool(p["pads"][0]["drill"])
-        part.update(at=anchor, box=layout["boxes"][ref], rotation=0, assembly="pth" if drilled else "smd")
+        part.update(at=anchor, box=layout["boxes"][ref], rotation=p.get("rotation",0),
+                    assembly="pth" if drilled else "smd")
+        side = 2 if p.get("side") == "Bottom" else 1
         parts.append(part)
         l, b, r, t = p["box"]
         for pad in p["pads"]:
@@ -85,7 +152,8 @@ def _absolute(spec, layout):
             _require(min(w, h) > 0 and type(d) is int and d >= 0 and bool(d) == drilled,
                      "焊盘尺寸、钻孔或装配方式不一致 " + ref)
             shape = pad.get("shape", "circle" if d else "rect")
-            _require(shape == "rect" or (shape == "circle" and d and w == h), "焊盘形状不符 " + ref)
+            _require(shape == "rect" or (shape == "circle" and w == h)
+                     or (shape == "oval" and w != h), "焊盘形状不符 " + ref)
             _require(not d or min(w, h) >= d + 2*ring, "通孔须留出孔环 " + ref)
             # Outer envelopes round away from the pad, even for odd diameters.
             rx, ry = (w+1)//2, (h+1)//2
@@ -95,7 +163,7 @@ def _absolute(spec, layout):
             box = [x-rx, y-ry, x+rx, y+ry]
             key = f"pad-{len(pads)}"
             drills[key] = d
-            geometry.append([key, pad["net"], 0 if d else 1, x, y, *box])
+            geometry.append([key, pad["net"], 0 if d else side, x, y, *box])
             pads.append(dict(ref=ref, pin=pad["pin"], net=pad["net"], at=[x, y],
                              size=[w, h], drill=d, shape=shape))
     _pad_clearance(spec["board"], geometry, gap, rules["mask"])
@@ -152,7 +220,8 @@ def _route(spec, rules):
         if key in attempted:
             break
         attempted.add(key)
-        jobs = [[n, [rules["width"]], 2 if rules["bridge"] else 0] for n in priority]
+        jobs = [[n, [rules.get("widths",{}).get(n,rules["width"])],
+                 2 if rules["bridge"] else 0] for n in priority]
         result = pcb_batch.batch(dict(spec, jobs=jobs, lines=[], vias=[], connected=[], preferred=[]))
         blocked = dict.fromkeys(result["remaining"])
         _require(not result["unselected"], "布线遗漏网络")
@@ -171,7 +240,7 @@ def _connected(pads, lines, vias, limit=10**7):
     nodes, through, holes = defaultdict(set), defaultdict(set), defaultdict(set)
     for _, net, layer, x, y, *_ in pads:
         if net is not None:
-            nodes[net].add((1, x, y))
+            nodes[net].add((layer or 1, x, y))
             if not layer:
                 through[net].add((x, y))
     for net, x, y, *_ in vias:
@@ -205,7 +274,7 @@ def _connected(pads, lines, vias, limit=10**7):
                 graph[a][b] = graph[b][a] = _length(*a[1:], *b[1:])
         for x, y in holes[net]:
             _require(min(len(graph[side, x, y]) for side in (1, 2)) > 1, "过孔未连接两面 " + net)
-        terminals = {(1, x, y) for x, y in by_net[net]}
+        terminals = {(side or 1, x, y) for _,n,side,x,y,*_ in pads if n == net}
         seen, pending = set(), [next(iter(terminals))]
         while pending:
             p = pending.pop()
@@ -242,7 +311,7 @@ def _bounded_tree(graph, terminals, holes, limit, net):
 
 def _geometry(spec, drills, constraints, lines, vias):
     """Recheck complete continuous geometry separately from grid search."""
-    pads = [dict(id=key, net=net, domain="board", layer="*" if not side else "1",
+    pads = [dict(id=key, net=net, domain="board", layer="*" if not side else str(side),
                  box=box, drill=drills[key]) for key, net, side, _, _, *box in spec["pads"]]
     _require(type(lines) is list and type(vias) is list and len(lines) + len(vias) <= 20000,
              "铜层数据无效")
@@ -252,7 +321,8 @@ def _geometry(spec, drills, constraints, lines, vias):
         _require(type(row) is list and len(row) == 7 and all(type(n) is int for n in row[1:]),
                  "线段字段无效")
         net, side, width, x, y, u, v = row
-        _require(side in (1, 2) and width == spec["min_width"], "线路板面或宽度不符")
+        _require(type(net) is str and side in (1, 2) and width ==
+                 constraints.get("widths",{}).get(net,spec["min_width"]), "线路板面或宽度不符")
         tracks.append(dict(id=f"track-{i}", net=net, layer=str(side), width=width,
                            start=[x, y], end=[u, v]))
     for i, row in enumerate(vias):
@@ -286,13 +356,17 @@ def _geometry(spec, drills, constraints, lines, vias):
 
 def verify(spec, board):
     """Verify against the original inputs, without rerunning the placement or route search."""
-    placement = _placement(spec)
+    options = _options(spec)
     fields(board, ("unit", "board", "rules", "parts", "pads", "lines", "vias"))
-    _require(type(board["parts"]) is list, "缺少器件记录")
-    points = {}
-    for p in board["parts"]:
+    _require(type(board["parts"]) is list and len(board["parts"]) == len(options), "缺少器件记录")
+    points, chosen = {}, []
+    for p, angles in zip(board["parts"], options):
         _require(type(p) is dict and "at" in p and type(p.get("ref")) is str, "缺少器件原点")
+        _require(type(p.get("rotation")) is int and p["rotation"] in angles, "转角超出授权约束")
+        chosen.append(p["rotation"])
         points[p["ref"]] = p["at"]
+    spec = _pose(spec, chosen)
+    placement = _placement(spec)
     layout = pcb_place.check(placement, points)
     expected, routing, drills = _absolute(spec, layout)
     for k, value in expected.items():
@@ -304,8 +378,28 @@ def verify(spec, board):
 
 def plan(spec):
     """Return a complete review candidate or raise without mutating the input."""
-    layout = pcb_place.place(_placement(spec))
-    board, routing, _ = _absolute(spec, layout)
-    board["lines"], board["vias"] = _route(routing, spec["rules"])
-    verify(spec, board)
-    return deepcopy(board)
+    options = _options(spec)
+    attempted, best, score, failure = set(), None, None, None
+    for angles in _candidates(options):
+        if len(attempted) >= 12:
+            break
+        if angles in attempted:
+            continue
+        attempted.add(angles)
+        oriented = _pose(spec, angles)
+        placement = _placement(oriented)
+        try:
+            layout = pcb_place.place(placement)
+            board, routing, _ = _absolute(oriented, layout)
+            board["lines"], board["vias"] = _route(routing, spec["rules"])
+            verify(spec, board)
+        except ValueError as exc:
+            failure = exc
+            continue
+        rank = (len(board["vias"]), sum(_length(*line[3:]) for line in board["lines"]),
+                len(board["lines"]))
+        if score is None or rank < score:
+            score, best = rank, board
+    if best is None:
+        raise ValueError(f"{len(attempted)} 组方向均未通过 · {failure}") from failure
+    return deepcopy(best)

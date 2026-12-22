@@ -17,15 +17,19 @@ class CamReaders(unittest.TestCase):
     def test_decode_external_aperture_numbering_and_precision(self):
         data = (b"%FSLAX46Y46*%\n%MOMM*%\n%TF.FileFunction,Copper,L1,Top*%\n"
                 b"%TF.FilePolarity,Positive*%\n%LPD*%\n%ADD35R,0.901X1.204*%\n"
-                b"%ADD55C,0.170*%\nG01*\nD35*\nX2001000Y3502000D03*\n"
+                b"%ADD55C,0.170*%\n%ADD11O,2.101X0.987*%\nG01*\nD35*\nX2001000Y3502000D03*\n"
+                b"D11*\nX3701000Y5902000D03*\n"
                 b"D55*\nX2001000Y3502000D02*\nX12001000Y3502000D01*\nM02*\n")
         self.assertEqual(board_cam._read_gerber(data, "Copper,L1,Top"), {
             ("R", (901, 1204), 2001, 3502): 1,
+            ("O", (2101, 987), 3701, 5902): 1,
             ("C", (170,), 2001, 3502, 12001, 3502): 1,
         })
         for token in (b"MOMM", b"LPD", b"X46", b"2001000", b"D35*", b"D02*", b"M02*"):
             with self.subTest(token=token), self.assertRaises(ValueError):
                 board_cam._read_gerber(data.replace(token, token + b"1"), "Copper,L1,Top")
+        with self.assertRaisesRegex(ValueError, "光圈尺寸"):
+            board_cam._read_gerber(data.replace(b"2.101", b"0.987"), "Copper,L1,Top")
 
     def test_plated_holes_share_diameter_tools(self):
         holes = [(1234, 4890, 300), (5051, 3100, 710), (9800, 6700, 300)]
@@ -101,6 +105,76 @@ class ExportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, stale):
                 board_cam.verify_cam(subset, {**files, stale: self.files[stale]})
 
+    def test_bottom_only_in_top_view(self):
+        part = dict(self.board["parts"][0], side="Bottom", rotation=270)
+        pad = dict(self.board["pads"][0], at=[3107, 5873], shape="oval", size=[503, 931])
+        board = dict(self.board, parts=[part], pads=[pad], lines=[], vias=[])
+        files = board_cam.export_cam(board)
+        self.assertNotIn("top.gtp", files)
+        self.assertNotIn("plated.drl", files)
+        self.assertIn(b"%TF.FileFunction,Paste,Bot*%", files["bottom.gbp"])
+        self.assertIn(b"A3,3.000,6.000,Bottom,270", files["cpl.csv"])
+        self.assertIn(b"O,0.585X1.013*", files["bottom.gbs"])
+        for name in ("bottom.gbl", "bottom.gbp"):
+            self.assertIn(b"O,0.503X0.931*", files[name])
+            self.assertIn(b"X3107000Y5873000D03*", files[name])
+        counts = board_cam.verify_cam(board, files)["counts"]
+        self.assertEqual((counts["top.gtl"], counts["top.gts"], counts["bottom.gbp"]), (0, 0, 1))
+        for name, old, new in (
+            ("bottom.gbl", b"O,0.503X0.931", b"R,0.503X0.931"),
+            ("bottom.gbp", b"O,0.503X0.931", b"O,0.931X0.503"),
+            ("bottom.gbp", b"Paste,Bot", b"Paste,Top"),
+            ("bottom.gbs", b"X3107000", b"X11893000"),
+            ("cpl.csv", b"Bottom", b"Top"), ("cpl.csv", b"270", b"90"),
+        ):
+            self.assertIn(old, files[name])
+            with self.subTest(name=name, old=old), self.assertRaisesRegex(ValueError, name):
+                board_cam.verify_cam(board, {**files, name: files[name].replace(old, new)})
+        with self.assertRaisesRegex(ValueError, "top.gtp"):
+            board_cam.verify_cam(board, {**files, "top.gtp": self.files["top.gtp"]})
+        del files["bottom.gbp"]
+        with self.assertRaisesRegex(ValueError, "bottom.gbp"):
+            board_cam.verify_cam(board, files)
+
+    def test_both_faces_and_plated_obround(self):
+        self.board["parts"][0].update(side="Top", rotation=90)
+        self.board["parts"][1].update(rotation=270)
+        self.board["parts"].append(dict(self.board["parts"][0], ref="N5", side="Bottom",
+                                        at=[7150, 3000], box=[6000, 2000, 8300, 4000], rotation=180))
+        self.board["pads"][0].update(shape="circle", size=[711, 711])
+        self.board["pads"][1].update(shape="oval", size=[1431, 1013])
+        self.board["pads"].append(dict(ref="N5", pin="1", net=None, at=[7147, 3009],
+                                       size=[825, 431], drill=0, shape="rect"))
+        files = board_cam.export_cam(self.board)
+        self.assertIn(b"A3,3.000,6.000,Top,90", files["cpl.csv"])
+        self.assertIn(b"N5,7.150,3.000,Bottom,180", files["cpl.csv"])
+        self.assertNotIn(b"J7", files["cpl.csv"])
+        for top, bottom in (("top.gtl", "bottom.gbl"), ("top.gtp", "bottom.gbp")):
+            self.assertIn(b"C,0.711*", files[top])
+            self.assertNotIn(b"R,0.825X0.431*", files[top])
+            self.assertIn(b"R,0.825X0.431*", files[bottom])
+            self.assertNotIn(b"C,0.711*", files[bottom])
+        self.assertIn(b"C,0.793*", files["top.gts"])
+        self.assertIn(b"R,0.907X0.513*", files["bottom.gbs"])
+        for name in ("top.gtl", "bottom.gbl"):
+            self.assertIn(b"O,1.431X1.013*", files[name])
+        for name in ("top.gts", "bottom.gbs"):
+            self.assertIn(b"O,1.513X1.095*", files[name])
+        self.assertEqual(files["plated.drl"], self.files["plated.drl"])
+        counts = board_cam.verify_cam(self.board, files)["counts"]
+        self.assertEqual((counts["top.gtp"], counts["bottom.gbp"], counts["cpl.csv"]), (1, 1, 2))
+        wrong = files["top.gtp"].replace(b"Paste,Top", b"Paste,Bot")
+        with self.assertRaisesRegex(ValueError, "bottom.gbp"):
+            board_cam.verify_cam(self.board, {**files, "bottom.gbp": wrong})
+
+    def test_defaults_and_unrotated_top_agree_byte_for_byte(self):
+        for part in self.board["parts"]:
+            part["side"] = "Top"
+        self.board["pads"][0]["shape"] = "rect"
+        self.board["pads"][1]["shape"] = "circle"
+        self.assertEqual(board_cam.export_cam(self.board), self.files)
+        self.assertTrue(board_cam.verify_cam(self.board, self.files)["consistent"])
+
     def test_renaming_and_parameter_sensitivity(self):
         self.board["parts"][0]["ref"] = self.board["pads"][0]["ref"] = "U97"
         renamed = board_cam.export_cam(self.board)
@@ -146,7 +220,10 @@ class ExportTests(unittest.TestCase):
 
     def test_reject_inconsistent_inputs(self):
         for key, index, field, value in (
-            ("parts", 0, "rotation", 90), ("parts", 0, "mpn", "=6+7"), ("parts", 1, "ref", "A3"),
+            ("parts", 0, "rotation", 45), ("parts", 0, "mpn", "=6+7"), ("parts", 1, "ref", "A3"),
+            ("parts", 0, "rotation", False), ("parts", 0, "side", 2), ("parts", 1, "side", "Bottom"),
+            ("parts", 0, "layer", 2),
+            ("pads", 0, "side", "Bottom"), ("pads", 1, "shape", "oval"), ("pads", 2, "shape", "ellipse"),
             ("pads", 1, "size", [900, 1100]), ("pads", 2, "drill", 1300),
             ("pads", 0, "shape", "circle"), ("pads", 0, "at", [50, 8999]),
             ("vias", 1, 4, True), ("lines", 1, 1, 3), ("lines", 0, 2, 0),
@@ -161,6 +238,8 @@ class ExportTests(unittest.TestCase):
                 board_cam.verify_cam(board, self.files)
 
     def test_minimal_package_without_assets(self):
+        self.board["parts"][0].update(side="Bottom", rotation=90)
+        self.board["pads"][0]["shape"] = "oval"
         root = Path(board_cam.__file__).resolve().parent
         with tempfile.TemporaryDirectory() as tmp:
             package = Path(tmp, "copperpact")
@@ -169,7 +248,8 @@ class ExportTests(unittest.TestCase):
                 shutil.copyfile(root / name, package / name)
             code = ("import json,sys; from copperpact.board_cam import export_cam,verify_cam; "
                     "from copperpact.board_view import svg; b=json.loads(sys.stdin.read()); "
-                    "assert svg(b).startswith('<svg'); print(verify_cam(b,export_cam(b))['holes'])")
+                    "assert svg(b).startswith('<svg'); f=export_cam(b); "
+                    "assert 'bottom.gbp' in f and 'top.gtp' not in f; print(verify_cam(b,f)['holes'])")
             result = subprocess.run([sys.executable, "-B", "-E", "-X", "utf8", "-S", "-c", code],
                                     cwd=tmp, input=json.dumps(self.board), encoding="utf-8",
                                     capture_output=True, timeout=10)

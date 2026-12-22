@@ -90,7 +90,7 @@ def _parse(raw, ext):
             elif not macro and row == _round_macro():
                 macro = True
             else:
-                m = re.fullmatch(r"%ADD([1-9]\d{1,4})(C|R|RoundRect),([^*]+)\*%", row)
+                m = re.fullmatch(r"%ADD([1-9]\d{1,4})(C|R|O|RoundRect),([^*]+)\*%", row)
                 _check(m and m[1] not in tools, f"第 {line} 行光圈定义不支持或重复")
                 shape, w, h, r = _aperture(m[2], m[3], macro)
                 tools[m[1]] = shape, float(w), float(h), float(r)
@@ -190,7 +190,7 @@ def _openings(drawing, board, bottom):
         pad = expected.pop(tuple(map(round, pos)), None)
         _check(pad and shape == pad.get("shape", "circle" if pad["drill"] else "rect"),
                f"阻焊第 {line} 行闪孔位置或形状不符")
-        r = w/2 if shape == "circle" else radius
+        r = min(w,h)/2 if shape in ("circle","oval") else radius
         # A rounded opening is the Minkowski sum of an inner rectangle and a disk.
         windows.append((pos, w/2-r, h/2-r, r,
                         dict(ref=pad["ref"], pin=pad["pin"], mask_line=line, at_um=list(pos))))

@@ -100,6 +100,65 @@ class AssemblyTests(unittest.TestCase):
                 self.ref["parts"][0]["pickup"] = [0, 0]
                 self.rejected("reference.pickup")
 
+    def test_bottom_poses_from_independent_offsets(self):
+        self.board["pads"][0].update(size=[305, 431], shape="oval")
+        self.board["pads"][1].update(shape="circle")
+        self.board["pads"][2].update(size=[981, 890], shape="oval")
+        for angle, pin, opposite, x, y in (
+            (0, [4600, 3500], [3800, 4100], "4.100", "4.000"),
+            (90, [4500, 4200], [3900, 3400], "4.000", "3.700"),
+            (180, [3800, 4100], [4600, 3500], "4.300", "3.600"),
+            (270, [3900, 3400], [4500, 4200], "4.400", "3.900"),
+        ):
+            with self.subTest(angle=angle):
+                self.board["parts"][0].update(side="Bottom", rotation=angle)
+                self.board["pads"][0]["at"], self.board["pads"][1]["at"] = pin, opposite
+                self.ref["parts"][0].update(side="Bottom", rotation=angle, pickup=[100, 200])
+                self.cam["cpl.csv"] = ("Designator,Mid X,Mid Y,Layer,Rotation\n"
+                                       f"M9,{x},{y},Bottom,{angle}\n").encode()
+                report = self.review()
+                self.assertTrue(report["complete"])
+                self.assertEqual(report["parts"][1]["side"], "Bottom")
+                self.assertEqual(report["parts"][1]["expected_pin1"], pin)
+                self.board["pads"][0]["at"], self.board["pads"][1]["at"] = opposite, pin
+                self.rejected("reference.pin1")
+                self.board["pads"][0]["at"], self.board["pads"][1]["at"] = pin, opposite
+                self.cam["cpl.csv"] = self.cam["cpl.csv"].replace(b"Bottom", b"Top")
+                self.rejected("cpl.layer")
+
+    def test_reference_must_distinguish_sides_even_for_symmetric_offsets(self):
+        self.ref["parts"][0]["pin1"][0] = 0
+        self.board["pads"][0]["at"][0] = 4200
+        self.board["parts"][0]["side"] = "Bottom"
+        self.cam["cpl.csv"] = self.cam["cpl.csv"].replace(b"Top", b"Bottom")
+        self.rejected("reference.side")
+        self.ref["parts"][0]["side"] = "Bottom"
+        self.assertTrue(self.review()["complete"])
+        screen = inspect_assembly(self.board, self.cam)
+        self.assertTrue(screen["consistent"])
+        self.assertFalse(screen["complete"])
+        self.assertIn("side", screen["unverified"][1]["checks"])
+        for obj in (self.board, self.ref):
+            for index, value in ((0, "Bot"), (0, 2), (1, "Bottom")):
+                with self.subTest(index=index, value=value), self.assertRaisesRegex(ValueError, "装配面"):
+                    obj["parts"][index]["side"] = value
+                    self.review()
+                obj["parts"][index]["side"] = "Top" if index else "Bottom"
+
+    def test_through_hole_rotation_and_pad_contract(self):
+        self.board["parts"][1]["rotation"] = 90
+        self.ref["parts"][1]["rotation"] = 90
+        self.board["parts"][1]["box"] = [8200, 1400, 10200, 4600]
+        self.board["pads"][2]["at"], self.board["pads"][3]["at"] = [9200, 2300], [9200, 3700]
+        self.assertTrue(self.review()["complete"])
+        self.ref["parts"][1]["rotation"] = 270
+        self.rejected("reference.rotation")
+        for field, value in (("shape", "oval"), ("shape", "ellipse"), ("side", "Top")):
+            self.board["pads"][2][field] = value
+            with self.assertRaisesRegex(ValueError, "焊盘"):
+                self.review()
+            del self.board["pads"][2][field]
+
     def test_radial_tolerance_and_wrong_pin(self):
         self.ref["tolerance"] = 5
         self.board["pads"][0]["at"] = [3803, 3504]
@@ -184,9 +243,13 @@ class AssemblyTests(unittest.TestCase):
 
     def test_renamed_and_isolated(self):
         self.board["parts"][0]["ref"] = self.ref["parts"][0]["ref"] = "Q85"
+        for obj in (self.board, self.ref):
+            obj["parts"][0].update(side="Bottom", rotation=90)
+        self.board["pads"][0]["at"], self.board["pads"][1]["at"] = [4500, 4200], [3900, 3400]
         for pad in self.board["pads"][:2]:
             pad["ref"] = "Q85"
         self.cam = {k: v.replace(b"M9", b"Q85") for k, v in self.cam.items()}
+        self.cam["cpl.csv"] = self.cam["cpl.csv"].replace(b"Top,0", b"Bottom,90")
         renamed = self.review()
         self.assertTrue(renamed["complete"])
         with tempfile.TemporaryDirectory() as tmp:

@@ -44,6 +44,55 @@ def packed(layers):
 
 
 class BoardLayers(unittest.TestCase):
+    def test_circle_and_obround_top_pads_across_layers(self):
+        for shape, size, aperture, mask in (
+            ("circle", [500, 500], b"C,0.5", b"C,0.56"),
+            ("oval", [500, 800], b"O,0.5X0.8", b"O,0.56X0.86"),
+            ("oval", [800, 500], b"O,0.8X0.5", b"O,0.86X0.56"),
+        ):
+            board, rows = records()
+            board["pads"][0].update(shape=shape, size=size)
+            for ext in ("GTL", "GTP"):
+                rows[ext] = rows[ext].replace(b"R,0.5X0.8", aperture)
+            rows["GTS"] = rows["GTS"].replace(b"R,0.56X0.86", mask)
+            with self.subTest(aperture=aperture):
+                result = verify_layers(board, packed(rows))
+                self.assertTrue(result["mask_match"] and result["paste_match"])
+                for ext in ("GTL", "GTP", "GTS"):
+                    damaged = rows[ext].replace(mask if ext == "GTS" else aperture, b"R,0.5X0.8")
+                    with self.assertRaisesRegex(ValueError, "形状"):
+                        verify_layers(board, packed(dict(rows, **{ext: damaged})))
+
+    def test_reject_unverified_bottom_mounting_and_invalid_obround(self):
+        board, rows = records()
+        for change in (dict(parts=[dict(ref="Q4", side="Bottom")]),
+                       dict(pads=[dict(board["pads"][0], side="Bottom"), board["pads"][1]])):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "底面|顶面"):
+                verify_layers(dict(board, **change), packed(rows))
+        board["pads"][0]["shape"] = "oval"
+        rows["GTP"] = rows["GTP"].replace(b"R,0.5X0.8", b"O,0.5X0.8")
+        rows["GTS"] = rows["GTS"].replace(b"R,0.56X0.86", b"O,0.56X0.86")
+        for replacement in (b"O,0.5", b"O,0.5X0.5", b"O,0.8X0.5", b"O,0.5X0.8X0.1",
+                            b"O,0X0.8", b"O,0.5X-0.8", b"C,0.5X0.8"):
+            modified = rows["GTL"].replace(b"R,0.5X0.8", replacement)
+            with self.subTest(aperture=replacement), self.assertRaises(ValueError):
+                verify_layers(board, packed(dict(rows, GTL=modified)))
+
+    def test_through_pad_obround_requires_both_layers_and_no_paste(self):
+        board, rows = records()
+        board["pads"][1].update(shape="oval", size=[1000, 1200])
+        for ext in ("GTL", "GBL"):
+            rows[ext] = rows[ext].replace(b"C,1.0", b"O,1.0X1.2")
+        for ext in ("GTS", "GBS"):
+            rows[ext] = rows[ext].replace(b"C,1.06", b"O,1.06X1.26")
+        result = verify_layers(board, packed(rows))
+        self.assertTrue(result["mask_match"])
+        self.assertEqual(result["layers"]["GTP"]["flashes"], 1)
+        for ext in ("GBL", "GBS"):
+            broken = rows[ext].replace(b"O,1.0", b"R,1.0")
+            with self.subTest(layer=ext), self.assertRaisesRegex(ValueError, "形状"):
+                verify_layers(board, packed(dict(rows, **{ext: broken})))
+
     def test_two_sides_preserve_network_and_variable_width(self):
         board, layers = records()
         for width in (230, 250):

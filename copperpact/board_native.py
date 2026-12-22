@@ -59,7 +59,19 @@ def _document(contents, suffix):
     return found[0]
 
 
-def _source(folder, expected, board):
+def _rotation(part):
+    value = part.get("rotation")
+    require(part.get("side", "Top") == "Top" and type(value) is int and value in (0, 90, 180, 270),
+            "原生 PCB 仅支持顶面直角方向 " + part["ref"])
+    return value
+
+
+def _matches_angle(angle, expected):
+    # A host may represent 270 degrees as -90. Do not round a near-right angle.
+    return type(angle) in (int, float) and -360 < angle < 360 and angle % 360 == expected
+
+
+def _source(folder, expected, board, *, restoring=False):
     """Bind to a verified, unopened PCB and the same schematic pin ledger."""
     job, obs, _, sha = sheet_snapshot(folder)
     require(sha == expected, "原理图源工程已变更")
@@ -75,17 +87,22 @@ def _source(folder, expected, board):
             records[1][3]["board"] == entry["board"] == next(iter(profile["boards"])),
             "仅允许从空白且身份相符的 PCB 开始")
 
-    require(obs["page"] == page and obs["input_sha256"] == digest(job) and
+    require(obs.get("reopened") is True and obs["page"] == page and obs["input_sha256"] == digest(job) and
             obs["project_id"] == job["project_id"], "原理图与工程身份不一致")
     source = dict(source_sha256=expected, parts=[])
     components = []
+    geometry = {}
     parts = {p["ref"]: p for p in board["parts"]}
     require(len(parts) == len(board["parts"]) == len(obs["parts"]) and board["unit"] == "um",
             "PCB 器件数或单位错误")
     for row in obs["parts"]:
         ref = row["ref"]
         p = parts.get(ref)
-        require(p and p["rotation"] == 0 and p["footprint"] == row["footprint"], "封装变化 " + ref)
+        require(p and p["footprint"] == row["footprint"], "封装变化 " + ref)
+        _rotation(p)
+        for pad in row["geometry"]:
+            require(len(pad) == 10 and (ref, pad[0]) not in geometry, "重开焊盘表不完整或重复")
+            geometry[ref, pad[0]] = pad
         source["parts"].append(dict(ref=ref, code=row["code"], uid=row["uid"],
                                     footprint=row["local_footprint"],
                                     pins=[[str(i), n] for i, n in enumerate(row["pins"], 1)]))
@@ -95,22 +112,27 @@ def _source(folder, expected, board):
     planned = dict(source_sha256=expected, components=components)
     require(compare_pads(source, planned)["consistent"] and
             len(board["pads"]) == sum(len(c["pads"]) for c in components), "PCB 与原理图端点不一致")
-    _pads(_document(snapshot, ".esch2"), board, source)
-    _placement(board, parts)
-    return dict(page=page, pcb=pcb), source, snapshot
+    _pads(_document(snapshot, ".esch2"), board, source, geometry=geometry)
+    if not restoring:
+        _placement(board, parts)
+    return dict(page=page, pcb=pcb), source, snapshot, geometry
 
 
-def _pads(raw, board, source, items=None):
+def _pads(raw, board, source, items=None, *, geometry=None):
     """Compare actual saved geometry to the board, not the coarser SDK pad positions."""
     shapes = defaultdict(dict)
     for (doc, uuid), kind, pid, body in _records(raw):
         if doc == "FOOTPRINT" and kind == "PAD":
             require(body and body["num"] not in shapes[uuid], "焊盘重复或已删除")
             shapes[uuid][body["num"]] = (pid, body)
-    locations = {p["ref"]: p["at"] for p in board["parts"]}
+    parts = {p["ref"]: p for p in board["parts"]}
     planned = {(q["ref"], q["pin"]): q for q in board["pads"]}
+    require(len(planned) == len(board["pads"]) and
+            (geometry is None or geometry.keys() == planned.keys()), "焊盘表身份变化")
     for p in source["parts"]:
         ref, footprint = p["ref"], p["footprint"]
+        rotation = _rotation(parts[ref])
+        x, y = parts[ref]["at"]
         pads = shapes[footprint]
         require(set(pads) == {k for k, _ in p["pins"]}, "项目内封装脚号不符 " + ref)
         if items is not None:
@@ -119,22 +141,44 @@ def _pads(raw, board, source, items=None):
         for pin, (_, g) in pads.items():
             q = planned[ref, pin]
             pad = g["defaultPad"]
-            hole = g["hole"] or {}
-            x, y = locations[ref]
-            # Physical offsets in LCEDA are already expressed on the board axes.
-            at = [x + _um(g["centerX"]), y + _um(g["centerY"])]
-            size = [round(pad[k]*25.4) for k in ("width", "height")]
-            if g["padAngle"] % 180:
+            hole = g["hole"]
+            angle = g["padAngle"]
+            w, h = pad["width"], pad["height"]
+            # Rotate the local centre around the footprint origin, not the pad itself.
+            u, v = _um(g["centerX"]), _um(g["centerY"])
+            dx, dy = ((u, v), (-v, u), (-u, -v), (v, -u))[rotation // 90]
+            at = [x+dx, y+dy]
+            size = [_um(w), _um(h)]
+            require(type(angle) in (int, float) and angle % 90 == 0 and min(size) > 0,
+                    "焊盘角度或尺寸无效 " + ref + "." + pin)
+            if (angle + rotation) % 180:
                 size.reverse()
-            drill = round(hole.get("width", 0)*25.4)
+            drill = 0
+            if hole is not None:
+                require(hole.get("holeType") == "ROUND" and
+                        type(hole.get("width")) in (int, float) and
+                        type(hole.get("height")) in (int, float) and hole["width"] == hole["height"],
+                        "不支持槽孔或非圆孔 " + ref + "." + pin)
+                drill = _um(hole["width"])
+                # Zero on both axes is a documented SMD placeholder. A tiny
+                # drilled hole that rounds to zero must never use this branch.
+                require(drill > 0 or (hole["width"] == 0 and geometry is not None),
+                        "孔径无效或缺少重开层表 " + ref + "." + pin)
+            if geometry is not None:
+                layers = [1, 2, *range(15, 47)] if drill else [1]
+                observed = geometry[ref, pin]
+                require(observed == [pin, pad["padType"], "NORMAL", True, g["centerX"],
+                        g["centerY"], angle, w, h, layers] and observed[3] is True
+                        and all(type(v) is int for v in observed[-1]),
+                        "封装与重开焊盘不一致 " + ref + "." + pin)
             shape = q.get("shape", "circle" if drill else "rect")
             require(_um(g["padOffsetX"]) == _um(g["padOffsetY"]) == 0 and
-                    g["padAngle"] % 90 == 0 and not g["specialPad"] and
-                    g["layerId"] == (12 if drill else 1) and
-                    (not drill or g["plated"] and hole["holeType"] == "ROUND"
-                     and hole["width"] == hole["height"]) and
-                    (shape == "rect" and pad["padType"] == "RECT" and not pad.get("radius")
-                     or shape == "circle" and pad["padType"] == "ELLIPSE" and size[0] == size[1])
+                    not g["specialPad"] and g["padType"] == "NORMAL" and g["plated"] is True and
+                    type(g["layerId"]) is int and g["layerId"] == (12 if drill else 1)
+                    and not pad.get("radius") and
+                    (shape == "rect" and pad["padType"] == "RECT"
+                     or shape == "circle" and pad["padType"] == "ELLIPSE" and w == h
+                     or shape == "oval" and pad["padType"] == "OVAL" and size[0] != size[1])
                     and (at, size, drill) == (q["at"], q["size"], q["drill"]),
                     "封装几何不符 " + ref + "." + pin)
 
@@ -143,16 +187,18 @@ def _components(source, observed, board=None):
     items = {c["ref"]: c for c in observed["items"]}
     require(len(items) == len(observed["items"]) == len(observed["pins"]) ==
             len({c["id"] for c in items.values()}) == len(source["parts"]), "器件遗漏或重复")
-    positions = {p["ref"]: p["at"] for p in board["parts"]} if board else None
+    positions = {p["ref"]: (p["at"], _rotation(p)) for p in board["parts"]} if board else None
     ledger = []
     for p in observed["pins"]:
         ref = p["ref"]
         c = items.get(ref)
-        require(c and c["uid"] == p["uid"] and c["footprint"] == p["footprint"] and
-                c["angle"] == 0 and c["layer"] == 1 and c["locked"] is False,
+        require(c and (positions is None or ref in positions) and
+                c["uid"] == p["uid"] and c["footprint"] == p["footprint"] and
+                _matches_angle(c["angle"], positions[ref][1] if positions else 0) and
+                type(c["layer"]) is int and c["layer"] == 1 and c["locked"] is False,
                 "原生器件不符或已锁定 " + ref)
         if positions:
-            require([_um(c["x"]), _um(c["y"])] == positions[ref], "器件位置不符 " + ref)
+            require([_um(c["x"]), _um(c["y"])] == positions[ref][0], "器件位置不符 " + ref)
         ledger.append(dict(p, pins=[[n, None if net == "" else net] for n, net in p["pins"]],
                            pads=[[n, None if net == "" else net] for n, net, _ in c["pads"]]))
     actual = dict(components=ledger, source_sha256=source["source_sha256"])
@@ -171,6 +217,7 @@ def _placement(board, items):
     w, h = board["board"][2:]
     for p in board["parts"]:
         ref = p["ref"]
+        rotation = _rotation(p)
         l, b, r, t = p["box"]
         # Reserve one em per glyph plus stroke and margin. The actual
         # font still has to be checked in the host artwork.
@@ -184,7 +231,7 @@ def _placement(board, items):
                 break
         else:
             raise ValueError("位号空间不足 " + ref)
-        points.append([items[ref].get("id"), ref, *p["at"], sx, sy, 42, 7])
+        points.append([items[ref].get("id"), ref, *p["at"], sx, sy, 42, 7, rotation])
     return points
 
 
@@ -222,9 +269,49 @@ def _outline(path, board):
             "原生板框不符")
 
 
-def _archive(raw, pcb, board, source, items, readback, outline):
+def _designators(board, items, attributes, readback, legacy):
+    """Compare the saved ATTRs, host readings and the approved label plan."""
+    actual = [(uid, row) for uid, row in attributes.items() if row["key"] == "Designator"]
+    require(actual and all(row["origin"] == "LEFT_BOTTOM" for _, row in actual), "位号缺失或锚点不符")
+    if legacy and all(row["fontSize"] == 30 and row["strokeWidth"] == 5 for _, row in actual):
+        # Early receipts predate label readings. Their immutable originals
+        # used 30/5 mil and a different anchor. Never use this plan on writes.
+        planned = {}
+        for p in board["parts"]:
+            ref = p["ref"]
+            l, _, r, t = p["box"]
+            require(_rotation(p) == 0, "早期位号记录只能对应零度器件")
+            planned[items[ref]["id"]] = (ref, (l+r)//2-330*len(ref), t+250, 30, 5)
+    else:
+        planned = {uid: (ref, sx, sy, font, width)
+                   for uid, ref, _, _, sx, sy, font, width, _ in _placement(board, items)}
+
+    def collect(rows):
+        owners = {}
+        identifiers = {}
+        for uid, row in rows:
+            owner = row["parentId"]
+            require(uid and uid not in identifiers and owner in planned and owner not in owners and
+                    row["key"] == "Designator" and row["valueVisible"] is True and
+                    row["keyVisible"] is False and row["layerId"] == 3 and
+                    row["locked"] is row["mirror"] is row["reverse"] is False and
+                    _matches_angle(row["angle"], 0), "位号归属、方向或可见性不符")
+            identifiers[uid] = owner
+            owners[owner] = (row["value"], _um(row["x"]), _um(row["y"]),
+                             row["fontSize"], row["strokeWidth"])
+        require(owners == planned, "位号文字、位置、字号或线宽不符")
+        return owners, identifiers
+
+    stored = collect(actual)
+    if not legacy or "labels" in readback:
+        require(isinstance(readback.get("labels"), list) and
+                collect((row["id"], row) for row in readback["labels"]) == stored,
+                "重开位号缺失或变化")
+
+
+def _archive(raw, pcb, board, source, items, readback, outline, *, geometry=None, legacy=False):
     """Check persisted copper independently of API rounding of via diameters."""
-    _pads(raw, board, source, items)
+    _pads(raw, board, source, items, geometry=geometry)
     indexed = defaultdict(dict)
     permitted = {"COMPONENT", "CANVAS", "NET", "PAD_NET", "META", "LAYER_PHYS", "ACTIVE_LAYER",
                  "SILK_OPTS", "POLY", "PRIMITIVE", "LAYER", "RULE_TEMPLATE", "RULE", "PREFERENCE",
@@ -258,9 +345,11 @@ def _archive(raw, pcb, board, source, items, readback, outline):
             "PCB 存档对象或规则不符")
     for part in board["parts"]:
         actual = indexed["COMPONENT"][items[part["ref"]]["id"]]
-        require(actual["locked"] is False and actual["layerId"] == 1 and actual["angle"] == 0
+        require(actual["locked"] is False and type(actual["layerId"]) is int and actual["layerId"] == 1
+                and _matches_angle(actual["angle"], _rotation(part))
                 and actual["attrs"]["Unique ID"] == items[part["ref"]]["uid"] and
                 [_um(actual["x"]), _um(actual["y"])] == part["at"], "原生存档器件变化 " + part["ref"])
+    _designators(board, items, indexed["ATTR"], readback, legacy)
     layers = {p["layerId"] for p in indexed["LAYER"].values() if p["use"]}
     require({1, 2, 11} <= layers and not (layers & set(range(15, 47))), "非双面 PCB")
     require(set(indexed["POLY"]) == {outline} and len(readback["border"]) == 1
@@ -469,7 +558,7 @@ def _write(project, key, source, board):
         items = _components(source, imported)
         points = _placement(board, items)
         placed = _invoke(project, key, "place", board=board["board"], points=points)
-        store(project.folder, "native-place.json", placed)
+        store(project.folder, "native-place.json", dict(placed, points=points))
         for op in ("vias", "lines"):
             # The editor may split tracks as later segments arrive. Compare final
             # geometry instead of assuming that the receipt count remains stable.
@@ -492,7 +581,7 @@ def preflight(folder, source_sha256, board):
 def recovery(folder, source_sha256, board, saved):
     """Bind a read-only retry to already persisted copper and its first readback."""
     saved = run_folder(saved)
-    key, source, snapshot = _source(folder, source_sha256, board)
+    key, source, snapshot, geometry = _source(folder, source_sha256, board, restoring=True)
 
     def read(name):
         path = saved / ("native-" + name + ".json")
@@ -503,23 +592,28 @@ def recovery(folder, source_sha256, board, saved):
     expected = fingerprint(saved)
     require(read("source") == dict(board=board, source=source), "原生恢复来源不符")
     before = _components(source, read("import"))
-    outline = read("place")["outline"]
+    placed = read("place")
+    outline = placed["outline"]
     observed = read("readback")
+    legacy = ("points" not in placed and "labels" not in observed
+              and all(_rotation(p) == 0 for p in board["parts"]))
+    require(legacy or placed.get("points") == _placement(board, before), "位号布局回执变化")
     _check_rules(observed)
     items = _components(source, observed, board)
     ids = {ref: c["id"] for ref, c in before.items()}
     require(ids == {ref: c["id"] for ref, c in items.items()}, "恢复前器件身份有变化")
     raw = _unchanged(folder, source_sha256, snapshot, saved)
-    rules = _archive(raw, key["pcb"], board, source, items, observed, outline)
+    rules = _archive(raw, key["pcb"], board, source, items, observed, outline,
+                     geometry=geometry, legacy=legacy)
     require(fingerprint(saved) == expected, "核验期间待恢复副本发生变化")
     return dict(folder=saved.name, project_sha256=expected, readback_sha256=digest(observed),
-                ids=ids, outline=outline, rules=rules)
+                ids=ids, outline=outline, rules=rules, legacy_labels=legacy)
 
 
 def apply(folder, source_sha256, board, *, resume=None):
     """The caller binds approval to the source and complete preview before calling."""
     folder = run_folder(folder)
-    key, source, snapshot = _source(folder, source_sha256, board)
+    key, source, snapshot, geometry = _source(folder, source_sha256, board, restoring=bool(resume))
     if resume:
         saved = run_folder("runs/" + resume["folder"])
         require(recovery(folder, source_sha256, board, saved) == resume, "恢复预览失效")
@@ -546,7 +640,9 @@ def apply(folder, source_sha256, board, *, resume=None):
             _check_rules(readback)
             items = _components(source, readback, board)
             require({ref: c["id"] for ref, c in items.items()} == ids, "重开器件身份变化")
-            rules = _archive(raw, key["pcb"], board, source, items, readback, outline)
+            require("labels" in readback, "重开回读缺少位号")
+            rules = _archive(raw, key["pcb"], board, source, items, readback, outline,
+                             geometry=geometry, legacy=bool(resume and resume.get("legacy_labels")))
             if resume:
                 require(resume["rules"] == rules, "恢复后规则发生变化")
             exported = _invoke(project, key, "gerber")

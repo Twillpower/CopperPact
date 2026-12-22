@@ -27,7 +27,7 @@ def _comparison(board, old, new):
         rows.append(f'<g transform="translate({dx} {top+h*scale}) scale({scale} {-scale})">')
         rows.append(f'<rect width="{w}" height="{h}" fill="#103c39"/>')
         for (x,y),shape,a,b,r,_ in layers["GTS"].windows:
-            radius = a/2 if shape == "circle" else r
+            radius = min(a,b)/2 if shape in ("circle","oval") else r
             rows.append(f'<rect x="{x-a/2}" y="{y-b/2}" width="{a}" height="{b}" rx="{radius}" fill="#fbc56c"/>')
         for pad in board["pads"]:
             if pad["drill"]:

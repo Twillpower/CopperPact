@@ -58,6 +58,7 @@ def svg(board):
     _validate(board)
     _, _, w, h = board["board"]
     parts, pads, vias = board["parts"], board["pads"], board["vias"]
+    reverse = {p["ref"] for p in parts if p.get("side") == "Bottom"}
     scale = min(1072/w, 1260/h)
     left = (1280 - w*scale) / 2
     top = 128
@@ -74,7 +75,8 @@ def svg(board):
         _label(1224, 42, 19, f"{len(parts)} 个器件    ·    {len(pads)} 个焊盘    ·    {len(vias)} 个过孔",
                anchor="end"),
         '<path d="M56 96 H1224" stroke="#bbcdc9"/>',
-        _label(56, 75, 16, "顶视图    ·    左下角为原点    ·    底层未镜像", anchor="start", color="#486666"),
+        _label(56, 75, 16, "顶视图    ·    左下角为原点    ·    底层未镜像" +
+               ("    ·    蓝色虚框及蓝色盘为底贴" if reverse else ""), anchor="start", color="#486666"),
         _label(1224, 75, 16, "离线预览    ·    待复核", anchor="end", color="#486666"),
     ]
     # The dimensions, track widths, pad sizes and holes are all drawn in whole
@@ -104,11 +106,14 @@ def svg(board):
         a, b = pad["size"]
         d = pad["drill"]
         occupied[ref].append((x-a/2, y-b/2, x+a/2, y+b/2))
-        rows.append(f'<g fill="{_PAD}"><title>{_text(ref)}.{_text(pin)} · {_text(pad["net"] or "NC")}</title>')
-        if d and pad.get("shape", "circle") == "circle":
+        color = "#b2dcff" if ref in reverse else _PAD
+        rows.append(f'<g fill="{color}"><title>{_text(ref)}.{_text(pin)} · {_text(pad["net"] or "NC")}</title>')
+        shape = pad.get("shape","circle" if d else "rect")
+        if shape == "circle":
             rows.append(f'<circle cx="{x}" cy="{y}" r="{a/2}"/>')
         else:
-            rows.append(f'<rect x="{x-a/2}" y="{y-b/2}" width="{a}" height="{b}"/>')
+            arc = f' rx="{min(a,b)/2}"' if shape == "oval" else ""
+            rows.append(f'<rect x="{x-a/2}" y="{y-b/2}" width="{a}" height="{b}"{arc}/>')
         if d:
             rows.append(f'<circle cx="{x}" cy="{y}" r="{d/2}" fill="{_PAPER}"/>')
         rows.append("</g>")
@@ -125,9 +130,12 @@ def svg(board):
             raise ValueError("器件外廓无效 " + ref)
         l, b, r, t = box
         obstacles.append(box)
+        side = "底面" if ref in reverse else "顶面"
+        color = _TRACK[2] if ref in reverse else _BODY
+        dash = f' stroke-dasharray="{6/scale:g} {4/scale:g}"' if ref in reverse else ""
         rows.append(f'<rect x="{l}" y="{b}" width="{r-l}" height="{t-b}" fill="none"'
-                    f' stroke="{_BODY}" stroke-width="{1.5/scale:g}">'
-                    f'<title>{_text(ref)} · {_text(part["mpn"])}</title></rect>')
+                    f' stroke="{color}" stroke-width="{1.5/scale:g}"{dash}>'
+                    f'<title>{_text(ref)} · {_text(part["mpn"])} · {side} {part["rotation"]}°</title></rect>')
     rows.append("</g>")
     for part in parts:
         ref = part["ref"]

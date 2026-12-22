@@ -341,7 +341,7 @@ class Conversation:
                    result["source"]["project_sha256"] == self.saved["sha256"], "板级预览与对话工程不一致")
             layout = result.pop("board")
             self.view["board"] = dict(result, image=svg(layout), rules=profile["rules"],
-                                      placements=[[p["ref"], *p["at"], "Top", p["rotation"]]
+                                      placements=[[p["ref"], *p["at"], p.get("side","Top"), p["rotation"]]
                                                   for p in layout["parts"]],
                                       nets=len({p["net"] for p in layout["pads"] if p["net"]}),
                                       lines=len(layout["lines"]), vias=len(layout["vias"]))

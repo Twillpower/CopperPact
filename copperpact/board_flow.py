@@ -59,7 +59,7 @@ def _bundle(folder, board, profile, identity, cam, audit, native):
          "请查看 native/layers.json 中的阻焊差异，未核工厂能力。\n" if native else
          "离线候选。Circuit 仅为原理图，未在编辑器写入 PCB、运行 PCB DRC 或导出原生 Gerber。\n") +
         "board.json 和 board.svg 为整微米规划。cam/ 为独立生成和回读的几何参考，"
-        "不含丝印与工厂补偿。CPL 只列顶层贴片，原点左下、向右向上，须复核吸取中心、方向和工艺。\n"
+        "不含丝印与工厂补偿。CPL 只列贴片，顶视坐标，原点左下、向右向上，须复核吸取中心、方向和工艺。\n"
         "请核对实物、回流、热、电流、去耦、工厂制造能力和原生光绘差异。不要混用两套文件。\n"
     ).encode("utf8")
     return payload

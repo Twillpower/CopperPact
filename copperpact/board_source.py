@@ -73,24 +73,33 @@ def _pad(row, geom, net):
     pad = row["defaultPad"]
     pin, shape = row["num"], pad["padType"]
     x, y, angle = row["centerX"], row["centerY"], row["padAngle"]
+    ensure(shape in ("RECT", "ELLIPSE", "OVAL") and not pad.get("radius"),
+           "不支持焊盘形状 " + pin + " · " + str(shape))
     w, h = pad["width"], pad["height"]
-    hole = row["hole"]
+    size = [_um(w), _um(h)]
+    ensure(min(size) > 0, "焊盘尺寸无效 " + pin)
+    ensure(shape != "ELLIPSE" or w == h, "不支持非圆椭圆焊盘 " + pin)
+    ensure(shape != "OVAL" or size[0] != size[1], "长圆焊盘长短轴无法区分 " + pin)
+    hole, drill = row["hole"], 0
+    if hole is not None:
+        # A top pad can retain an explicit zero-sized round hole. Only the
+        # exact zero pair on layer 1 with SDK layers [1] denotes no drill.
+        ensure(hole["holeType"] == "ROUND" and
+               _number(hole["width"]) == _number(hole["height"]), "不支持槽孔或未知孔径 " + pin)
+        drill = _um(hole["width"])
+        ensure(drill > 0 or hole["width"] == 0, "孔径非正或小于坐标精度 " + pin)
     ensure(row["padType"] == "NORMAL" and row["plated"] is True and not row["specialPad"]
-           and not pad.get("radius") and shape in ("RECT", "ELLIPSE")
-           and row["layerId"] == (12 if hole else 1) and _number(angle) % 90 == 0,
+           and type(row["layerId"]) is int and row["layerId"] == (12 if drill else 1)
+           and _number(angle) % 90 == 0,
            "不支持焊盘形状、板面或转角 " + pin)
     expected = [pin, shape, "NORMAL", True, x, y, angle, w, h,
-                [1, 2, *range(15, 47)] if hole else [1]]
-    ensure(geom == expected, "封装与重开焊盘几何不一致 " + pin)
+                [1, 2, *range(15, 47)] if drill else [1]]
+    ensure(geom == expected and geom[3] is True and all(type(v) is int for v in geom[-1]),
+           "封装与重开焊盘几何不一致 " + pin)
     # Some editor versions store sub-micrometre rounding residues in offsets.
     ensure(_um(row["padOffsetX"]) == _um(row["padOffsetY"]) == 0, "不支持偏心焊盘 " + pin)
-    if hole is not None:
-        ensure(hole["holeType"] == "ROUND" and hole["width"] == hole["height"]
-               and _um(hole["width"]) > 0, "不支持槽孔或未知孔径 " + pin)
-    ensure(shape == "RECT" or (hole and w == h), "只支持矩形或圆形通孔盘 " + pin)
-    size = [_um(w), _um(h)]
     return dict(pin=pin, at=[_um(x), _um(y)], net=net, size=size[::-1] if angle % 180 else size,
-                shape="rect" if shape == "RECT" else "circle", drill=_um(hole["width"]) if hole else 0)
+                shape={"RECT": "rect", "ELLIPSE": "circle", "OVAL": "oval"}[shape], drill=drill)
 
 
 def _parts(job, observed, raw, constraints):
@@ -121,9 +130,15 @@ def _parts(job, observed, raw, constraints):
             rx, ry = [(v+1)//2 for v in pad["size"]]
             boxes.append([x-rx, y-ry, x+rx, y+ry])
         box = [fn(row[i] for row in boxes) for i, fn in enumerate((min, min, max, max))]
-        placement = constraints.get(ref, {})
-        ensure(type(placement) is dict and placement.keys() <= {"region", "target", "fixed"},
-               "只接受区域、期望中心或固定原点 " + ref)
+        placement = deepcopy(constraints.get(ref, {}))
+        ensure(type(placement) is dict and
+               placement.keys() <= {"region", "target", "fixed", "rotation", "rotations", "side"},
+               "只接受区域、期望中心、固定原点、转角或板面 " + ref)
+        ensure(not ("rotation" in placement and "rotations" in placement), "转角选项冲突 " + ref)
+        angles = placement.get("rotations", [placement.get("rotation", 0)])
+        ensure(type(angles) is list and angles and
+               all(type(a) is int and a in (0, 90, 180, 270) for a in angles)
+               and placement.get("side", "Top") in ("Top", "Bottom"), "转角或装配板面无效 " + ref)
         result.append(dict(ref=ref, uid=obs["uid"], code=code, mpn=matches[0]["Manufacturer Part"],
                            manufacturer=matches[0]["Manufacturer"], package=fp["package"],
                            footprint=obs["footprint"], group=str(part["group"]), box=box,
