@@ -22,6 +22,9 @@ nav .done{color:var(--accent);border-color:var(--accent)}
 .card{padding:14px;border:1px solid var(--line);border-radius:15px;margin-top:13px}.result{background:var(--card);border:0}
 .pcb-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(122px,1fr));gap:8px 12px;margin-top:10px}
 .pcb-grid label{color:var(--muted);font-size:12px}
+.process-failed{color:var(--warn);font-weight:600;margin:10px 0 5px}
+.measurements{font-variant-numeric:tabular-nums}
+.measurements dl{grid-template-columns:minmax(0,35%) minmax(0,1fr);gap:6px 10px}
 .pcb-grid input{display:block;width:100%;box-sizing:border-box;color:var(--fg);border:1px solid var(--line);background:var(--bg);padding:6px;border-radius:7px}
 .card pre{white-space:pre-wrap;overflow-wrap:anywhere}.card button+button{margin-left:5px}
 details{margin:9px 0}summary{cursor:pointer;color:var(--accent);font-weight:500}
@@ -261,6 +264,53 @@ function actionButton(parent, text, action, approval) {
   const button = el(parent, "button", text, "strong");
   button.onclick = () => run({action, approval});
 }
+function fabricationReview(panel, report) {
+  const section = el(panel, "div", null, "measurements");
+  el(section, "h3", "原生制造数据复核");
+  el(section, "p", "参考条件为双层 FR-4，板厚 1.6 mm，外铜 1 oz，绿油，机械铣边。假设钢网厚 120 µm。");
+  el(section, "p", "只读取本次导出的原生评审包。不会写入工程、下单或授权制造。", "hint");
+  el(section, "button", "按 1 oz 绿油条件只读复核", "outline").onclick =
+    () => run({action:"process", process:"jlc-green-1oz"});
+  if (!report) return;
+  const names = {
+    line:"线宽", line_error:"线宽偏差", clearance:"异网铜间距", edge:"铜至板边", smd_gap:"异网贴片盘间距",
+    smd_size:"贴片盘短边", drill:"最小孔径", max_drill:"最大孔径", pth_ring:"插件孔环", via_ring:"过孔环",
+    pth_gap:"插件孔间距", via_gap:"过孔间距", pth_track:"插件孔至异网线", via_track:"过孔至异网线",
+    mask_web:"阻焊桥", mask_track:"开窗至异网线", mask_cover:"开窗覆盖余量", mask_edge:"开窗至板边",
+    mask_delta:"开窗参考偏差", silk_line:"丝印线宽", silk_mask:"丝印至开窗", text:"位号字高",
+    area_ratio:"钢网面积比", paste_error:"锡膏开口偏差", designators:"位号集合", silk:"丝印完整性",
+    assembly:"装配数据", assembly_reference:"独立装配基准", physical_assembly:"实际装配",
+    stencil_approval:"钢网确认", factory_options:"工厂选项", silk_legibility:"丝印可读性"
+  };
+  const label = key => names[key] || key;
+  const failure = report.failed.length > 0;
+  el(section, "p", failure ? "未通过 · " + report.failed.map(label).join("、") : "本次筛查未发现超限项，仍待人工复核。",
+     failure ? "process-failed" : "hint");
+  facts(section, [["阻焊与参考图", report.mask_exact ? "完全一致" : "有差异"],
+                  ["阻焊参考限制", report.mask_within_limits ? "满足" : "未满足或缺少开窗"]]);
+  const primary = ["mask_delta","mask_web","mask_track","pth_ring","silk_line","area_ratio"];
+  const important = [], others = [];
+  for (const [key, check] of Object.entries(report.checks)) {
+    const unit = key === "area_ratio" ? "" : " µm";
+    const threshold = (check.bound === "min" ? "≥ " : "≤ ") + check.limit + unit;
+    const value = check.measured + unit + " · 要求 " + threshold;
+    const group = !check.passed || primary.includes(key) ? important : others;
+    group.push([label(key), (check.passed ? "" : "未通过 · ") + value + " · " + check.objects.join(" / ")]);
+  }
+  facts(section, important);
+  if (others.length) facts(details(section, "其他实测值和限值"), others);
+  const assembly = report.assembly;
+  if (!assembly.consistent) {
+    el(section, "p", "装配表有差异", "process-failed");
+    facts(section, assembly.issues.map(row => [row.ref, row.check]));
+  }
+  if (!assembly.complete) {
+    const missing = assembly.unverified.map(p => p.ref).join("、");
+    el(section, "p", "装配复核未完成" + (missing ? " · " + missing : ""));
+    el(section, "p", "需按独立资料核对料号、原点、方向和一脚位置，贴片件另核吸取点。", "hint");
+  }
+  if (report.pending.length) el(section, "p", "待核 · " + report.pending.map(label).join("、"), "hint");
+}
 function boardReview(parent, s) {
   const panel = el(parent, "div", null, "card");
   el(panel, "h2", "双层 PCB 与制造文件");
@@ -344,8 +394,20 @@ function boardReview(parent, s) {
     facts(panel, [["网络 / 线段 / 过孔", [b.nets, b.lines, b.vias].join(" / ")],
       ["线宽 / 净距", b.rules.width + " / " + b.rules.clearance + " µm"],
       ["板级摘要", b.board_sha256.slice(0,12)]]);
-    const d = details(panel, "器件原点和工艺（µm）");
-    facts(d,b.placements.map(([ref,x,y]) => [ref, x + ", " + y]));
+    const placement = details(panel, "器件原点（µm）、板面与逆时针角度");
+    placement.open = true;
+    facts(placement, b.placements.map(([ref,x,y,side,angle]) =>
+      [ref, x + ", " + y + " · " + (side === "Top" ? "顶面" : side || "板面待核") +
+        " · " + (angle == null ? "角度待核" : angle + "°")]));
+    if (b.native && b.silk?.length) {
+      const silk = details(panel, "位号丝印写入预览");
+      silk.open = true;
+      el(silk, "p", "分别列出器件原点、丝印锚点、字号和线宽，实际间距仍需复核原生光绘。", "hint");
+      facts(silk, b.silk.map(([ref,x,y,sx,sy,font,width]) => [ref,
+        "原点 " + x + ", " + y + " µm · 锚点 " + sx + ", " + sy + " µm · 字号 " + font +
+        " mil · 线宽 " + width + " mil"]));
+    }
+    const d = details(panel, "板级工艺参数（µm）");
     el(d, "pre", JSON.stringify(b.rules,null,2));
     el(panel, "p", b.native ? "仅在独立副本导入并写入 PCB。保存重开、原生 DRC 和光绘检查通过后生成评审包。" :
        "只生成规划和参考制造文件，不调用 EDA。", "hint");
@@ -358,6 +420,7 @@ function boardReview(parent, s) {
     el(panel, "code", b.package);
     el(panel, "code", "SHA-256 " + b.sha256);
     el(panel, "p", "评审包已生成。工厂工艺和实物仍待核实。", "hint");
+    if (b.native && b.mode === "eda" && b.pcb) fabricationReview(panel, b.fabrication);
   }
 }
 function review(s) {
@@ -668,6 +731,7 @@ async function run(action) {
   const messages = {send:"正在分析需求",configure:"正在检查输入",lookup:"正在核对符号与连接",create:"正在创建副本并重开核验",reset:"正在新建对话"};
   messages.board = "正在核对焊盘、自动布局布线并检查连通";
   messages.export = "正在核对板级确认和制造文件，请勿重复操作";
+  messages.process = "正在只读核对本次评审包、原生光绘和装配数据";
   if (state?.spec?.topology || state?.spec?.modular) messages.lookup = "正在查库、核对手册并运行 ngspice 筛查";
   if (state?.foreground) messages.create = "请查看立创画布和铜契控制条，完成后选择保存核验或人工接管";
   if (state?.integrated) messages.create = "请在此处或图页的「铜契 → 绘制控制」操作";

@@ -61,13 +61,38 @@ await picker.onchange();
 assert.deepEqual(calls.pop(), request);
 
 const board = {native: true, image: "<svg/>", cam_check: {parts: 3, placements: 2, holes: 1},
-  rules: request.profile.rules, placements: [], board_sha256: "a".repeat(64), approval: "synthetic"};
+  rules: request.profile.rules, placements: [["Q4", 5600, 6700, "Top", 270]],
+  silk: [["Q4", 5600, 6700, 3900, 7850, 42, 7]], board_sha256: "a".repeat(64), approval: "synthetic"};
 const preview = show({eda: true, board});
 assert.equal(preview.length, 5);
+const has = text => nodes.some(n => n.textContent?.includes?.(text));
+assert(has("顶面 · 270°"));
+assert(has("锚点 3900, 7850 µm"));
+assert(has("字号 42 mil · 线宽 7 mil"));
 preview.at(-1).click();
 assert.deepEqual(calls.pop(), {action: "export", approval: "synthetic"});
-const done = show({eda: true, board: {...board, image: null, package: "test.zip",
-  sha256: "b".repeat(64), layers: {mask_match: false, mask_differences: [{}]}}});
+const saved = {...board, image: null, package: "test.zip", mode: "offline", native: false, sha256: "b".repeat(64)};
+const done = show({eda: true, board: saved});
 assert.equal(done.length, 4);
-assert(nodes.some(n => n.textContent?.includes?.("native/layers.json")));
-console.log("Board form, units, mode, confirmation and mask warning passed.");
+assert(!has("绿油"));
+const native = {...saved, mode: "eda", native: true, pcb: {drc_errors: 0, ratlines: 0},
+                layers: {mask_match: false, mask_differences: [{}]}};
+const ready = show({eda: true, board: native});
+assert.equal(ready.length, 5);
+assert(has("native/layers.json"));
+assert(has("1.6 mm") && has("120 µm") && has("绿油") && has("机械铣边"));
+ready.at(-1).click();
+assert.deepEqual(calls.pop(), {action: "process", process: "jlc-green-1oz"});
+const fabrication = {
+  status: "rejected", release_allowed: false, failed: ["silk_line"], mask_exact: false, mask_within_limits: true,
+  checks: {silk_line: {measured: 140, limit: 150, bound: "min", passed: false, objects: ["GTO"]},
+           area_ratio: {measured: 0.775, limit: 0.66, bound: "min", passed: true, objects: ["Q4.2"]},
+           mask_delta: {measured: 0.8, limit: 1, bound: "max", passed: true, objects: ["GTS Q4.2"]}},
+  assembly: {consistent: true, complete: false, unverified: [{ref:"Q4"}]},
+  pending: ["assembly_reference", "stencil_approval"]
+};
+show({eda:true, board:{...native, fabrication}});
+assert(has("有差异") && has("满足") && has("未通过 · 丝印线宽"));
+assert(has("0.8 µm · 要求 ≤ 1 µm") && has("0.775 · 要求 ≥ 0.66"));
+assert(has("装配复核未完成 · Q4") && has("独立装配基准") && has("钢网确认"));
+console.log("Board form, mode, placement, silk preview, confirmation and read-only process review passed.");

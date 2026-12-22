@@ -167,15 +167,24 @@ def _um(v):
 
 
 def _placement(board, items):
-    points = []
+    points, reserved = [], [p["box"] for p in board["parts"]]
+    w, h = board["board"][2:]
     for p in board["parts"]:
         ref = p["ref"]
-        l, _, r, t = p["box"]
-        # Reserve a horizontal label centred over the part. Actual glyphs require review.
-        sx, sy = (l+r)//2 - 330*len(ref), t+250
-        require(0 < sx and sx+660*len(ref) < board["board"][2] and sy+762 < board["board"][3],
-                "位号空间不足 " + ref)
-        points.append([items[ref].get("id"), ref, *p["at"], sx, sy])
+        l, b, r, t = p["box"]
+        # Reserve one em per glyph plus stroke and margin. The actual
+        # font still has to be checked in the host artwork.
+        dx, dy = 1100*len(ref)+180, 1300
+        x, y = (l+r-dx)//2, (b+t-dy)//2
+        for sx, sy in ((x,t+300), (x,b-dy-300), (r+300,y), (l-dx-300,y)):
+            if (min(sx,sy,w-sx-dx,h-sy-dy) >= 200 and
+                    all(sx+dx+200 <= a or sy+dy+200 <= c or sx >= u+200 or sy >= v+200
+                        for a,c,u,v in reserved)):
+                reserved.append((sx,sy,sx+dx,sy+dy))
+                break
+        else:
+            raise ValueError("位号空间不足 " + ref)
+        points.append([items[ref].get("id"), ref, *p["at"], sx, sy, 42, 7])
     return points
 
 
@@ -298,24 +307,54 @@ def _check_rules(readback):
             "重开检查未通过，请核对飞线、原生 DRC 明细和规则组")
 
 
-def _drills(raw):
+def _drills(raw, *, precise=False):
     """Read the guarded decimal, metric plated-through drill subset of the native export."""
-    rows = raw.decode("ascii").strip().splitlines()
-    require(rows[0] == ";TYPE=PLATED" and "METRIC,LZ,0000.00000" in rows and
-            rows[-1] == "M30" and "G90" in rows, "原生钻孔类型、单位或坐标格式不符")
-    tools, tool, holes = {}, None, Counter()
-    for row in rows:
-        match = re.fullmatch(r"T(\d+)C(\d+\.\d+)", row)
-        if match:
-            require(match[1] not in tools, "钻孔刀具重复")
-            tools[match[1]] = round(float(match[2])*1000)
-        elif re.fullmatch(r"T\d+", row):
-            tool = tools[row[1:]]
-        elif row and not row.startswith(";") and row not in ("M48", "METRIC,LZ,0000.00000", "%",
-                                                             "G05", "G90", "M30"):
-            match = re.fullmatch(r"X(\d+\.\d+)Y(\d+\.\d+)", row)
-            require(match and tool, "原生钻孔坐标不符")
-            holes[round(float(match[1])*1000), round(float(match[2])*1000), tool] += 1
+    from decimal import Decimal
+
+    require(isinstance(raw, bytes) and raw.isascii(), "原生钻孔文件编码不符")
+    rows = raw.decode("ascii").splitlines()
+    require(rows and rows[0] == ";TYPE=PLATED" and rows[-1] == "M30", "原生钻孔类型或结束符不符")
+    i = 1
+    if rows[i] in (";Layer: PTH_Through", ";Layer: PTH_Through_Via"):
+        i += 1
+    while rows[i].startswith((";EasyEDA Pro ", ";Gerber Generator version ")):
+        i += 1
+    require(rows[i:i+2] == ["M48", "METRIC,LZ,0000.00000"], "原生钻孔头或单位不符")
+    i += 2
+    tools = {}
+    num = r"([0-9]{1,4}\.[0-9]{1,5})"
+    while rows[i] != "%":
+        note = re.fullmatch(r";Hole size (\d{1,4}) = " + num + " METRIC", rows[i])
+        if note:
+            i += 1
+        definition = re.fullmatch(r"T(\d{1,4})C" + num, rows[i])
+        require(definition, "原生钻孔刀具定义不符")
+        key, diameter = int(definition[1]), Decimal(definition[2])*1000
+        require(key and key not in tools and diameter > 0, "钻孔刀具重复或孔径无效")
+        require(not note or (int(note[1]) == key and Decimal(note[2])*1000 == diameter),
+                "钻孔刀具与孔径说明不符")
+        tools[key] = diameter
+        i += 1
+    require(tools and rows[i:i+3] == ["%", "G05", "G90"], "原生钻孔模式或坐标格式不符")
+    used, positions, holes = set(), set(), Counter()
+    tool, pending = None, False
+    for row in rows[i+3:-1]:
+        select = re.fullmatch(r"T(\d{1,4})", row)
+        if select:
+            key = int(select[1])
+            require(not pending and key in tools, "未声明或空的钻孔刀组")
+            used.add(key)
+            tool, pending = tools[key], True
+            continue
+        hit = re.fullmatch("X" + num + "Y" + num, row)
+        require(hit and tool, "原生钻孔坐标或指令不符")
+        point = (Decimal(hit[1])*1000, Decimal(hit[2])*1000)
+        require(point not in positions, "重复钻孔位置")
+        positions.add(point)
+        values = (*point, tool)
+        holes[values if precise else tuple(map(round, values))] += 1
+        pending = False
+    require(not pending and used == tools.keys(), "钻孔刀组无对应孔位")
     return holes
 
 
@@ -326,6 +365,39 @@ def _gerber(result, board):
 
 
 def check_gerber(data, board):
+    def outline(content):
+        # The editor emits a 4 mil circular stroke. Check its centreline in
+        # 0.01 um ticks, without rounding the coordinates to whole um.
+        rows = content.rstrip(b"\r\n").splitlines()
+        require(rows and rows[0] == b"G04 Layer: BoardOutlineLayer*" and rows[-1] == b"M02*",
+                "原生板框层标识或结束符不符")
+        body = [r for r in rows[1:-1] if r and not re.fullmatch(rb"G04 (?!Layer:)[^*]*\*", r)]
+        require(body[:2] == [b"%FSLAX45Y45*%", b"%MOMM*%"], "原生板框坐标格式不符")
+        i, tools = 2, {}
+        while i < len(body) and body[i].startswith(b"%ADD"):
+            m = re.fullmatch(rb"%ADD([1-9]\d{1,4})C,(\d{1,4})(?:\.(\d{1,5}))?\*%", body[i])
+            require(m and m[1] not in tools, "原生板框光圈定义无效")
+            diameter = int(m[2])*100000 + int((m[3] or b"").ljust(5, b"0"))
+            require(diameter > 0, "原生板框光圈尺寸无效")
+            tools[m[1]] = diameter
+            i += 1
+        require(len(body) == i+7 and body[i] == b"G75*", "原生板框指令不完整或有额外图元")
+        active = re.fullmatch(rb"G54D(\d+)\*", body[i+1])
+        require(active and tools.get(active[1]) == 10160, "原生板框光圈或线宽不符")
+        points = []
+        for j, row in enumerate(body[i+2:]):
+            draw = re.fullmatch(rb"G01X(\d{1,9})Y(\d{1,9})D0([12])\*", row)
+            require(draw and draw[3] == (b"2" if not j else b"1"), "原生光绘板框绘制指令不符")
+            points.append((int(draw[1]), int(draw[2])))
+        bounds = board["board"]
+        require(len(bounds) == 4 and all(type(v) is int for v in bounds) and bounds[:2] == [0, 0],
+                "原生光绘板框原点或坐标格式不符")
+        w, h = (x*100 for x in bounds[2:])
+        require(w > 0 and h > 0 and points[0] == points[-1] and
+                set(points) == {(0, 0), (w, 0), (0, h), (w, h)} and
+                all((x == u) != (y == v) for (x, y), (u, v) in zip(points, points[1:])),
+                "原生光绘板框尺寸或边界顺序不符")
+
     require(0 < len(data) <= 5500000, "Gerber 文件长度不符")
     with ZipFile(BytesIO(data)) as z:
         names = {n.upper() for n in z.namelist()}
@@ -349,18 +421,25 @@ def check_gerber(data, board):
             require(b"%MOMM*%" in content and b"%FSLAX45Y45*%" in content and
                     content.strip().endswith(b"M02*"), "原生光绘层不完整 " + suffix)
             if suffix == ".GKO":
-                rows = re.findall(rb"G01X(\d+)Y(\d+)D0([12])\*", content)
-                w, h = board["board"][2:]
-                require(len(rows) == 5 and [r[2] for r in rows] == [b"2"]+[b"1"]*4 and
-                        {(round(int(x)/100), round(int(y)/100)) for x, y, _ in rows}
-                        == {(0, 0), (w, 0), (0, h), (w, h)} and rows[0][:2] == rows[-1][:2],
-                        "原生光绘板框尺寸不符")
+                outline(content)
         holes = Counter((*p["at"], p["drill"]) for p in board["pads"] if p["drill"])
-        holes.update((x, y, d) for _, x, y, _, d in board["vias"])
-        require({n for n in names if n.endswith(".DRL")} ==
-                ({"DRILL_PTH_THROUGH.DRL"} if holes else set()), "钻孔层清单与预期不符")
+        vias = Counter((x, y, d) for _, x, y, _, d in board["vias"])
+        holes.update(vias)
+        drills = {n.upper(): n for n in z.namelist() if n.upper().endswith(".DRL")}
+        main, supplement = "DRILL_PTH_THROUGH.DRL", "DRILL_PTH_THROUGH_VIA.DRL"
+        expected = {main} if holes else set()
+        require(drills.keys() == expected or (vias and drills.keys() == {main, supplement}),
+                "钻孔层清单与预期不符")
         if holes:
-            require(_drills(z.read("Drill_PTH_Through.DRL")) == holes, "原生光绘钻孔位置或孔径不符")
+            raw = z.read(drills[main])
+            require(raw.splitlines()[1:2] != [b";Layer: PTH_Through_Via"], "钻孔主表层别不符")
+            exact = _drills(raw, precise=True)
+            require(Counter(tuple(map(round, p)) for p in exact) == holes, "原生光绘钻孔位置或孔径不符")
+            if supplement in drills:
+                raw = z.read(drills[supplement])
+                require(raw.splitlines()[1:2] == [b";Layer: PTH_Through_Via"] and
+                        _drills(raw, precise=True) == Counter(p for p in exact if tuple(map(round, p)) in vias),
+                        "原生过孔副表与钻孔主表不符")
     return data
 
 

@@ -41,7 +41,7 @@ def _aperture(shape, numbers, macro):
     return ("circle" if shape == "C" else "rect", values[0], values[-1], Decimal(0))
 
 
-def _parse(raw, layer):
+def _parse(raw, layer, *, precise=False):
     rows = raw.decode("ascii").strip().splitlines()
     _check(rows and rows[0] == "G04 Layer: " + _NAMES[layer] + "*" and rows[-1] == "M02*",
            "层标识或结束符错误")
@@ -73,7 +73,9 @@ def _parse(raw, layer):
             continue
         m = re.fullmatch(r"G01X(-?\d{1,9})Y(-?\d{1,9})D0([123])\*", row)
         _check(m and active, "未支持的光绘指令")
-        pos = tuple(round(Decimal(v)/100) for v in (m[1], m[2]))
+        pos = tuple(Decimal(v)/100 for v in (m[1], m[2]))
+        if not precise:
+            pos = tuple(map(round, pos))
         if m[3] == "3":
             _check(not pending and pos not in flashes, "重复闪孔或缺失画线")
             flashes[pos] = active
@@ -83,7 +85,7 @@ def _parse(raw, layer):
             point, pending = pos, True
         else:
             _check(active[0] == "circle" and point and point != pos, "直线缺少起点或线宽错误")
-            tracks[round(active[1]), *sorted((point, pos))] += 1
+            tracks[active[1] if precise else round(active[1]), *sorted((point, pos))] += 1
             point, pending = pos, False
     _check(drawing and not pending, "未完成光绘数据")
     return flashes, tracks

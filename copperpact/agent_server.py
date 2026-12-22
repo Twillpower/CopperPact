@@ -84,7 +84,7 @@ class Engine:
                 raise ValueError("任务执行中或确认已过期，请刷新")
             action = body.get("action")
             if not isinstance(action, str) or action not in (
-                    "send", "lookup", "create", "configure", "reset", "board", "export"):
+                    "send", "lookup", "create", "configure", "reset", "board", "export", "process"):
                 raise ValueError("未知操作")
             self.busy = action
             self.started = monotonic()
@@ -117,7 +117,7 @@ class Engine:
         with self.changed:
             # Coalesce duplicate polls while EDA is working. Completing a job
             # wakes every reader immediately. Only the read path can wait.
-            if wait and self.busy in ("send", "lookup", "create", "board", "export"):
+            if wait and self.busy in ("send", "lookup", "create", "board", "export", "process"):
                 last = self.progress
                 self.changed.wait_for(lambda: self.busy is None or last is not self.progress, timeout=wait)
             if self.progress:

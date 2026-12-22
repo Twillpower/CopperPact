@@ -76,6 +76,9 @@ def parser():
     audit = command("board-audit", "按独立保存的摘要只读复核评审包和光绘文件")
     audit.add_argument("file")
     audit.add_argument("--sha256", action=Once, required=True)
+    audit.add_argument("--process", action=Once, help="选择 jlc-green-1oz 参考条件或提供工艺 JSON")
+    audit.add_argument("--assembly", action=Once, help="独立装配基准 JSON，需同时指定工艺")
+    audit.add_argument("--legend-out", action=Once, help="在新目录生成独立的顶面丝印候选和对照报告")
     pcb = command("pcb-place", "离线初排 PCB 顶层器件或核对读回的原点坐标")
     pcb.add_argument("file")
     pcb.add_argument("--observed", action=Once, help="含输入摘要、单位和原点坐标的独立读回")
@@ -320,7 +323,12 @@ def main(argv=None):
             result = assess(read_request(args.file)[0], read_request(args.design)[0], args.drawing)
         elif args.command == "board-audit":
             from .board_flow import audit_package
-            result = audit_package(args.file, args.sha256)
+            process = args.process
+            if process is not None and process != "jlc-green-1oz":
+                process = read_request(process)[0]
+            result = audit_package(args.file, args.sha256, process=process,
+                                   assembly=read_request(args.assembly)[0] if args.assembly else None,
+                                   legend_out=args.legend_out)
         elif args.command == "board":
             from .board_flow import execute
             result = execute(args.folder, read_request(args.profile)[0], args.approve,

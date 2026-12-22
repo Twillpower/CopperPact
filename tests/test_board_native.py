@@ -66,7 +66,8 @@ def archive():
         header = "%FSLAX45Y45*%\n%MOMM*%\n"
         for ext in ("GTL", "GBL", "GTP", "GTS"):
             z.writestr("layer."+ext, header+"M02*")
-        z.writestr("outline.GKO", header+"G01X0Y0D02*\nG01X1016000Y0D01*\n"
+        z.writestr("outline.GKO", "G04 Layer: BoardOutlineLayer*\n"+header+
+                   "%ADD10C,0.1016*%\nG75*\nG54D10*\nG01X0Y0D02*\nG01X1016000Y0D01*\n"
                    "G01X1016000Y1270000D01*\nG01X0Y1270000D01*\nG01X0Y0D01*\nM02*")
         z.writestr("Drill_PTH_Through.DRL", ";TYPE=PLATED\nM48\nMETRIC,LZ,0000.00000\n"
                    "T01C0.38100\n%\nG05\nG90\nT01\nX2.54Y5.08\nM30")

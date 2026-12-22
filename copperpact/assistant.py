@@ -204,7 +204,7 @@ class Conversation:
         self.stage = "start"
 
     def revise(self):
-        self.board_request = None
+        self.board_request = self.board_archive = None
         if getattr(self, "automatic", False):
             self.profile = None
         self.automatic = False
@@ -238,18 +238,18 @@ class Conversation:
         action = body.get("action")
         args = {"reset": (), "configure": ("profile",), "send": ("text", "model"),
                 "lookup": ("approval",), "create": ("approval",),
-                "board": ("profile", "native"), "export": ("approval",)}
+                "board": ("profile", "native"), "export": ("approval",), "process": ("process",)}
         ensure(type(action) is str and action in args, "未知动作")
         fields(body, ("action", "revision", *args[action]))
         ensure(body["revision"] == self.revision, "对话已变化，请重新连接查看最新进度")
         if action == "reset":
             self.reset()
             return
-        if action in ("board", "export"):
+        if action in ("board", "export", "process"):
             self._board(body)
             return
         if self.board_request or "board" in self.view:
-            self.board_request = None
+            self.board_request = self.board_archive = None
             self.view.pop("board", None)
             self.revision = secrets.token_hex(16)
         if self.stage not in ("failed", "complete"):
@@ -325,20 +325,24 @@ class Conversation:
         ensure(self.hand is None, "请先核对手改或放弃合并，再规划 PCB")
         ensure(self.saved and self.stage == "verified" and self.view.get("output") == self.saved["output"],
                "仅可接续本次已保存重开的核验版")
+        if body["action"] == "process":
+            self._audit_board(body["process"])
+            return
         folder = self.saved["folder"]
         ensure(fingerprint(folder) == self.saved["sha256"], "原理图已变化，请先重新核验")
         if body["action"] == "board":
             profile, native = deepcopy(body["profile"]), body["native"]
             ensure(not native or self.allow_eda, "未授权原生 PCB 写入")
             self.revision = secrets.token_hex(16)
-            self.board_request = None
+            self.board_request = self.board_archive = None
             self.view.pop("board", None)
             result = execute(folder, profile, native=native)
             ensure(result["source"]["drawing_sha256"] == self.saved["job_sha256"] and
                    result["source"]["project_sha256"] == self.saved["sha256"], "板级预览与对话工程不一致")
             layout = result.pop("board")
             self.view["board"] = dict(result, image=svg(layout), rules=profile["rules"],
-                                      placements=[[p["ref"], *p["at"]] for p in layout["parts"]],
+                                      placements=[[p["ref"], *p["at"], "Top", p["rotation"]]
+                                                  for p in layout["parts"]],
                                       nets=len({p["net"] for p in layout["pads"] if p["net"]}),
                                       lines=len(layout["lines"]), vias=len(layout["vias"]))
             self.board_request = profile, native, result["approval"]
@@ -351,9 +355,41 @@ class Conversation:
         self.board_request = None
         self.view.pop("board", None)
         result = execute(folder, profile, approval, native=native)
+        if native:
+            self.board_archive = result["package"], result["sha256"]
         self.view["board"] = result
         self.note(("原生 PCB 副本已重开核验。" if native else "已生成离线双层板候选。") +
                   "制造评审包已回读，请先人工复核。对话仍以此前的原理图为基准。")
+
+    def _audit_board(self, process):
+        from .board_flow import audit_package
+        ensure(process == "jlc-green-1oz", "请明确选择 1 oz 绿油参考条件")
+        item = self.view.get("board", {})
+        ensure(self.board_archive and self.board_request is None and item.get("native") is True
+               and item.get("mode") == "eda" and item.get("pcb") and
+               self.board_archive == (item.get("package"), item.get("sha256")) and
+               item["source"]["project_sha256"] == self.saved["sha256"] and
+               item["source"]["drawing_sha256"] == self.saved["job_sha256"],
+               "请先完成本次对话的原生 PCB 副本和评审包导出")
+        # Keep the original receipt on failure, but do not show stale measurements.
+        self.revision = secrets.token_hex(16)
+        item.pop("fabrication", None)
+        audit = audit_package(*self.board_archive, process=process)
+        report = audit["fabrication"]
+        ensure(audit["native"] is True and audit["release_allowed"] is False and
+               audit["sha256"] == self.board_archive[1] and
+               audit["project_sha256"] == item["pcb"]["project_sha256"] and
+               report["board_sha256"] == item["board_sha256"] and report["release_allowed"] is False,
+               "工艺复核与本次原生评审包不一致")
+        # The assistant needs measured limits and outstanding checks, not every artwork primitive.
+        summary = {key: report[key] for key in ("status", "release_allowed", "mask_exact",
+                   "mask_within_limits", "checks", "failed", "pending")}
+        summary["assembly"] = {key: report["assembly"][key]
+                               for key in ("consistent", "complete", "unverified", "issues")}
+        item["fabrication"] = summary
+        self.note("按 1 oz 绿油条件只读复核，" +
+                  (f"有 {len(report['failed'])} 项未通过。" if report["failed"] else "未发现超限项。") +
+                  "请核对工艺、装配与实物。未授权制造。")
 
     def _send(self, text, model):
         ensure(model in ("local", "codex"), "模型选择无效")

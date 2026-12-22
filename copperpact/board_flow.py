@@ -86,8 +86,8 @@ def _package(directory, payload, identity, board, native):
     return partial
 
 
-def audit_package(filename, expected):
-    """Offline recheck against the separately recorded package hash. Never extract files."""
+def audit_package(filename, expected, *, process=None, assembly=None, legend_out=None):
+    """Check a package without extraction. A new legend is a separate, opt-in output."""
     ensure(type(expected) is str and re.fullmatch("[a-f0-9]{64}", expected), "需要独立记录的评审包摘要")
     with Path(filename).open("rb") as stream:
         raw = stream.read(48_000_001)
@@ -108,6 +108,7 @@ def audit_package(filename, expected):
         ensure(cam == decode(payload["cam-check.json"].decode("utf8")), "制造文件记录不符")
         result = dict(mode="offline", status="review_required", release_allowed=False, cam_check=cam,
                       sha256=expected, project_sha256=project, native=manifest["native"])
+        ensure(process is not None or (assembly is None and legend_out is None), "装配或丝印复核需指定工艺")
         if manifest["native"]:
             from .board_native import check_gerber
             native = decode(payload["native/check.json"].decode("utf8"))
@@ -121,7 +122,20 @@ def audit_package(filename, expected):
             layers = result["layers"] = verify_layers(board, gerber)
             if "native/layers.json" in payload:
                 ensure(decode(payload["native/layers.json"].decode("utf8")) == layers, "原生分层记录不符")
+            if process is not None:
+                from .board_native import _document
+                from .board_process import review
+                pcb = _document({k:v for k,v in payload.items() if k.startswith("Circuit/")}, ".epcb2")
+                result["fabrication"] = review(board, gerber, pcb, {
+                    k[4:]:v for k,v in payload.items() if k.startswith("cam/")}, process, assembly)
+                result["status"] = result["fabrication"]["status"]
+                if legend_out is not None:
+                    from .board_artwork import alternative
+                    result["alternative"] = alternative(legend_out, board, gerber, {
+                        k[4:]:v for k,v in payload.items() if k.startswith("cam/")},
+                        process, assembly, expected, result["fabrication"])
         else:
+            ensure(process is None, "工艺复核需要原生光绘及重开记录")
             ensure(project == manifest["source"]["project_sha256"] and
                    not any(name.startswith("native/") for name in payload), "离线包与原理图不符")
         return result
@@ -149,6 +163,10 @@ def execute(folder, profile, approval=None, *, native=False, recover=None):
     if resume:
         scope["recover"] = resume
         result["recover"] = resume["project_sha256"]
+    elif native:
+        from .board_native import _placement
+        points = _placement(board, {p["ref"]:{} for p in board["parts"]})
+        scope["silk"] = result["silk"] = [row[1:] for row in points]
     if approval is None:
         if native and not resume:
             from .board_native import preflight

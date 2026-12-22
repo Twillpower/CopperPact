@@ -62,9 +62,9 @@ async function run() {
     const path = eda.pcb_MathPolygon.createPolygon([l,b,"L",r,b,r,t,l,t,l,b]);
     const outline = await P.create("",11,path,4,false);
     check(outline,"outline");
-    for (const [k,ref,x,y,sx,sy] of a.points) {
+    for (const [k,ref,x,y,sx,sy,fontSize,lineWidth] of a.points) {
       check(await C.modify(k,{x:mil(x),y:mil(y)}), "move " + ref);
-      check(await A.modify(id(byOwner.get(k)),{x:mil(sx),y:mil(sy),rotation:0,fontSize:30,lineWidth:5}),
+      check(await A.modify(id(byOwner.get(k)),{x:mil(sx),y:mil(sy),rotation:0,fontSize,lineWidth}),
             "label " + ref);
     }
     check(await D.save(),"placement save");
