@@ -127,16 +127,20 @@ def prepare(folder,assets,*,st_model=False):
     return files,manifest,study
 
 
-def adapted_deck(circuit,reference):
+def adapted_deck(circuit,reference,*,startup=False):
     """Use solver controls from the rebuilt ngspice deck with the exported components."""
     network,marker,_ = circuit.decode("ascii").replace("\r\n","\n").partition(".OPTIONS ")
     controls = [line for line in reference.splitlines()
                 if line.startswith(("Brest ",".options ",".save ",".meas ",".tran "))]
     ensure(marker and sum(line.startswith(".tran ") for line in controls)==1,"缺少求解器控制项")
+    if startup:
+        start = load_step.LOAD_ON_US
+        ensure(network.count(f"pwl(0 0 {start}u 0 ")==3,"无法确定同步加载前的时间区间")
+        controls.append(f".meas tran inrush min i(Vin) from=0 to={start}u")
     return (network+"\n".join(controls)+"\n.end\n").encode("ascii")
 
 
-def adapted(path,assets,files,manifest,study):
+def adapted(path,assets,files,manifest,study,*,startup=False):
     """Independent ngspice rerun. Never read a circuit or a library from the comparison directory."""
     from .spice import executable, _run
     exe = executable(path)
@@ -145,13 +149,17 @@ def adapted(path,assets,files,manifest,study):
         ensure(re.search(r"\bngspice-47\b",_run(exe,["-n","--version"],here)),"需要 ngspice 47")
     def measure(pair):
         case,r = pair
-        deck = adapted_deck(files[case["stem"]+".cir"],r["deck"])
+        deck = adapted_deck(files[case["stem"]+".cir"],r["deck"],startup=startup)
         with tempfile.TemporaryDirectory(prefix="copperpact-flat-") as tmp:
             for name in FILES:
                 (Path(tmp)/name).write_bytes(buck if name=="buck.lib" else files[name])
             (Path(tmp)/"flat.cir").write_bytes(deck)
             log = _run(exe,["-n","-D","ngbehavior=ps","-b","flat.cir"],tmp,timeout=1800)
         metrics = joint.measurements(log,True,True)
+        if startup:
+            hit = re.findall(r"(?im)^\s*inrush\s*=\s*([-+.\de]+)(?=\s|$)",log)
+            ensure(len(hit)==1 and metrics["imax"]<=float(hit[0])<0,"缺少有效启动浪涌测量")
+            metrics["inrush_a"] = -float(hit[0])
         load_step.verify(study["spec"],dict(metrics,vin=r["vin"],version="47"),study["manual"]["ldo"]["drop_mv"])
         return dict(metrics,vin=r["vin"],version="47",deck_sha256=sha256(deck).hexdigest())
     with ThreadPoolExecutor(2) as pool:

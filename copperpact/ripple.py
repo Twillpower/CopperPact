@@ -16,15 +16,18 @@ from .study_progress import update
 from .workspace import fingerprint
 
 
-def variant(files,manifest,old,nf,*,parallel=False):
+def variant(files,manifest,old,nf,*,parallel=False,retain=False):
     """Copy only a regenerated, verified deck. Each candidate has distinct case IDs."""
     ensure(nf in CAPS and old in CAPS and old<=nf,"输出电容不在已核对的档位内")
+    ensure(not retain or parallel and old<nf,"保留原值仅适用于混合并联")
     if nf==old and not parallel:
         return files,manifest
     changed = dict(files)
     meta = dict(manifest,cases=[],trial=dict(before_nf=old,after_nf=nf))
     if parallel:
         meta["trial"].update(count=2,total_nf=2*nf)
+        if retain:
+            meta["trial"].update(first_nf=old,total_nf=old+nf)
     for case in manifest["cases"]:
         key = case["stem"]+".cir"
         circuit = files[key]
@@ -38,7 +41,7 @@ def variant(files,manifest,old,nf,*,parallel=False):
             ensure(len(lines)==1 and lines[0]+b"\r\n"+before in circuit and
                    b"cpar" not in circuit.lower(),"无法确认唯一的输出电容和串联电阻")
             branch = lines[0].replace(b"Resr out c ",b"Resr2 out cpar ")+b"\r\n"
-            after += branch+after.replace(b"C2 c ",b"C2par cpar ")
+            after = (before if retain else after)+branch+after.replace(b"C2 c ",b"C2par cpar ")
             identity.append(sha256(after).hexdigest())
         stamp = "CPCASE_"+digest(identity)[:24].upper()
         title,sep,body = circuit.partition(b"\r\n")
@@ -111,11 +114,13 @@ def executable(exe):
     return path.resolve(strict=True)
 
 
-def native_batch(exe,folder,files,manifest):
+def native_batch(exe,folder,files,manifest,*,progress=None):
     """Use only a host-selected Cadence tool and exact locally rebuilt inputs."""
     command = executable(exe)
     flags = ["-r","-e"] if command.name.lower()=="pspice.exe" else ["-r"]
-    for case in manifest["cases"]:
+    for index,case in enumerate(manifest["cases"]):
+        if progress:
+            progress(index,case["vin"])
         for name,blob in files.items():
             f = folder/name
             ensure(f.resolve()==f and f.is_file() and f.stat().st_size==len(blob) and f.read_bytes()==blob,

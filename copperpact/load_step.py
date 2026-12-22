@@ -16,6 +16,7 @@ MODEL = dict(url="https://www.ti.com/lit/mo/slvmbw3a/slvmbw3a.zip",sha256=ARCHIV
              runtime=RUNTIME,name="TLV62569_TRANS",ports="EN FB SW VIN GND",
              adapter="ngspice-47 / X_U10_U19 internal logic RINT 1 -> 1.000001 ohm")
 WINDOWS = dict(pre=(1250,1320),up=(1320,1600),down=(1900,2160),post=(2090,2160))
+LOAD_ON_US = 1100
 
 
 def vendor(folder,*,original=False):
@@ -47,7 +48,7 @@ def profile(s,key):
     ensure(type(pct) is int and 10<=pct<=90,"三路同步阶跃的起始负载需在 10%～90%")
     rated = s[key]
     low = _number(rated*pct/100)+"m"
-    return (f"pwl(0 0 1100u 0 1200u {low} 1320u {low} 1340u {_number(rated)}m "
+    return (f"pwl(0 0 {LOAD_ON_US}u 0 1200u {low} 1320u {low} 1340u {_number(rated)}m "
             f"1900u {_number(rated)}m 1920u {low})")
 
 

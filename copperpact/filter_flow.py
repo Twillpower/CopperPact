@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from . import filter_edit, joint, pspice, ripple
+from . import filter_balance, filter_clearance, filter_edit, joint, pspice, ripple
 from .contract import digest, fields, string
 from .drawing import store
 from .dual_spice import CAPS
@@ -94,6 +94,16 @@ def draft(chat,context):
     return result
 
 
+def native_preview(proof,root,obs,change=None):
+    boxes = filter_clearance.bodies(root,obs)
+    if change is not None:
+        ensure(digest(boxes)==change["boxes"],"预览期间原生符号边界变化")
+    for part in proof["parts"]:
+        if part["ref"] in boxes:
+            part["box"] = list(boxes[part["ref"]])
+    return proof
+
+
 def preview(chat,text,model,prior=None):
     from .assistant import preview_sheet
     from .power_flow import profile
@@ -109,7 +119,8 @@ def preview(chat,text,model,prior=None):
     use_st = bool(spec.get("rectifier"))
     ripple.executable(chat.pspice_cmd)
     sources = getattr(chat,"filter_sources",None)
-    if not sources:
+    balanced = any(term in text for term in ("启动","浪涌","上电峰值","冲击电流"))
+    if not balanced and not sources:
         if not prior or not prior["native_compared"]:
             prior = ripple.optimize(folder,chat.ti_assets,chat.ngspice,command=chat.pspice_cmd,
                                     st_model=use_st,expected=original["sha256"])
@@ -117,12 +128,25 @@ def preview(chat,text,model,prior=None):
         sources = (Path("runs")/prior["folder"],)*2
     update("复核原生波形、参照网表和工程版本")
     inputs = pspice.prepare(folder,chat.ti_assets,st_model=use_st)
-    plan = read_sweep(*sources,inputs)
+    if balanced:
+        name = getattr(chat,"balance_study",None)
+        if not name:
+            name = filter_balance.generate(inputs,chat.ngspice,chat.ti_assets,chat.pspice_cmd)
+        plan = filter_balance.screen(inputs,name)
+    else:
+        plan = read_sweep(*sources,inputs)
     ensure(plan["project"]==original["sha256"] and inputs[2]==study,"仿真和原理图不匹配")
-    ensure(plan.get("proposed_count")==2,"没有需要并联且通过两套仿真的候选，未改图")
-    update("Codex 比较双求解器纹波和输入峰值")
-    chat.remaining -= 1
-    decision = decide(text,plan,spec)
+    if balanced:
+        update("比较两套波形的启动时间、满载纹波和输入浪涌")
+        ensure(any(row["eligible"] for row in plan["candidates"]),
+               "没有同时改善纹波、启动与浪涌的并联候选，未调用模型")
+        chat.remaining -= 1
+        plan,decision = filter_balance.select(text,plan,spec,SCHEMA)
+    else:
+        ensure(plan.get("proposed_count")==2,"没有需要并联且通过两套仿真的候选，未改图")
+        update("Codex 比较双求解器纹波和输入峰值")
+        chat.remaining -= 1
+        decision = decide(text,plan,spec)
     update("查库并匹配电容符号、引脚和封装")
     item,lib = filter_edit.lookup(plan["unit_nf"],original["job"])
     reference = read_request(folder/"selection.json")[0]["reference"]
@@ -136,26 +160,46 @@ def preview(chat,text,model,prior=None):
             f"在 {pos} 增放同规格 {b}，两颗均为 {item['mpn']}（{item['code']}）。"
             f"{b}.1 接 VHI，{b}.2 接 GND。保留其余器件和 {len(obs['wires'])} 组原线。"
             "保存并重开后重新运行两个求解器。")
+    if change.get("retain"):
+        note = (f"在独立副本保留 {a} 的 {plan['before_nf']/1000:g} µF 和全部 {len(obs['wires'])} 组原线。"
+                f"在 {pos} 增放 {b}，{item['mpn']}（{item['code']}）{item['nf']/1000:g} µF。"
+                f"{b}.1 接 VHI，{b}.2 接 GND。保存重开后重新仿真。")
+    if balanced:
+        native_preview(proof,folder,obs,change)
+        choice = plan["candidates"][plan["chosen"]]
+        note += (f" 已避让 {len(obs['parts'])} 个原生符号。"
+                 f"预计最差纹波 {choice['native_mv']:.2f} / {choice['adapted_mv']:.2f} mVpp，"
+                 f"90% 启动 {choice['native_us']:.1f} / {choice['adapted_us']:.1f} µs"
+                 f"（PSpice / ngspice），ngspice 启动浪涌 {choice['inrush_a']:.4f} A。"
+                 +filter_balance.tradeoffs(plan))
     chat.input = context
     chat.pending = change
     chat.job = job
     chat.profile = dict(profile(spec),reference=ref)
     chat.view.pop("output",None)
-    chat.view["selected"] = dict(chat.view["selected"],filter=f"{a} ∥ {b} · 2 × {item['nf']/1000:g} µF")
+    chat.view["selected"] = dict(chat.view["selected"],filter=(
+        f"{a} {new['selected']['cout']['nf']/1000:g} µF ∥ {b} {item['nf']/1000:g} µF"))
     chat.view.update(study=new,preview=proof,edit=note,approval=digest(change),ripple_plan=plan,
                      codes=sorted(p["code"] for p in job["parts"].values()))
     chat.history.append(dict(role="user",text=text,provider=decision["provider"]))
-    chat.note("Codex 复核 · "+decision["proposal"]["reason"]+"\n"+ripple.summary(plan)+"\n"+note)
+    summary = filter_balance.summary(plan) if balanced else ripple.summary(plan)
+    chat.note("Codex 复核 · "+decision["proposal"]["reason"]+"\n"+summary+"\n"+note)
     chat.stage = "preview"
 
 
-def rebuild(inputs,branches,job,sha):
+def rebuild(inputs,branches,job,sha,*,plan=None):
     """Regenerate the two actual branches. Bind every new case to the reopened page."""
     files,meta,study = inputs
     a,b = branches
-    ensure(a["nf"]==b["nf"] and a["code"]==b["code"] and a["ref"]!=b["ref"] and
+    ensure(a["ref"]!=b["ref"] and
            a["pins"]==b["pins"]==["VHI","GND"],"电容回读不构成并联")
-    local,m = ripple.variant(files,meta,study["calculation"]["cout_nf"],a["nf"],parallel=True)
+    if plan and plan.get("balanced"):
+        values = [a["nf"],b["nf"]]
+        ensure(values==plan["candidates"][plan["chosen"]]["values"],"两支路回读与候选不一致")
+        local,m = filter_balance.decks(inputs,values)
+    else:
+        ensure(a["nf"]==b["nf"] and a["code"]==b["code"],"两颗电容不一致")
+        local,m = ripple.variant(files,meta,study["calculation"]["cout_nf"],a["nf"],parallel=True)
     m.update(project=sha,job=digest(job),readback=branches)
     for case in m["cases"]:
         key = case["stem"]+".cir"
@@ -169,9 +213,10 @@ def rebuild(inputs,branches,job,sha):
 
 def verify_copy(root,job,new,inputs,ngspice,assets,command):
     branches,sha = filter_edit.read_filter(root,job,new)
-    files,m = rebuild(inputs,branches,job,sha)
     study = inputs[2]
     plan = new["filter_revision"]["plan"]
+    balanced = plan.get("balanced",False)
+    files,m = rebuild(inputs,branches,job,sha,plan=plan)
     total = sum(x["nf"] for x in branches)
     ensure(total==plan["proposed_nf"],"回读总容量不符")
     path = Path(tempfile.mkdtemp(prefix="post-filter-",dir="runs")).resolve()
@@ -180,16 +225,20 @@ def verify_copy(root,job,new,inputs,ngspice,assets,command):
             f.write(blob)
     update("重开副本已核对，重新运行 PSpice 和 ngspice · "+path.name,0,2)
     with ThreadPoolExecutor(1) as pool:
-        ref = pool.submit(pspice.adapted,ngspice,assets,files,m,study)
-        ripple.native_batch(command,path,files,m)
-        update("原生复算结束，核对两套求解结果",1,2)
+        ref = pool.submit(pspice.adapted,ngspice,assets,files,m,study,startup=balanced)
+        total_cases = len(m["cases"])
+        def progress(index,vin):
+            update(f"重开后复算 · PSpice {vin:g} V · ngspice 并行核对",index,total_cases+1)
+        ripple.native_batch(command,path,files,m,progress=progress)
+        update("原生复算结束，核对两套求解结果",total_cases,total_cases+1)
         runs = ref.result()
     store(path,"ngspice.json",dict(solver="ngspice-47",buck=ripple.load_step.RUNTIME,
                                     endpoints=runs,release_allowed=False))
     joint.check_electrical(study["spec"],dict(study["calculation"],cout_nf=total),study["manual"],runs)
     proof = pspice.inspect(path,files,m,study,reference=runs)
     store(path,"comparison.json",proof)
-    result = assess(plan,proof,runs,study["spec"])
+    result = (filter_balance.assess(plan,path,m,proof,runs,study["spec"]) if balanced
+              else assess(plan,proof,runs,study["spec"]))
     ensure(fingerprint(root)==sha,"复算期间副本变化")
     result.update(project=sha,job=digest(job),path=path.name,branches=branches,
                   native=digest(proof),adapted=digest(runs),release_allowed=False)
@@ -223,6 +272,9 @@ def execute(chat,approval):
            "滤波改图确认已过期")
     inputs = pspice.prepare(root,chat.ti_assets,st_model=bool(new["spec"].get("rectifier")))
     ensure(inputs[2]==chat.input["baseline"] and inputs[1]["project"]==change["base"],"源工程或资料已变")
+    plan = chat.input["plan"]
+    if plan.get("balanced"):
+        filter_balance.check(plan,filter_balance.screen(inputs,plan["folder"]),chat.input["decision"])
     report = filter_edit.apply(root,job,change,kept,obs,receipt)
     ensure(report["consistent"] and report["observation_identity"]=="matched","副本重开核验未通过")
     out = run_folder(report["folder"])
@@ -232,13 +284,16 @@ def execute(chat,approval):
            "复算前后工程有变化")
     store(out,"filter.json",result)
     chat.view["filter_result"] = result
+    if plan.get("balanced"):
+        native_preview(chat.view["preview"],out,filter_edit.snapshot(out)[1])
+        chat.note(filter_balance.outcome(result))
     chat.note(f"重开复算通过 · PSpice {result['native_mv']:.3f} mVpp，"
               f"ngspice {result['adapted_mv']:.3f} mVpp，输入峰值 {result['peak_a']:.3f} A。"
               "保留原图。仍需核对偏压、启动和实板。")
     return report
 
 
-def verify_inputs(path,case,point,run,baseline):
+def verify_inputs(path,case,point,run,baseline,*,startup=False):
     """Match the saved native circuit and its ngspice adaptation to this endpoint."""
     stem = "vin"+str(round(point["vin"]*1000))
     deck = path/(stem+".cir")
@@ -247,7 +302,7 @@ def verify_inputs(path,case,point,run,baseline):
     data = deck.read_bytes()
     ensure(sha256(data).hexdigest()==case["circuit"] and
            data.startswith((case["stamp"]+"\r\n").encode("ascii")),"原生复算网表已变化")
-    adapted = pspice.adapted_deck(data,baseline["deck"])
+    adapted = pspice.adapted_deck(data,baseline["deck"],startup=startup)
     ensure(sha256(adapted).hexdigest()==run["deck_sha256"],"参照仿真网表不符")
     ensure(pspice.read_wave(path/(stem+".out"),case["stamp"])[1]==point["sha256"],
            "原生复算输出已变化")
@@ -276,9 +331,12 @@ def resume(chat,job,obs,report,study,source):
            and digest(proof)==result["native"] and digest(runs)==result["adapted"],"仿真证据已变化")
     spec = study["spec"]
     joint.check_electrical(spec,study["baseline_calculation"],study["manual"],runs)
+    plan = study["filter_revision"]["plan"]
+    balanced = plan.get("balanced",False)
     for args in zip(manifest["cases"],proof["endpoints"],runs,study["baseline_calculation"]["joint"],strict=True):
-        verify_inputs(path,*args)
-    check = assess(study["filter_revision"]["plan"],proof,runs,spec)
+        verify_inputs(path,*args,startup=balanced)
+    check = (filter_balance.assess(plan,path,manifest,proof,runs,spec) if balanced
+             else assess(plan,proof,runs,spec))
     ensure(all(result[k]==v for k,v in check.items()),"复算指标不符")
     chat.project = job["project_id"]
     chat.power = chat.dual = chat.automatic = True
@@ -288,6 +346,9 @@ def resume(chat,job,obs,report,study,source):
                      selected=dict(regulator="三路电源 · 并联滤波"),
                      rail=dict(allocated_ma=round(result["peak_a"]*1000,2)),
                      codes=sorted(p["code"] for p in job["parts"].values()))
+    if balanced:
+        native_preview(chat.view["preview"],root,obs)
+        chat.note(filter_balance.outcome(result))
     chat._verified(report,job)
     chat.note(f"已恢复并联滤波复核版 · PSpice {result['native_mv']:.3f} mVpp，"
               f"ngspice {result['adapted_mv']:.3f} mVpp。继续改版请恢复原核验版。")

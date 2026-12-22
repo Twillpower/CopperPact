@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 import re
 
+from . import filter_clearance
 from .contract import digest
 from .drawing import reopen, store
 from .library import Project, search, symbol_shapes
@@ -72,12 +73,14 @@ def body_cells(part,shape):
     return rectangle(*bounds(part,shape)) | rectangle(*bounds(part,reflected))
 
 
-def slot(job,obs,guard,part,shape,display):
+def slot(job,obs,guard,part,shape,display,*,boxes=None):
     """Search the same frame, keeping existing manual labels and conductors fixed."""
     page = job["page"]
     frame = page["frames"][part["group"]]
     ink,symbols,ports = occupied(job,obs,guard)
     fixed = ink|symbols|ports|mark_cells(obs,guard["labels"],page["rails"])
+    if boxes is not None:
+        fixed.update(filter_clearance.cells(boxes))
     for placed in job["parts"].values():
         fixed.update(body_cells(placed,page["shapes"][placed["code"]]))
     for w in obs["wires"]:
@@ -124,14 +127,21 @@ def draft(saved,study,reference,plan,item,report):
            "工程已变化，需重新复算")
     guard = saved_guard(root,obs)
     original = old["parts"]["cout"]
+    values = [item["nf"]]*2
+    boxes = None
+    if plan.get("balanced"):
+        values = plan["candidates"][plan["chosen"]]["values"]
+        boxes = filter_clearance.bodies(root,obs)
+    retain = values[0]==plan["before_nf"]
     ref = original["ref"]
     ident = receipt["ids"][ref]
     check_writable(guard,{ident})
     ensure(ref not in saved["power_view"].get("protected_refs",[]) and
            original["pins"]==["VHI","GND"] and original["code"]==study["selected"]["cout"]["code"]
            and capacity(guard["display_names"].get(ident,""))==plan["before_nf"],"输出支路或手工保护不符")
-    ensure(plan.get("proposed_count")==2 and item["nf"]==plan["unit_nf"] and
-           plan["proposed_nf"]==2*item["nf"] and item["code"]!=original["code"],"并联档位不一致")
+    ensure(plan.get("proposed_count")==len(values)==2 and item["nf"]==plan["unit_nf"]==values[-1]
+           and plan["proposed_nf"]==sum(values) and (retain or values[0]==values[-1])
+           and (item["code"]!=original["code"] or values[-1]==plan["before_nf"]),"并联档位不一致")
     row, = report["rows"]
     ensure(suitable(item,item["nf"],original["binding"]["footprint"]) and matched(row,item)
            and dict(row["pins"])=={"1":"1","2":"2"},"电容库身份、封装或引脚变化")
@@ -143,33 +153,37 @@ def draft(saved,study,reference,plan,item,report):
     ensure(shape==shapes[original["code"]]==shapes.get(code,shape),"电容几何不匹配")
     job = deepcopy(old)
     target = job["parts"]["cout"]
-    target.update(code=code,binding=binding)
+    if not retain:
+        target.update(code=code,binding=binding)
     job["page"]["shapes"][code] = shape
     refs = {p["ref"] for p in job["parts"].values()}
     extra = next(f"C{i}" for i in range(1,len(refs)+2) if f"C{i}" not in refs)
     ensure("parallel" not in job["parts"] and extra not in receipt["ids"],"重复并联支路")
-    added = dict(target,ref=extra)
-    added["at"],routes = slot(old,obs,guard,added,shape,f"{item['nf']/1000:g}uF")
+    added = dict(target,ref=extra,code=code,binding=binding)
+    added["at"],routes = slot(old,obs,guard,added,shape,f"{item['nf']/1000:g}uF",boxes=boxes)
     job["parts"]["parallel"] = added
     pins = deepcopy(reference["pins"])
     ensure(pins[ref]==[original["code"],"VHI","GND"],"原图独立预期不符")
-    for name in (ref,extra):
+    for name in ([extra] if retain else [ref,extra]):
         pins[name] = [code,"VHI","GND"]
         job["oracle"][name] = dict(code=code,pins=["VHI","GND"])
     # Preserve baseline calculations as historical inputs only, never as the new simulation.
-    new = dict(study,selected=dict(study["selected"],cout=item,parallel=item),
+    first = study["selected"]["cout"] if retain else item
+    new = dict(study,selected=dict(study["selected"],cout=first,parallel=item),
                baseline_calculation=study["calculation"],
-               calculation=dict(cout_nf=2*item["nf"],count=2,unit_nf=item["nf"]),
+               calculation=dict(cout_nf=sum(values),count=2,unit_nf=item["nf"]),
                filter_revision=dict(plan=plan,original=digest(study),library=report["sha256"],
                                     refs=[ref,extra],unit_nf=item["nf"]))
     expect = dict(source="升压滤波改版 · "+digest(new),pins=pins)
     job.update(library=digest([old["library"],lib]),design=digest([old["design"],digest(new)]),
                expected=digest(dict(schema="copperpact.expected.v1",project_id=old["project_id"],**expect)))
     ensure(not design_check(job),"并联电容逐脚预期不符")
-    kept = outside(page_state(root,obs["page"]),{ident})
+    kept = outside(page_state(root,obs["page"]),set() if retain else {ident})
     change = dict(kind="filter",base=sha,input_sha256=digest(old),target_sha256=digest(job),
                   observed=digest(obs),native=digest(guard),retained_sha256=digest(kept),
                   refs=[ref,extra],before=original["code"],after=code,routes=routes)
+    if boxes is not None:
+        change.update(retain=retain,boxes=digest(boxes),values=values)
     return job,new,expect,change,kept,obs,receipt
 
 
@@ -196,11 +210,12 @@ def apply(root,job,change,kept,obs,receipt):
     shape = job["page"]["shapes"][change["after"]]
     target,extra = [dict(p,anchors=attributes(p,shape))
                     for p in (job["parts"]["cout"],job["parts"]["parallel"])]
-    actions = [("替换升压电容 "+target["ref"],"replace",dict(part=target,before=change["before"]))]
+    actions = [] if change.get("retain") else [
+        ("替换升压电容 "+target["ref"],"replace",dict(part=target,before=change["before"]))]
     actions.extend(steps(job,[extra],change["routes"],initial=False))
     project,result = perform(project,job,actions,receipt)
     ids = result["ids"]
-    refs = change["refs"]
+    refs = change["refs"][1:] if change.get("retain") else change["refs"]
     ensure(result==dict(receipt,ids={**receipt["ids"],**{r:ids[r] for r in refs}}),
            "非目标器件身份发生变化")
     store(project.folder,"receipt.json",result)
@@ -213,6 +228,19 @@ def read_filter(root,job,study):
     ensure(current==job,"副本与批准的图纸不一致")
     guard = saved_guard(root,obs)
     check_clearance(job,obs,guard)
+    if study["filter_revision"]["plan"].get("balanced"):
+        boxes = filter_clearance.bodies(root,obs)
+        extra = job["parts"]["parallel"]
+        part, = [p for p in obs["parts"] if p["ref"]==extra["ref"]]
+        routes = []
+        for pin in part["points"]:
+            matches = [w for w in obs["wires"] if pin in (w["line"][:2],w["line"][-2:])]
+            ensure(len(matches)==1 and len(matches[0]["line"])==4 and matches[0]["id"] in guard["labels"],
+                   "新增引线分支或网标变化")
+            wire = matches[0]
+            label = guard["labels"][wire["id"]]
+            routes.append(dict(wire,label=[*label["at"],label["rotation"]]))
+        filter_clearance.verify(boxes,extra,routes)
     branches = []
     for role in ("cout","parallel"):
         wanted = study["selected"][role]

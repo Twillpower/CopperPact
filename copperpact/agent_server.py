@@ -222,6 +222,7 @@ def main():
     parser = argparse.ArgumentParser(description="铜契本地助手，默认禁用模型和 EDA")
     parser.add_argument("--constraints", help="独立准备的工程约束与核对表")
     parser.add_argument("--resume", help="从 runs 下已核验的逻辑或电源模块目录继续改图")
+    parser.add_argument("--balance-study",help="仅限本机已有的启动与纹波复算目录名，位于 runs 下")
     parser.add_argument("--manual-copy", help="配合 --resume 指定本机手工标注副本，仍需在对话中核对并确认")
     parser.add_argument("--symbols", action="append", default=[], help="已有的查库报告，可重复")
     parser.add_argument("--eda", action="store_true", help="允许用户在界面分别确认查库和新建工程")
@@ -241,6 +242,15 @@ def main():
                         allow_eda=args.eda, model_calls=args.codex_calls, online=args.datasheets,
                         ngspice=args.ngspice, ti_assets=args.ti_assets, foreground=args.eda and not args.headless,
                         integrated=not args.desktop_panel,pspice_cmd=args.pspice_cmd)
+    if args.balance_study:
+        from .filter_balance import folder
+        if not args.resume:
+            parser.error("--balance-study 必须同时指定 --resume 原核验版")
+        try:
+            folder(args.balance_study)
+        except (OSError,ValueError) as exc:
+            parser.error(str(exc))
+        chat.balance_study = args.balance_study
     if args.resume:
         try:
             chat.resume(args.resume)
