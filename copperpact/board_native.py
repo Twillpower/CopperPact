@@ -578,23 +578,24 @@ def preflight(folder, source_sha256, board):
         raise ValueError("未找到可核实的空白 PCB、图页或焊盘") from exc
 
 
+def _evidence(saved, name):
+    path = saved / ("native-" + name + ".json")
+    require(path.resolve() == path and path.is_file() and path.stat().st_nlink == 1 and
+            path.stat().st_size <= 8000000, "缺少独立的板级证据 " + name)
+    return decode(path.read_text("utf8"))
+
+
 def recovery(folder, source_sha256, board, saved):
     """Bind a read-only retry to already persisted copper and its first readback."""
     saved = run_folder(saved)
     key, source, snapshot, geometry = _source(folder, source_sha256, board, restoring=True)
 
-    def read(name):
-        path = saved / ("native-" + name + ".json")
-        require(path.resolve() == path and path.is_file() and path.stat().st_nlink == 1 and
-                path.stat().st_size <= 8000000, "缺少独立的板级证据 " + name)
-        return decode(path.read_text("utf8"))
-
     expected = fingerprint(saved)
-    require(read("source") == dict(board=board, source=source), "原生恢复来源不符")
-    before = _components(source, read("import"))
-    placed = read("place")
+    require(_evidence(saved, "source") == dict(board=board, source=source), "原生恢复来源不符")
+    before = _components(source, _evidence(saved, "import"))
+    placed = _evidence(saved, "place")
     outline = placed["outline"]
-    observed = read("readback")
+    observed = _evidence(saved, "readback")
     legacy = ("points" not in placed and "labels" not in observed
               and all(_rotation(p) == 0 for p in board["parts"]))
     require(legacy or placed.get("points") == _placement(board, before), "位号布局回执变化")
@@ -608,6 +609,36 @@ def recovery(folder, source_sha256, board, saved):
     require(fingerprint(saved) == expected, "核验期间待恢复副本发生变化")
     return dict(folder=saved.name, project_sha256=expected, readback_sha256=digest(observed),
                 ids=ids, outline=outline, rules=rules, legacy_labels=legacy)
+
+
+def check_export(folder, source_sha256, board, receipt):
+    """Verify a direct export after an interrupted archive, without opening any project."""
+    saved = run_folder(receipt["folder"])
+    require(digest(_evidence(saved, "report")) == digest(receipt), "导出报告与回执不符")
+    checked = recovery(folder, source_sha256, board, saved)
+    observed = _evidence(saved, "readback")
+    require(not checked["legacy_labels"] and checked["readback_sha256"] == digest(observed)
+            and receipt["bridge"].split(".")[:3] == ["4", "1", "128"], "导出证据不完整")
+    for op in ("vias", "lines"):
+        ids = []
+        for i in range(0, len(board[op]), 100):
+            chunk = _evidence(saved, f"{op}-{i}")["ids"]
+            require(type(chunk) is list and len(chunk) == len(board[op][i:i+100])
+                    and all(type(v) is str and v for v in chunk), "原生铜回执不完整")
+            ids.extend(chunk)
+        # The editor may split lines. Only vias retain an exact ID correspondence.
+        require(len(set(ids)) == len(ids) and
+                (op != "vias" or set(ids) == {row[0] for row in observed["vias"]}), "原生铜身份不符")
+    data = _gerber(_evidence(saved, "export"), board)
+    expected = dict(mode="eda", status="review_required", release_allowed=False,
+                    folder=saved.as_posix(), project_sha256=checked["project_sha256"],
+                    board_sha256=digest(board), source_sha256=source_sha256,
+                    gerber_sha256=sha256(data).hexdigest(), bridge=receipt["bridge"],
+                    rules_sha256=checked["rules"], readback_sha256=checked["readback_sha256"],
+                    components=len(checked["ids"]), pads=len(board["pads"]), lines=len(observed["lines"]),
+                    vias=len(observed["vias"]), ratlines=observed["ratlines"],
+                    drc_errors=observed["drc"]["totalCount"])
+    require(digest(expected) == digest(receipt), "原生导出证据与存档不一致")
 
 
 def apply(folder, source_sha256, board, *, resume=None):

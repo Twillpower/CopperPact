@@ -223,6 +223,8 @@ def main():
     parser = argparse.ArgumentParser(description="铜契本地助手，默认禁用模型和 EDA")
     parser.add_argument("--constraints", help="独立准备的工程约束与核对表")
     parser.add_argument("--resume", help="从 runs 下已核验的逻辑或电源模块目录继续改图")
+    parser.add_argument("--archive-board", nargs=2, metavar=("OPERATION", "PROFILE"),
+                        help="配合 --resume 从既有原生导出和原约束恢复评审包，不启动 EDA")
     parser.add_argument("--balance-study",help="仅限本机已有的启动与纹波复算目录名，位于 runs 下")
     parser.add_argument("--field-reference",type=Path,help="非理想复算的已重开并联对照工程")
     parser.add_argument("--source-corners",nargs=12,type=float,metavar="X",
@@ -239,6 +241,10 @@ def main():
     parser.add_argument("--ti-assets", help="双路电源手册和模型原包目录，仍须核对版本和摘要")
     parser.add_argument("--codex-calls", type=int, choices=range(4), default=0, help="本进程模型请求上限")
     args = parser.parse_args()
+    if args.archive_board and (not args.resume or args.eda or args.codex_calls or args.datasheets or
+                               args.manual_copy or args.balance_study or args.source_corners or
+                               args.field_reference or args.constraints or args.symbols):
+        parser.error("--archive-board 须与 --resume 单独使用，不能启用 EDA、模型或改图")
     if args.manual_copy and not args.resume:
         parser.error("--manual-copy 必须同时指定 --resume 原核验版")
     chat = Conversation(profile=read_request(args.constraints)[0] if args.constraints else None,
@@ -263,12 +269,16 @@ def main():
         chat.balance_study = args.balance_study
     if args.resume:
         try:
-            chat.resume(args.resume)
+            if args.archive_board:
+                operation, profile = args.archive_board
+                chat.resume_archive(args.resume, operation, read_request(profile)[0])
+            else:
+                chat.resume(args.resume)
             if args.manual_copy:
                 from .manual_power import resume_copy
                 resume_copy(chat,args.manual_copy)
-        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
-            parser.error(f"无法恢复已核验的原理图 · {exc}")
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
+            parser.error(f"无法恢复原理图或评审包 · {exc}")
     with server(chat) as http:
         print(f"铜契 · http://{HOST}:{PORT}/   配对码 {http.key}", flush=True)
         print("仅限本机。配对码请勿外发。Ctrl+C 停止服务。", flush=True)

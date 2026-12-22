@@ -143,8 +143,7 @@ def audit_package(filename, expected, *, process=None, assembly=None, legend_out
         raise ValueError("评审包缺项或格式无效") from exc
 
 
-def execute(folder, profile, approval=None, *, native=False, recover=None):
-    """Each preview gets an independent, single-use confirmation bound to its operation."""
+def _prepare(folder, profile, native, recover=None):
     ensure(type(native) is bool, "未指定导出模式")
     root = run_folder(folder)
     identity, spec = source(root, profile)
@@ -167,6 +166,13 @@ def execute(folder, profile, approval=None, *, native=False, recover=None):
         from .board_native import _placement
         points = _placement(board, {p["ref"]:{} for p in board["parts"]})
         scope["silk"] = result["silk"] = [row[1:] for row in points]
+    return root, spec, board, cam, scope, resume, result
+
+
+def execute(folder, profile, approval=None, *, native=False, recover=None):
+    """Each preview gets an independent, single-use confirmation bound to its operation."""
+    root, spec, board, cam, scope, resume, result = _prepare(folder, profile, native, recover)
+    identity = result["source"]
     if approval is None:
         if native and not resume:
             from .board_native import preflight
@@ -189,6 +195,11 @@ def execute(folder, profile, approval=None, *, native=False, recover=None):
     if native:
         from .board_native import apply
         receipt = apply(root, identity["project_sha256"], board, resume=resume)
+    return _publish(directory, root, profile, spec, board, cam, result, receipt)
+
+
+def _publish(directory, root, profile, spec, board, cam, result, receipt):
+    native, identity, audit = result["native"], result["source"], result["cam_check"]
     try:
         if receipt:
             (directory/"native-receipt.json").write_bytes(_json(receipt))
@@ -206,4 +217,34 @@ def execute(folder, profile, approval=None, *, native=False, recover=None):
         if receipt:
             raise OSError(f"PCB 已存在于 {receipt['folder']}，请勿重写。归档失败 · {exc}") from exc
         raise
+    return result
+
+
+def repack(folder, profile, operation):
+    """Recover only an existing direct export. Never execute a preview or consume a token."""
+    from .board_native import check_export
+    root, spec, board, cam, scope, _, result = _prepare(folder, profile, True)
+    path = Path.cwd() / operation
+    ensure(path.parent in (Path.cwd() / "runs", root.parent) and
+           re.fullmatch(r"board-[0-9a-f]{32}", path.name), "需要 runs 下的原板级操作目录")
+    directory = root.parent / path.name
+    ensure(directory.is_dir() and directory.resolve(strict=True) == directory and
+           not (directory / "review.zip").exists(), "原操作目录无效或已有完整评审包")
+
+    def record(name):
+        file = directory / name
+        ensure(file.is_file() and file.resolve() == file and file.stat().st_nlink == 1
+               and file.stat().st_size <= 8000000, "缺少原板级操作记录 " + name)
+        return decode(file.read_text("utf8"))
+
+    ensure(digest(record("approved.json")) == digest(scope), "原图、约束或板级范围与原操作不符")
+    receipt = record("native-receipt.json")
+    verify(spec, board)
+    check_export(root, result["source"]["project_sha256"], board, receipt)
+    # Leave the failed directory and the original approval untouched, even on a second failure.
+    target = root.parent / ("repacked-" + secrets.token_hex(16))
+    target.mkdir()
+    result["repacked"] = True
+    result = _publish(target, root, profile, spec, board, cam, result, receipt)
+    audit_package(result["package"], result["sha256"])
     return result

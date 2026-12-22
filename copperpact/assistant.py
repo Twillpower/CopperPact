@@ -245,6 +245,8 @@ class Conversation:
         if action == "reset":
             self.reset()
             return
+        if self.view.get("board", {}).get("repacked"):
+            ensure(action == "process", "已恢复的归档仅供工艺复核，请另开对话进行设计")
         if action in ("board", "export", "process"):
             self._board(body)
             return
@@ -548,10 +550,27 @@ class Conversation:
 
     def resume(self, folder):
         """Restore only a host-selected verified run. No client-supplied paths."""
-        from .chat_revision import baseline
-        from .gates import terminals
         ensure(self.stage == "start" and not self.profile and not self.reports and self.allow_eda,
                "恢复需要 --eda，不能混用工程约束或离线库。")
+        self._restore(folder)
+
+    def resume_archive(self, folder, operation, profile):
+        """Load a local export for review only. No client-chosen paths or active writer."""
+        from .board_flow import repack
+        ensure(self.stage == "start" and not self.profile and not self.reports and not self.allow_eda
+               and not self.remaining and not self.online, "归档恢复须单独离线启动")
+        self._restore(folder)
+        result = repack(folder, profile, operation)
+        ensure(result["source"]["project_sha256"] == self.saved["sha256"] and
+               result["source"]["drawing_sha256"] == self.saved["job_sha256"], "归档来源与对话不符")
+        self.board_archive = result["package"], result["sha256"]
+        self.view["board"] = result
+        self.history.clear()
+        self.note("已从原生导出和重开记录恢复评审包。仅供只读复核，未重新写板或导出。")
+
+    def _restore(self, folder):
+        from .chat_revision import baseline
+        from .gates import terminals
         job, obs, report, study, source = baseline(folder)
         if "calculation" in study:
             from .power_flow import resume
