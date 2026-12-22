@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from copperpact import field_study as fs, mlcc, nonideal as ni
+from copperpact import field_study as fs, mlcc, nonideal as ni, pspice
 from copperpact.contract import digest
 
 
@@ -94,10 +94,30 @@ class Boundaries(unittest.TestCase):
 
     def test_knee(self):
         meta = {"cases":[{"corner":{"limit_ma":400}}]}
-        fs.check_limits(meta,[dict(imax=-.4002,inrush_a=.4)])
+        fs.check_limits(meta,[dict(imax=-.4002,inrush_a=.4,charge_a=.399)])
+        with self.assertRaises(ValueError):
+            fs.check_limits(meta,[dict(imax=-.4,inrush_a=.4,charge_a=.401)])
         for a in (0,.2,.401):
             with self.assertRaises(ValueError):
-                fs.check_limits(meta,[dict(imax=-a,inrush_a=.399)])
+                fs.check_limits(meta,[dict(imax=-a,inrush_a=.399,charge_a=.4)])
+
+    def test_charge_replay(self):
+        deck=(b"title\n.tran 100n 2.16m 0 100n uic\n.meas tran arise when v(out)=3 rise=1\n"
+              b".meas tran bstart max v(b)\n.meas tran inrush min i(Vin) from=0 to=1100u\n.end\n")
+        with patch.object(pspice,"adapted_deck",return_value=deck) as adapt:
+            short=pspice.charge_deck(b"src","controls")
+            adapt.assert_called_once_with(b"src","controls",startup=True,charge=True)
+            self.assertIn(b".tran 100n 1.1m",short)
+            self.assertNotIn(b"bstart",short)
+            log="arise = 3.5e-4\ninrush = -0.33 at= 1e-4\n"
+            result=pspice.charge_metrics(log,short)
+            self.assertEqual((result["charge_us"],result["charge_a"]),(350,.33))
+            fs.check_charge(b"src","controls",result)
+            with self.assertRaises(ValueError):
+                fs.check_charge(b"src","controls",dict(result,charge_sha256="changed"))
+            for bad in (log*2,log.replace("-0.33","3"),log.replace("e-4","e-3"),""):
+                with self.assertRaises(ValueError):
+                    pspice.charge_metrics(bad,short)
 
     def test_decks(self):
         p = sample()
@@ -124,9 +144,11 @@ class Boundaries(unittest.TestCase):
 
     def test_objectives_and_invalid_choice(self):
         baseline=dict(native_us=340,adapted_us=320,inrush_a=.7,adapted_peak_a=.8,
-                      native_mv=25,adapted_mv=30,worst_mv=30,voltage_ok=True)
+                      native_mv=25,adapted_mv=30,worst_mv=30,voltage_ok=True,charge_a=.75,charge_us=330)
         improved=dict(baseline,native_us=330,adapted_us=300,inrush_a=.65)
         self.assertTrue(fs.admissible(improved,baseline,38))
+        self.assertFalse(fs.admissible(dict(improved,charge_a=.76),baseline,38))
+        self.assertFalse(fs.admissible(dict(improved,charge_us=332),baseline,38))
         self.assertFalse(fs.admissible(baseline,baseline,38))
         self.assertFalse(fs.admissible(improved,baseline,29))
         self.assertFalse(fs.admissible(dict(improved,voltage_ok=False),baseline,38))
@@ -139,7 +161,7 @@ class Boundaries(unittest.TestCase):
 
     def test_reject_mismatched_approval(self):
         row=dict(values=[2200,2200],nf=4400,unit_nf=2200,eligible=True,native_mv=8,adapted_mv=10,
-                 native_us=200,adapted_us=150,inrush_a=.29,adapted_peak_a=.3)
+                 native_us=200,adapted_us=150,inrush_a=.29,adapted_peak_a=.3,charge_a=.31,charge_us=185)
         data=dict(candidates=[dict(row,eligible=False),row],materials=dict(cout=sample(),parallel=sample()),
                   goal_mv=20,corners=[{},{}])
         spec=dict(out_mv=4400)

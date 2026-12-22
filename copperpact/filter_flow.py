@@ -320,6 +320,8 @@ def verify_inputs(path,case,point,run,baseline,*,startup=False):
            data.startswith((case["stamp"]+"\r\n").encode("ascii")),"原生复算网表已变化")
     adapted = pspice.adapted_deck(data,baseline["deck"],startup=startup)
     ensure(sha256(adapted).hexdigest()==run["deck_sha256"],"参照仿真网表不符")
+    if "corner" in case:
+        field_study.check_charge(data,baseline["deck"],run)
     ensure(pspice.read_wave(path/(stem+".out"),case["stamp"])[1]==point["sha256"],
            "原生复算输出已变化")
 

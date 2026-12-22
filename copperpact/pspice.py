@@ -145,7 +145,29 @@ def adapted_deck(circuit,reference,*,startup=False,charge=False):
     return deck
 
 
-def adapted(path,assets,files,manifest,study,*,startup=False,charge=False):
+def charge_deck(circuit,reference):
+    """One further run with Q(V)/V, limited to the unloaded starting interval."""
+    deck = adapted_deck(circuit,reference,startup=True,charge=True)
+    stop = f"{load_step.LOAD_ON_US/1000:g}m".encode()
+    short,count = re.subn(rb"(?m)^\.tran 100n \S+ 0 100n uic$",
+                          b".tran 100n "+stop+b" 0 100n uic",deck)
+    lines = [s for s in short.splitlines() if not s.startswith(b".meas ")
+             or s.startswith((b".meas tran arise ",b".meas tran inrush "))]
+    ensure(count==1 and sum(s.startswith(b".meas ") for s in lines)==2,"电荷等效启动工况不符")
+    return b"\n".join(lines)+b"\n"
+
+
+def charge_metrics(log,deck):
+    def value(key):
+        found = re.findall(r"(?im)^\s*"+key+r"\s*=\s*([-+.\de]+)(?=\s|$)",log)
+        ensure(len(found)==1,"电荷等效启动测量不完整")
+        return float(found[0])
+    us,amps = value("arise")*1e6,-value("inrush")
+    ensure(0<us<=load_step.LOAD_ON_US and 0<amps<float("inf"),"电荷等效启动测量无效")
+    return dict(charge_us=us,charge_a=amps,charge_sha256=sha256(deck).hexdigest())
+
+
+def adapted(path,assets,files,manifest,study,*,startup=False):
     """Independent ngspice rerun. Never read a circuit or a library from the comparison directory."""
     from .spice import executable, _run
     exe = executable(path)
@@ -154,13 +176,19 @@ def adapted(path,assets,files,manifest,study,*,startup=False,charge=False):
         ensure(re.search(r"\bngspice-47\b",_run(exe,["-n","--version"],here)),"需要 ngspice 47")
     def measure(pair):
         case,r = pair
-        deck = adapted_deck(files[case["stem"]+".cir"],r["deck"],startup=startup,charge=charge)
+        circuit = files[case["stem"]+".cir"]
+        deck = adapted_deck(circuit,r["deck"],startup=startup)
         with tempfile.TemporaryDirectory(prefix="copperpact-flat-") as tmp:
             for name in FILES:
                 (Path(tmp)/name).write_bytes(buck if name=="buck.lib" else files[name])
             (Path(tmp)/"flat.cir").write_bytes(deck)
             log = _run(exe,["-n","-D","ngbehavior=ps","-b","flat.cir"],tmp,timeout=1800)
-        metrics = joint.measurements(log,True,True)
+            metrics = joint.measurements(log,True,True)
+            if "corner" in case:
+                sensitivity = charge_deck(circuit,r["deck"])
+                (Path(tmp)/"charge.cir").write_bytes(sensitivity)
+                second = _run(exe,["-n","-D","ngbehavior=ps","-b","charge.cir"],tmp,timeout=1800)
+                metrics.update(charge_metrics(second,sensitivity))
         if startup:
             hit = re.findall(r"(?im)^\s*inrush\s*=\s*([-+.\de]+)(?=\s|$)",log)
             ensure(len(hit)==1 and metrics["imax"]<=float(hit[0])<0,"缺少有效启动浪涌测量")

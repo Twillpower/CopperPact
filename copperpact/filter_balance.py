@@ -99,10 +99,15 @@ def metrics(path,manifest,proof,runs,spec):
         ends.append(dict(vin=vin,native_mv=full["pp_mv"],adapted_mv=r["app"]*1000,
                          native_us=first90(wave,spec["out_mv"]),adapted_us=r["arise"]*1e6,
                          inrush_a=surge,adapted_peak_a=-r["imax"]))
+        if "corner" in case:
+            ensure(0<r["charge_us"]<=load_step.LOAD_ON_US and
+                   0<r["charge_a"]<=spec["available_ma"]/1000,"电荷等效启动或浪涌越界")
+            ends[-1].update(charge_us=r["charge_us"],charge_a=r["charge_a"])
     ensure([p["vin"] for p in ends]==sorted({spec["in_mv"]/1000,spec["max_mv"]/1000}),
            "启动端点不完整")
-    worst = {k:max(p[k] for p in ends) for k in KEYS}
-    ensure(all(isfinite(p[k]) and p[k]>0 for p in ends for k in KEYS)
+    keys = KEYS + (("charge_us","charge_a") if "charge_us" in ends[0] else ())
+    worst = {k:max(p[k] for p in ends) for k in keys}
+    ensure(all(isfinite(p[k]) and p[k]>0 for p in ends for k in keys)
            and worst["adapted_us"]<=load_step.LOAD_ON_US,"启动或纹波读数无效")
     return dict(**worst,worst_mv=max(worst["native_mv"],worst["adapted_mv"]),points=ends)
 
@@ -221,5 +226,10 @@ def assess(plan,path,manifest,proof,runs,spec):
 
 
 def outcome(result):
-    return (f"升压首次达到 90% · PSpice {result['native_us']:.1f} µs，"
-            f"ngspice {result['rise_us']:.1f} µs。ngspice 加载前输入浪涌 {result['inrush_a']:.4f} A。")
+    message = (f"升压首次达到 90% · PSpice {result['native_us']:.1f} µs，"
+               f"ngspice {result['rise_us']:.1f} µs。ngspice 加载前输入浪涌 {result['inrush_a']:.4f} A。")
+    if result.get("points") and "charge_us" in result["points"][0]:
+        us = max(p["charge_us"] for p in result["points"])
+        amps = max(p["charge_a"] for p in result["points"])
+        message += f"电荷等效启动复算 {us:.1f} µs，浪涌 {amps:.4f} A。"
+    return message
