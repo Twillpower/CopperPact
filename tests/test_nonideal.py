@@ -77,6 +77,28 @@ class Bias(unittest.TestCase):
         with self.assertRaises(ValueError):
             ni.linearize(deck.replace(b"q7",b"q9",1))
 
+    def test_system_tls_retry_limited_to_interruption(self):
+        import ssl
+        from urllib.error import URLError
+        with patch("urllib.request.urlopen") as fetch,patch("subprocess.run") as run, \
+                patch("sys.platform","win32"),patch.dict("os.environ",{"SystemRoot":str(Path.cwd())}), \
+                patch.object(Path,"is_file",return_value=True):
+            fetch.side_effect=URLError(ssl.SSLCertVerificationError())
+            with self.assertRaises(URLError):
+                mlcc.download(PART)
+            run.assert_not_called()
+            fetch.side_effect=URLError(ssl.SSLEOFError())
+            run.return_value.returncode=0
+            run.return_value.stdout=page()+b"200"
+            self.assertEqual(mlcc.download(PART),page())
+            cmd=run.call_args.args[0]
+            self.assertEqual((cmd[1],cmd[-1]),("-q",mlcc.address(PART)))
+            self.assertIn("=https",cmd)
+            self.assertFalse({"--insecure","-k","-L","--location"} & set(cmd))
+            run.return_value.stdout=page()+b"302"
+            with self.assertRaises(ValueError):
+                mlcc.download(PART)
+
 
 class Boundaries(unittest.TestCase):
     def test_corners(self):

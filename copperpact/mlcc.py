@@ -3,8 +3,13 @@ from bisect import bisect_left
 from hashlib import sha256
 import json
 import math
+import os
 from pathlib import Path
 import re
+import ssl
+import subprocess
+import sys
+import urllib.error
 import urllib.request
 
 from .sheet import ensure
@@ -66,16 +71,39 @@ def parse(raw,mpn,nf):
                 dc=[[x,y] for x,y in dc])
 
 
+def download(mpn):
+    url = address(mpn)
+    request = urllib.request.Request(url,headers={"User-Agent":"CopperPact/1.0"})
+    try:
+        with urllib.request.urlopen(request,timeout=12) as stream:
+            ensure(stream.geturl()==url,"器件页发生重定向")
+            return stream.read(2000001)
+    except (urllib.error.URLError,TimeoutError) as exc:
+        reason = getattr(exc,"reason",exc)
+        if sys.platform!="win32" or not isinstance(reason,(ssl.SSLEOFError,TimeoutError)):
+            raise
+    # Use the OS TLS stack once on a dropped connection, never bypass a
+    # certificate failure or inherit curl config, redirects or PATH overrides.
+    exe = Path(os.environ["SystemRoot"])/"System32"/"curl.exe"
+    ensure(exe.is_absolute() and exe.is_file(),"找不到系统 curl，请检查网络后重试")
+    try:
+        result = subprocess.run([str(exe),"-q","--silent","--fail","--max-time","25",
+                                 "--max-filesize","2000000","--proto","=https",
+                                 "--write-out","%{http_code}",url],stdin=subprocess.DEVNULL,
+                                capture_output=True,timeout=30)
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("厂商资料读取超时") from exc
+    ensure(result.returncode==0 and result.stdout.endswith(b"200"),"厂商资料请求失败")
+    return result.stdout[:-3]
+
+
 def consult(folder,item,*,fetch=False):
     mpn = item["mpn"]
-    url = address(mpn)
+    address(mpn)
     path = Path(folder).resolve()/(mpn[:-1]+".html")
     ensure(path.resolve()==path,"资料路径异常")
     if not path.exists() and fetch:
-        request = urllib.request.Request(url,headers={"User-Agent":"CopperPact/1.0"})
-        with urllib.request.urlopen(request,timeout=30) as stream:
-            ensure(stream.geturl()==url,"器件页发生重定向")
-            raw = stream.read(2000001)
+        raw = download(mpn)
         parse(raw,mpn,item["nf"])
         with path.open("xb") as out:
             out.write(raw)
