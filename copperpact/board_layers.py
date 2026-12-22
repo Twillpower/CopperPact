@@ -35,8 +35,10 @@ def _aperture(shape, numbers, macro):
     if shape == "RoundRect":
         _check(macro and len(values) == 5, "缺少圆角矩形宏或参数")
         d, x, y, u, v = values
-        _check(d > 0 and x == -u and y == v and x < 0 < y, "圆角矩形方向或尺寸无效")
-        return "rect", 2*u+d, 2*y+d, d/2
+        # A, B, -A, -B must be four distinct corners. Either axis may lead.
+        adjacent = (x == u and y == -v) or (x == -u and y == v)
+        _check(d > 0 and x != 0 and y != 0 and adjacent, "圆角矩形方向或尺寸无效")
+        return "rect", 2*abs(x)+d, 2*abs(y)+d, d/2
     _check(min(values) > 0 and len(values) == (1 if shape == "C" else 2), "光圈外廓错误")
     _check(shape != "O" or values[0] != values[1], "长圆光圈长短轴相等")
     return ({"C": "circle", "R": "rect", "O": "oval"}[shape], values[0], values[-1], Decimal(0))

@@ -8,6 +8,16 @@ from zipfile import ZipFile
 from copperpact.board_layers import verify_layers
 
 
+ROUND_RECT = (b"%AMRoundRect*1,1,$1,$2,$3*1,1,$1,$4,$5*1,1,$1,0-$2,0-$3*1,1,$1,0-$4,0-$5*"
+              b"20,1,$1,$2,$3,$4,$5,0*20,1,$1,$4,$5,0-$2,0-$3,0*"
+              b"20,1,$1,0-$2,0-$3,0-$4,0-$5,0*20,1,$1,0-$4,0-$5,$2,$3,0*"
+              b"4,1,4,$2,$3,$4,$5,0-$2,0-$3,0-$4,0-$5,$2,$3,0*%\n")
+
+
+def rounded(params, macro=ROUND_RECT):
+    return macro + b"%ADD10RoundRect," + params + b"*%"
+
+
 def layer(name, apertures, ops):
     return (f"G04 Layer: {name}*\n%FSLAX45Y45*%\n%MOMM*%\n{apertures}\n"
             f"G75*\n{ops}\nM02*\n").encode("ascii")
@@ -44,6 +54,47 @@ def packed(layers):
 
 
 class BoardLayers(unittest.TestCase):
+    def test_round_mask_all_starting_corners_both_directions(self):
+        board, rows = records()
+        board["pads"][0].update(ref="R8", pin="2")
+        corners = (b"-0.25X-0.4", b"-0.25X0.4", b"0.25X0.4", b"0.25X-0.4")
+        for i, a in enumerate(corners):
+            for b in (corners[i-1], corners[(i+1) % 4]):
+                tool = rounded(b"0.0616X" + a + b"X" + b)
+                layer_data = rows["GTS"].replace(b"%ADD10R,0.56X0.86*%", tool)
+                with self.subTest(a=a, b=b):
+                    result = verify_layers(board, packed(dict(rows, GTS=layer_data)))
+                    self.assertFalse(result["mask_match"])
+                    self.assertEqual(result["mask_differences"], [
+                        dict(layer="GTS", ref="R8", pin="2", at_um=[1200, 1300], expected_um=30,
+                             expansion_um=[30.8, 30.8], delta_um=[.8, .8], radius_um=30.8)])
+        swapped = rounded(b"0.0616X-0.4X-0.25X-0.4X0.25")
+        data = rows["GTS"].replace(b"%ADD10R,0.56X0.86*%", swapped)
+        result = verify_layers(board, packed(dict(rows, GTS=data)))
+        self.assertEqual(result["mask_differences"][0]["expansion_um"], [180.8, -119.2])
+
+    def test_reject_bad_round_geometry_macro_or_layer(self):
+        board, rows = records()
+        valid = b"0.06X-0.25X-0.4X-0.25X0.4"
+        for tool in (rounded(b"0X-0.25X-0.4X-0.25X0.4"),
+                     rounded(b"-0.06X-0.25X-0.4X-0.25X0.4"),
+                     rounded(b"0.06X0X-0.4X0X0.4"),
+                     rounded(b"0.06X0.25X0X-0.25X0"),
+                     rounded(b"0.06X-0.25X-0.4X-0.25X-0.4"),
+                     rounded(b"0.06X-0.25X-0.4X0.25X0.4"),
+                     rounded(b"0.06X-0.25X-0.4X-0.25001X0.4"),
+                     rounded(b"0.06X-0.25X-0.4X-0.25"),
+                     rounded(valid + b"X0"), rounded(valid, b""),
+                     rounded(valid, ROUND_RECT.replace(b"4,1,4,", b"4,0,4,"))):
+            data = rows["GTS"].replace(b"%ADD10R,0.56X0.86*%", tool)
+            with self.subTest(tool=tool), self.assertRaises(ValueError):
+                verify_layers(board, packed(dict(rows, GTS=data)))
+        for ext in ("GTL", "GTP"):
+            tool = rounded(b"0.06X-0.22X-0.37X-0.22X0.37")
+            data = rows[ext].replace(b"%ADD10R,0.5X0.8*%", tool)
+            with self.subTest(ext=ext), self.assertRaisesRegex(ValueError, "焊盘尺寸"):
+                verify_layers(board, packed(dict(rows, **{ext: data})))
+
     def test_circle_and_obround_top_pads_across_layers(self):
         for shape, size, aperture, mask in (
             ("circle", [500, 500], b"C,0.5", b"C,0.56"),
