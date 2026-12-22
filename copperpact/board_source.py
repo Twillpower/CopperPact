@@ -11,7 +11,7 @@ from .workspace import files_of, fingerprint
 
 
 def _number(x):
-    ensure(type(x) in (int, float) and isfinite(x) and abs(x) < 1_000_000, "无效封装尺寸")
+    ensure(type(x) in (int, float) and abs(x) < 1_000_000 and isfinite(x), "无效封装尺寸")
     return x
 
 
@@ -69,9 +69,32 @@ def _footprints(raw, in_use):
     return result
 
 
+def _polygon(row, geom, net):
+    from .pad_polygon import from_mil
+
+    pad, pin = row["defaultPad"], row["num"]
+    ensure(set(pad) == {"padType", "path"} and row["hole"] is None
+           and row["padType"] == "NORMAL" and row["plated"] is True
+           and (row["specialPad"] == [] or row["specialPad"] is False)
+           and type(row["layerId"]) is int and row["layerId"] == 1
+           and _number(row["padAngle"]) == _number(row.get("relativeAngle", 0)) == 0
+           and _um(row["padOffsetX"]) == _um(row["padOffsetY"]) == 0,
+           "多边形焊盘形状、板面、孔或转角无效 " + pin)
+    x, y = _number(row["centerX"]), _number(row["centerY"])
+    ensure(type(geom) is list and len(geom) == 10
+           and geom[:7] == [pin, "POLYGON", "NORMAL", True, x, y, 0]
+           and geom[3] is True and all(type(v) in (int, float) for v in geom[4:7])
+           and geom[-1] == [1] and type(geom[-1][0]) is int,
+           "多边形焊盘与重开记录不一致 " + pin)
+    # Native polygon vertices already use the footprint's coordinate system.
+    return dict(pin=pin, net=net, **from_mil(pad["path"], [x, y], geom[7:9]))
+
+
 def _pad(row, geom, net):
     pad = row["defaultPad"]
     pin, shape = row["num"], pad["padType"]
+    if shape == "POLYGON":
+        return _polygon(row, geom, net)
     x, y, angle = row["centerX"], row["centerY"], row["padAngle"]
     ensure(shape in ("RECT", "ELLIPSE", "OVAL") and not pad.get("radius"),
            "不支持焊盘形状 " + pin + " · " + str(shape))
@@ -126,6 +149,10 @@ def _parts(job, observed, raw, constraints):
             pin = str(i)
             pad = _pad(fp["pads"][pin], g[pin], net)
             pads.append(pad)
+            if pad["shape"] == "polygon":
+                from .pad_polygon import bounds
+                boxes.append(bounds(pad))
+                continue
             x, y = pad["at"]
             rx, ry = [(v+1)//2 for v in pad["size"]]
             boxes.append([x-rx, y-ry, x+rx, y+ry])

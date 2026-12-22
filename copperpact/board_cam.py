@@ -37,12 +37,14 @@ def _ascii(rows):
 
 
 def _gerber(function, features):
-    """Emit flashes (shape, sizes, x, y) or strokes (C, (width,), x, y, u, v)."""
+    """Emit aperture flashes, circular strokes, and single-contour filled regions."""
     polarity = "Negative" if function.startswith("Soldermask,") else "Positive"
     rows = ["%FSLAX46Y46*%", "%MOMM*%", f"%TF.FileFunction,{function}*%",
             f"%TF.FilePolarity,{polarity}*%", "%LPD*%"]
     tools = {}
     for shape, sizes, *_ in features:
+        if shape == "region":
+            continue
         if (shape, sizes) not in tools:
             code = len(tools) + 10
             tools[shape, sizes] = code
@@ -50,7 +52,14 @@ def _gerber(function, features):
             rows.append(f"%ADD{code}{shape},{dimensions}*%")
     rows.append("G01*")
     active = None
-    for shape, sizes, x, y, *end in features:
+    for shape, sizes, *coords in features:
+        if shape == "region":
+            rows.append("G36*")
+            for i, (x, y) in enumerate(sizes):
+                rows.append(f"X{x*1000}Y{y*1000}D0{1 if i else 2}*")
+            rows.append("G37*")
+            continue
+        x, y, *end = coords
         if tools[shape, sizes] != active:
             active = tools[shape, sizes]
             rows.append(f"D{active}*")
@@ -69,7 +78,7 @@ def _read_gerber(data, function):
                           f"%TF.FilePolarity,{polarity}*%", "%LPD*%"]
              and rows[-1] == "M02*", "层、极性、格式或结束符不符")
     tools, shapes = {}, Counter()
-    current = start = None
+    current = start = region = None
     linear = False
     for line in rows[5:-1]:
         if not linear:
@@ -84,22 +93,37 @@ def _read_gerber(data, function):
                      "光圈尺寸无效")
             tools[m[1]] = (m[2], sizes)
             continue
+        if line == "G36*":
+            _require(region is None and start is None, "填充区嵌套或打断描线")
+            region = []
+            continue
+        if line == "G37*":
+            _require(region and len(region) >= 4 and region[-1] == region[0]
+                     and len(set(region)) == len(region)-1, "填充区开口或重复顶点")
+            shapes[("region", tuple(region))] += 1
+            region = None
+            continue
         select = re.fullmatch(r"D([1-9][0-9]+)\*", line)
         if select:
-            _require(select[1] in tools and start is None, "光圈选择无效")
+            _require(select[1] in tools and start is None and region is None, "光圈选择无效")
             current = tools[select[1]]
             continue
         m = re.fullmatch(r"X(-?[0-9]{1,10})Y(-?[0-9]{1,10})D0([123])\*", line)
-        _require(m and current and (m[3] == "1") == (start is not None), "光绘指令不符")
+        _require(m, "光绘指令不符")
         raw = (int(m[1]), int(m[2]))
         _require(all(v % 1000 == 0 for v in raw), "坐标超出微米栅格")
         point = tuple(v // 1000 for v in raw)
+        if region is not None:
+            _require(m[3] == ("1" if region else "2"), "填充区必须为单一连续轮廓")
+            region.append(point)
+            continue
+        _require(current and (m[3] == "1") == (start is not None), "光绘指令不符")
         if m[3] == "2":
             start = point
         else:
             shapes[(*current, *(start or ()), *point)] += 1
             start = None
-    _require(linear and start is None, "图层或线段截断")
+    _require(linear and start is None and region is None, "图层、线段或填充区截断")
     return shapes
 
 
@@ -211,6 +235,7 @@ def _validate(board):
                  "孔径、孔环或重复孔位错误")
         holes.add(tuple(point))
 
+    outlines = {}
     for pad in board["pads"]:
         _require(type(pad) is dict and type(pad.get("ref")) is str and pad["ref"] in parts
                  and type(pad.get("pin")) is str and pad["pin"].strip(), "焊盘位号或引脚无效")
@@ -222,10 +247,18 @@ def _validate(board):
         if pad["net"] is not None:
             nets.add(pad["net"])
         w, h = dimensions(pad.get("size"))
-        inside(pad.get("at"), w+expansion, h+expansion)
         _require("side" not in pad, "焊盘板面由器件决定")
         pth = parts[key[0]] == "pth"
         shape = pad.get("shape", "circle" if pth else "rect")
+        if shape == "polygon":
+            from .pad_polygon import bounds as polygon_bounds
+            _require(not pth, "多边形焊盘仅支持贴片")
+            box = outlines[key] = polygon_bounds(pad)
+            inside(box[:2], expansion, expansion)
+            inside(box[2:], expansion, expansion)
+            continue
+        _require("polygon" not in pad, "普通焊盘不得附加多边形")
+        inside(pad.get("at"), w+expansion, h+expansion)
         _require(shape == "rect" or (shape == "circle" and w == h)
                  or (shape == "oval" and w != h), "焊盘形状或尺寸无效")
         if pth:
@@ -246,6 +279,7 @@ def _validate(board):
         _require(type(net) is str and net in nets and type(diameter) is int, "过孔网络或尺寸无效")
         inside([x, y], diameter, diameter)
         hole([x, y], diameter, drill)
+    return outlines
 
 
 def export_cam(board):
@@ -262,6 +296,16 @@ def export_cam(board):
         w, h = pad["size"]
         # Both faces use board coordinates. Rotation and reflection were applied at placement.
         shape = pad.get("shape", "circle" if pad["drill"] else "rect")
+        if shape == "polygon":
+            copper, mask, paste = faces[mounting[pad["ref"]]]
+            points = tuple(map(tuple, pad["polygon"]))
+            for name in (copper, mask, paste):
+                layers[name].append(("region", points))
+            # The union of the original area and round perimeter strokes is its disk dilation.
+            if expansion:
+                layers[mask].extend(("C", (expansion,), *a, *b)
+                                    for a, b in zip(points, points[1:]))
+            continue
         aperture = {"circle": "C", "rect": "R", "oval": "O"}[shape]
         dims = (w,) if aperture == "C" else (w, h)
         item = (aperture, dims, x, y)
@@ -318,6 +362,14 @@ def _expected_layer(board, name):
         if (not drilled and pad["ref"] not in refs) or (paste and drilled):
             continue
         shape = pad.get("shape", "circle" if drilled else "rect")
+        if shape == "polygon":
+            contour = tuple((x, y) for x, y in pad["polygon"])
+            expected[("region", contour)] += 1
+            if mask and board["rules"]["mask"]:
+                diameter = 2 * board["rules"]["mask"]
+                for i in range(1, len(contour)):
+                    expected[("C", (diameter,), *contour[i-1], *contour[i])] += 1
+            continue
         dims = pad["size"][:1] if shape == "circle" else pad["size"]
         sizes = tuple(d + 2 * board["rules"]["mask"] if mask else d for d in dims)
         code = "C" if shape == "circle" else "O" if shape == "oval" else "R"
@@ -333,6 +385,15 @@ def _check_counts(actual, expected):
     if actual != expected:
         missing = next(iter(expected - actual), None)
         extra = next(iter(actual - expected), None)
+        if missing and extra and missing[0] == extra[0] == "region":
+            a, b = missing[1], extra[1]
+            for i, (p, q) in enumerate(zip(a, b), 1):
+                if p != q:
+                    raise ValueError(f"填充区第 {i} 点不符，预期 {p}，实际 {q}")
+        if missing and missing[0] == "region":
+            raise ValueError(f"缺少起点为 {missing[1][0]} 的 {len(missing[1])-1} 边填充区")
+        if extra and extra[0] == "region":
+            raise ValueError(f"多出起点为 {extra[1][0]} 的 {len(extra[1])-1} 边填充区")
         raise ValueError(f"缺少 {missing}，多出 {extra}")
 
 

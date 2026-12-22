@@ -8,6 +8,7 @@ from math import isqrt
 
 from . import pcb_batch, pcb_place, pcb_rules
 from .contract import digest, fields, string
+from .pad_polygon import bounds as polygon_bounds
 
 
 def _require(condition, message):
@@ -71,6 +72,9 @@ def _pose(spec, angles):
         _require(type(p.get("pads")) is list, "缺少焊盘表")
         for pad in p["pads"]:
             _require(type(pad) is dict, "焊盘数据无效")
+            if pad.get("shape") == "polygon":
+                polygon_bounds(pad)
+                pad["polygon"] = [transform(point) for point in pad["polygon"]]
             pad["at"] = transform(pad.get("at"))
             _pair(pad.get("size"))
             if angle % 180:
@@ -110,7 +114,8 @@ def _placement(spec):
         nets, pins = {}, set()
         for pad in p["pads"]:
             _require(type(pad) is dict, "焊盘数据无效")
-            fields(pad, {"pin", "net", "at", "size", "drill"} | ({"shape"} & pad.keys()))
+            extra = {"polygon"} if pad.get("shape") == "polygon" else set()
+            fields(pad, {"pin", "net", "at", "size", "drill"} | ({"shape"} & pad.keys()) | extra)
             string(pad["pin"])
             _require(pad["pin"] not in pins, "重复焊盘编号 " + pad["pin"])
             pins.add(pad["pin"])
@@ -152,20 +157,27 @@ def _absolute(spec, layout):
             _require(min(w, h) > 0 and type(d) is int and d >= 0 and bool(d) == drilled,
                      "焊盘尺寸、钻孔或装配方式不一致 " + ref)
             shape = pad.get("shape", "circle" if d else "rect")
-            _require(shape == "rect" or (shape == "circle" and w == h)
+            _require(shape in ("rect", "polygon") or (shape == "circle" and w == h)
                      or (shape == "oval" and w != h), "焊盘形状不符 " + ref)
             _require(not d or min(w, h) >= d + 2*ring, "通孔须留出孔环 " + ref)
-            # Outer envelopes round away from the pad, even for odd diameters.
-            rx, ry = (w+1)//2, (h+1)//2
-            _require(l <= dx-rx and b <= dy-ry and r >= dx+rx and t >= dy+ry,
+            extra = {}
+            if shape == "polygon":
+                # The electrical anchor can be far from the bounding-box centre.
+                left, bottom, right, top = polygon_bounds(pad)
+                extra["polygon"] = [[anchor[0]+u, anchor[1]+v] for u, v in pad["polygon"]]
+            else:
+                # Round away from the pad, even for odd diameters.
+                rx, ry = (w+1)//2, (h+1)//2
+                left, bottom, right, top = dx-rx, dy-ry, dx+rx, dy+ry
+            _require(l <= left and b <= bottom and r >= right and t >= top,
                      "器件外廓未覆盖焊盘 " + ref)
             x, y = anchor[0]+dx, anchor[1]+dy
-            box = [x-rx, y-ry, x+rx, y+ry]
+            box = [anchor[0]+left, anchor[1]+bottom, anchor[0]+right, anchor[1]+top]
             key = f"pad-{len(pads)}"
             drills[key] = d
             geometry.append([key, pad["net"], 0 if d else side, x, y, *box])
             pads.append(dict(ref=ref, pin=pad["pin"], net=pad["net"], at=[x, y],
-                             size=[w, h], drill=d, shape=shape))
+                             size=[w, h], drill=d, shape=shape, **extra))
     _pad_clearance(spec["board"], geometry, gap, rules["mask"])
     # The search API always allocates a hole mask. Zero allowed transitions
     # disables it completely when the caller has not supplied a via geometry.

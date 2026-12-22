@@ -170,6 +170,9 @@ def _prepare(folder, profile, native, recover=None):
     ensure(type(native) is bool, "未指定导出模式")
     root = run_folder(folder)
     identity, spec = source(root, _mechanical(profile))
+    if native:
+        ensure(not any(p.get("shape") == "polygon" for part in spec["parts"] for p in part["pads"]),
+               "多边形焊盘仅支持离线评审，原生光绘宏与开窗尚未核验")
     board = plan(spec)
     cam = export_cam(board)
     audit = verify_cam(board, cam)

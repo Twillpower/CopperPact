@@ -73,6 +73,8 @@ def _matches_angle(angle, expected):
 
 def _source(folder, expected, board, *, restoring=False):
     """Bind to a verified, unopened PCB and the same schematic pin ledger."""
+    require(not any(p.get("shape") == "polygon" for p in board["pads"]),
+            "多边形焊盘仅支持离线评审，原生光绘宏与开窗尚未核验")
     job, obs, _, sha = sheet_snapshot(folder)
     require(sha == expected, "原理图源工程已变更")
     snapshot = files_of(folder)

@@ -55,7 +55,7 @@ def _label(x, y, size, text, *, anchor="middle", angle=0, color=_INK, bold=False
 
 def svg(board):
     """Use one physical coordinate system for both layers; text stays upright in screen space."""
-    _validate(board)
+    outlines = _validate(board)
     _, _, w, h = board["board"]
     parts, pads, vias = board["parts"], board["pads"], board["vias"]
     reverse = {p["ref"] for p in parts if p.get("side") == "Bottom"}
@@ -105,11 +105,14 @@ def svg(board):
         x, y = pad["at"]
         a, b = pad["size"]
         d = pad["drill"]
-        occupied[ref].append((x-a/2, y-b/2, x+a/2, y+b/2))
+        occupied[ref].append(outlines.get((ref, pin), (x-a/2, y-b/2, x+a/2, y+b/2)))
         color = "#b2dcff" if ref in reverse else _PAD
         rows.append(f'<g fill="{color}"><title>{_text(ref)}.{_text(pin)} · {_text(pad["net"] or "NC")}</title>')
         shape = pad.get("shape","circle" if d else "rect")
-        if shape == "circle":
+        if shape == "polygon":
+            points = " ".join(f"{u},{v}" for u, v in pad["polygon"])
+            rows.append(f'<polygon points="{points}"/>')
+        elif shape == "circle":
             rows.append(f'<circle cx="{x}" cy="{y}" r="{a/2}"/>')
         else:
             arc = f' rx="{min(a,b)/2}"' if shape == "oval" else ""

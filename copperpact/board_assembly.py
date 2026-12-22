@@ -123,6 +123,7 @@ def _basis(reference):
 
 def _pads(board, parts):
     indexed = {ref: {} for ref in parts}
+    outlines = {}
     _require(type(board.get("pads")) is list, "缺少焊盘表")
     for pad in board["pads"]:
         _require(type(pad) is dict, "焊盘记录无效")
@@ -136,10 +137,14 @@ def _pads(board, parts):
         _require("side" not in pad, "焊盘板面由器件决定 " + ref + "." + pin)
         w, h = pad["size"]
         shape = pad.get("shape", "circle" if pad["drill"] else "rect")
-        _require(shape == "rect" or (shape == "circle" and w == h) or (shape == "oval" and w != h),
-                 "焊盘形状或尺寸无效 " + ref + "." + pin)
+        if shape == "polygon":
+            from .pad_polygon import bounds as polygon_bounds
+            outlines[ref, pin] = polygon_bounds(pad)
+        else:
+            _require("polygon" not in pad and (shape == "rect" or (shape == "circle" and w == h)
+                     or (shape == "oval" and w != h)), "焊盘形状或尺寸无效 " + ref + "." + pin)
         indexed[ref][pin] = pad
-    return indexed
+    return indexed, outlines
 
 
 def inspect_assembly(board, cam, reference=None):
@@ -151,7 +156,7 @@ def inspect_assembly(board, cam, reference=None):
     bounds = _ints(board.get("board"), 4)
     _require(bounds[:2] == [0, 0] and min(bounds[2:]) > 0, "板框须以左下角为原点")
     parts = _index(board.get("parts"), False)
-    pads = _pads(board, parts)
+    pads, outlines = _pads(board, parts)
     basis, tolerance = _basis(reference)
     bom = _table(cam, "bom.csv", _BOM)
     cpl = _table(cam, "cpl.csv", _CPL)
@@ -176,7 +181,11 @@ def inspect_assembly(board, cam, reference=None):
         if not (_inside(bounds, box[:2]) and _inside(bounds, box[2:]) and _inside(box, origin)):
             mismatch(ref, "geometry.origin_or_box", "inside", dict(origin=origin, box=box))
         for pin, pad in contacts.items():
-            if not _inside(box, pad["at"], pad["size"]):
+            outline = outlines.get((ref, pin))
+            if outline is not None:
+                if not (_inside(box, outline[:2]) and _inside(box, outline[2:])):
+                    mismatch(ref, "geometry.pad."+pin, box, dict(at=pad["at"], bounds=outline))
+            elif not _inside(box, pad["at"], pad["size"]):
                 mismatch(ref, "geometry.pad."+pin, box, dict(at=pad["at"], size=pad["size"]))
             if bool(pad["drill"]) != (ref not in smd):
                 mismatch(ref, "geometry.drill."+pin, part["assembly"], pad["drill"])
