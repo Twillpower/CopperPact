@@ -1,6 +1,8 @@
 """Synthetic filter branches and evidence checks without a host or model."""
 from copy import deepcopy
 from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -17,6 +19,47 @@ def decision():
 
 
 class FilterReview(TestCase):
+    def test_resume_rejects_redirected_result_before_loading_evidence(self):
+        with TemporaryDirectory() as tmp:
+            job = dict(project_id="test")
+            result = dict(job=flow.digest(job),project="saved",branches=[],release_allowed=False)
+            report = dict(folder="drawing-example",project_sha256="saved")
+            with patch.object(flow,"run_folder",return_value=Path(tmp).resolve()), \
+                    patch.object(edit,"read_filter",return_value=([],"saved")), \
+                    patch.object(flow,"read_request",return_value=(result,"")) as read:
+                for path in ("../post-filter-test","post-filter-test/sub",None):
+                    result["path"] = path
+                    with self.assertRaisesRegex(ValueError,"位置异常"):
+                        flow.resume(None,job,None,report,{},None)
+                self.assertEqual(read.call_count,3)
+                result["path"] = "post-filter-test"
+                read.side_effect = [(result,""),({},"")]
+                with self.assertRaisesRegex(ValueError,"缺少匹配"):
+                    flow.resume(None,job,None,report,{},None)
+
+    def test_resume_binds_both_decks_and_raw_output(self):
+        case = dict(vin=3.4,stem="vin3400",stamp="test")
+        point = dict(vin=3.4,sha256="wave")
+        baseline = dict(vin=3.4,deck=".tran 2n 4u\n")
+        raw = b"test\r\nC3 o 0 3u\r\n.OPTIONS RELTOL=.001\r\n.END\r\n"
+        expected = b"test\nC3 o 0 3u\n.tran 2n 4u\n.end\n"
+        case["circuit"] = sha256(raw).hexdigest()
+        run = dict(vin=3.4,deck_sha256=sha256(expected).hexdigest())
+        with TemporaryDirectory() as tmp, patch.object(flow.pspice,"read_wave",return_value=([],"wave")):
+            folder = Path(tmp).resolve()
+            deck = folder/"vin3400.cir"
+            deck.write_bytes(raw)
+            flow.verify_inputs(folder,case,point,run,baseline)
+            for data,changed,obs,ref in (
+                    (raw,dict(case,vin=3.3),point,run),
+                    (raw,dict(case,stamp="wrong"),point,run),
+                    (raw,case,point,dict(run,deck_sha256="old")),
+                    (raw,case,dict(point,sha256="old"),run),
+                    (raw.replace(b"3u",b"6u"),case,point,run)):
+                deck.write_bytes(data)
+                with self.assertRaises(ValueError):
+                    flow.verify_inputs(folder,changed,obs,ref,baseline)
+
     def test_asymmetric_body_uses_local_axes_without_moving_pins(self):
         shape = dict(body=[-10,-30,10,0],pins=[[-5,-30,"bottom"],[5,-30,"bottom"]])
         p = dict(at=[100,80],rotation=270)

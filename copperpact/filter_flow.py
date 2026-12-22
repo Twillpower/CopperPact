@@ -4,6 +4,7 @@ from copy import deepcopy
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 import tempfile
 
 from . import filter_edit, joint, pspice, ripple
@@ -237,6 +238,21 @@ def execute(chat,approval):
     return report
 
 
+def verify_inputs(path,case,point,run,baseline):
+    """Match the saved native circuit and its ngspice adaptation to this endpoint."""
+    stem = "vin"+str(round(point["vin"]*1000))
+    deck = path/(stem+".cir")
+    ensure(case["stem"]==stem and case["vin"]==point["vin"]==run["vin"]==baseline["vin"]
+           and deck.resolve()==deck and deck.is_file(),"原生复算网表端点不符")
+    data = deck.read_bytes()
+    ensure(sha256(data).hexdigest()==case["circuit"] and
+           data.startswith((case["stamp"]+"\r\n").encode("ascii")),"原生复算网表已变化")
+    adapted = pspice.adapted_deck(data,baseline["deck"])
+    ensure(sha256(adapted).hexdigest()==run["deck_sha256"],"参照仿真网表不符")
+    ensure(pspice.read_wave(path/(stem+".out"),case["stamp"])[1]==point["sha256"],
+           "原生复算输出已变化")
+
+
 def resume(chat,job,obs,report,study,source):
     from .assistant import preview_sheet
     from .power_change import check_values
@@ -247,20 +263,21 @@ def resume(chat,job,obs,report,study,source):
     ensure(result["job"]==digest(job) and result["project"]==sha==report["project_sha256"]
            and result["branches"]==branches and not result["release_allowed"],"回读与滤波复算身份不符")
     name = result["path"]
-    ensure(re.fullmatch("post-filter-[a-z0-9_-]+",name),"滤波复算记录位置异常")
+    ensure(isinstance(name,str) and re.fullmatch("post-filter-[a-z0-9_-]+",name),"滤波复算记录位置异常")
     path = root.parent/name
     ensure(path.resolve()==path and read_request(path/"result.json")[0]==result,"缺少匹配的复算结果")
     manifest = read_request(path/"manifest.json")[0]
     proof = read_request(path/"comparison.json")[0]
-    runs = read_request(path/"ngspice.json")[0]["endpoints"]
+    adapted = read_request(path/"ngspice.json")[0]
+    ensure(adapted["solver"]=="ngspice-47" and adapted["buck"]==ripple.load_step.RUNTIME,
+           "参照模型版本不符")
+    runs = adapted["endpoints"]
     ensure(manifest["project"]==sha and manifest["job"]==digest(job) and manifest["readback"]==branches
            and digest(proof)==result["native"] and digest(runs)==result["adapted"],"仿真证据已变化")
     spec = study["spec"]
     joint.check_electrical(spec,study["baseline_calculation"],study["manual"],runs)
-    for case,point in zip(manifest["cases"],proof["endpoints"],strict=True):
-        stem = "vin"+str(round(point["vin"]*1000))
-        ensure(case["stem"]==stem and pspice.read_wave(path/(stem+".out"),case["stamp"])[1]==point["sha256"],
-               "原生复算输出已变化")
+    for args in zip(manifest["cases"],proof["endpoints"],runs,study["baseline_calculation"]["joint"],strict=True):
+        verify_inputs(path,*args)
     check = assess(study["filter_revision"]["plan"],proof,runs,spec)
     ensure(all(result[k]==v for k,v in check.items()),"复算指标不符")
     chat.project = job["project_id"]
