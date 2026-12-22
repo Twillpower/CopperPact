@@ -90,7 +90,8 @@ def _placement(spec):
              "需要零原点矩形板框")
     dimensions = "edge gap grid clearance width step limit".split()
     _require(type(rules) is dict, "板级规则无效")
-    fields(rules, set(dimensions) | {"mask", "bridge"} | ({"widths"} & rules.keys()))
+    fields(rules, set(dimensions) | {"mask", "bridge"} | ({"widths", "dense"} & rules.keys()))
+    _require(type(rules.get("dense", False)) is bool, "拥挤板选项须为布尔值")
     _require(all(type(rules[k]) is int and 0 < rules[k] <= 10**7 for k in dimensions)
              and type(rules["mask"]) is int and 0 <= rules["mask"] < 10**7, "板级规则无效")
     via = rules["bridge"]
@@ -388,10 +389,55 @@ def verify(spec, board):
     return True
 
 
+def _retry(spec, failures):
+    """Bound the combined placement/routing work across all requested orientations."""
+    from .dense_place import alternatives
+    from .dense_route import route
+
+    def layouts(oriented, previous):
+        if previous:
+            yield previous, None
+        for layout in alternatives(_placement(oriented)):
+            if not previous or layout["points"] != previous["points"]:
+                yield layout, _route
+
+    # Interleave alternatives so that the first pose cannot consume every retry.
+    pending = []
+    for angles, previous in failures:
+        oriented = _pose(spec, angles)
+        pending.append((oriented, layouts(oriented, previous)))
+    reasons = []
+    attempts = 0
+    while pending and attempts < 6:
+        oriented, candidates = pending.pop(0)
+        try:
+            candidate = next(candidates, None)
+            if candidate is None:
+                continue
+            layout, initial = candidate
+            pending.append((oriented, candidates))
+            attempts += 1
+            board, routing, drills = _absolute(oriented, layout)
+
+            def validate(lines, vias):
+                _geometry(routing, drills, spec["rules"], lines, vias)
+                _connected(routing["pads"], lines, vias, spec["rules"]["limit"])
+
+            board["lines"], board["vias"] = route(routing, spec["rules"], initial, validate)
+            verify(spec, board)
+            return deepcopy(board)
+        except ValueError as exc:
+            reasons.append(str(exc))
+    if reasons:
+        raise ValueError(f"{attempts} 组拥挤板候选未通过 · {reasons[-1]}")
+    raise ValueError("未找到满足约束的备选布局")
+
+
 def plan(spec):
     """Return a complete review candidate or raise without mutating the input."""
     options = _options(spec)
     attempted, best, score, failure = set(), None, None, None
+    failures = []
     for angles in _candidates(options):
         if len(attempted) >= 12:
             break
@@ -400,6 +446,7 @@ def plan(spec):
         attempted.add(angles)
         oriented = _pose(spec, angles)
         placement = _placement(oriented)
+        layout = None
         try:
             layout = pcb_place.place(placement)
             board, routing, _ = _absolute(oriented, layout)
@@ -407,11 +454,14 @@ def plan(spec):
             verify(spec, board)
         except ValueError as exc:
             failure = exc
+            failures.append((angles, layout))
             continue
         rank = (len(board["vias"]), sum(_length(*line[3:]) for line in board["lines"]),
                 len(board["lines"]))
         if score is None or rank < score:
             score, best = rank, board
     if best is None:
+        if spec["rules"].get("dense"):
+            return _retry(spec, failures)
         raise ValueError(f"{len(attempted)} 组方向均未通过 · {failure}") from failure
     return deepcopy(best)

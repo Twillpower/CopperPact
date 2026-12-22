@@ -2,10 +2,14 @@
 
 from array import array
 from collections import defaultdict
+from dataclasses import dataclass
 from heapq import heappop, heappush
 from math import isqrt
 
 from .contract import digest, fields, string
+
+
+_MAX_GRID = 3000000
 
 
 def _require(ok, reason="批量布线输入无效"):
@@ -61,7 +65,7 @@ class _Mask:
         self.cols = w//step + 1
         self.rows = h//step + 1
         self.size = self.rows * self.cols
-        _require(self.size <= 3000000, "栅格过密")
+        _require(self.size <= _MAX_GRID, "栅格过密")
         self.cells = array("H", [0]) * (2*self.size)
         self.limits = (edge, edge, w-edge, h-edge)
         for x, y, a, b in [(0, 0, edge, h), (w-edge, 0, w, h),
@@ -104,7 +108,16 @@ def _metric(x, y):
     return 10*max(abs(x), abs(y)) + 4*min(abs(x), abs(y))
 
 
-def _walk(grid, holes, net, starts, ends, max_vias, budget, target):
+@dataclass
+class _Quota:
+    """Optional shared work bound and hard per-connection length for fresh-board retries."""
+
+    pairs: int
+    nodes: int
+    length: int
+
+
+def _walk(grid, holes, net, starts, ends, max_vias, budget, target, quota=None):
     """Weighted A* with a finite state budget. A search failure is not infeasibility."""
     step, cols, size = grid.pitch, grid.cols, grid.size
     cells, drills = grid.cells, holes.cells
@@ -126,6 +139,9 @@ def _walk(grid, holes, net, starts, ends, max_vias, budget, target):
         key = index, used
         if cost != seen[key]:
             continue
+        if quota is not None:
+            _require(quota.nodes > 0, "布线复试节点预算耗尽")
+            quota.nodes -= 1
         budget -= 1
         if index in ends:
             path = [index]
@@ -307,7 +323,14 @@ class _Router:
                 break
         return result
 
-    def connect(self, a, b, width, vias):
+    def connect(self, a, b, width, vias, quota=None):
+        if quota is not None:
+            _require(quota.pairs > 0, "布线复试端点预算耗尽")
+            quota.pairs -= 1
+            x, y = self.pads[a][2]
+            u, v = self.pads[b][2]
+            if (x-u)**2 + (y-v)**2 > quota.length**2:
+                return None
         grid = self.mask(width)
         name = self.pads[a][0]
         starts = self.ports(a, grid, width)
@@ -315,7 +338,7 @@ class _Router:
         if not starts or not ends:
             return None
         walk = _walk(grid, self.holes, self.net_ids[name], starts, ends, vias,
-                     self.spec["budget"], self.pads[b][2])
+                     self.spec["budget"], self.pads[b][2], quota)
         if not walk:
             return None
         x, y, layer = grid.decode(walk[0])
@@ -340,6 +363,11 @@ class _Router:
                     return None
                 holes.append([name, x, y, self.dia, self.drill])
         if not lines:
+            return None
+        # Reject before stamping. Other endpoint pairs in a multi-pad net
+        # may still form a legal tree without this detour.
+        if quota is not None and sum(isqrt((x-u)**2+(y-v)**2-1)+1
+                                     for _, _, _, x, y, u, v in lines) > quota.length:
             return None
         for row in lines:
             self.line(row)
@@ -393,7 +421,7 @@ def _copper(existing, routes):
     return result
 
 
-def batch(spec):
+def batch(spec, *, _quota=None):
     """Return only incremental geometry. Physical reconnection needs native review."""
     board = _Router(spec)
     rows, remaining, selected = [], {}, set()
@@ -428,7 +456,7 @@ def batch(spec):
             if board.root(a) == board.root(b):
                 continue
             for width in widths:
-                result = board.connect(a, b, width, vias)
+                result = board.connect(a, b, width, vias, _quota)
                 if result:
                     rows.append(result)
                     break
