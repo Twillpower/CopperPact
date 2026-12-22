@@ -207,9 +207,13 @@ def assess(plan,path,manifest,proof,runs,spec):
     pick = rows[plan["chosen"]]
     result = metrics(path,manifest,proof,runs,spec)
     row = dict(result,count=len(values),voltage_ok=proof["voltage_ok"])
-    ensure(values==pick["values"] and pick["eligible"] and
-           qualifies(row,rows[0],rows[-1],plan["goal_mv"],spec["available_ma"]/1000),
-           "副本复算未保持纹波、启动及浪涌改善，保留现场")
+    if plan.get("field"):
+        from .field_study import admissible,check_limits
+        check_limits(manifest,runs)
+        ok = admissible(row,rows[0],plan["goal_mv"])
+    else:
+        ok = qualifies(row,rows[0],rows[-1],plan["goal_mv"],spec["available_ma"]/1000)
+    ensure(values==pick["values"] and pick["eligible"] and ok,"副本复算未保持纹波、启动及浪涌改善，保留现场")
     ensure(result["points"]==pick["points"],"两端点复算偏离确认的方案，需重新复核")
     return dict(native_mv=row["native_mv"],adapted_mv=row["adapted_mv"],peak_a=row["adapted_peak_a"],
                 rise_us=row["adapted_us"],native_us=row["native_us"],inrush_a=row["inrush_a"],

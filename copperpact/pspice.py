@@ -127,7 +127,7 @@ def prepare(folder,assets,*,st_model=False):
     return files,manifest,study
 
 
-def adapted_deck(circuit,reference,*,startup=False):
+def adapted_deck(circuit,reference,*,startup=False,charge=False):
     """Use solver controls from the rebuilt ngspice deck with the exported components."""
     network,marker,_ = circuit.decode("ascii").replace("\r\n","\n").partition(".OPTIONS ")
     controls = [line for line in reference.splitlines()
@@ -137,10 +137,15 @@ def adapted_deck(circuit,reference,*,startup=False):
         start = load_step.LOAD_ON_US
         ensure(network.count(f"pwl(0 0 {start}u 0 ")==3,"无法确定同步加载前的时间区间")
         controls.append(f".meas tran inrush min i(Vin) from=0 to={start}u")
-    return (network+"\n".join(controls)+"\n.end\n").encode("ascii")
+    deck = (network+"\n".join(controls)+"\n.end\n").encode("ascii")
+    if b"\nEdb" in deck:
+        from .nonideal import linearize
+        return linearize(deck,charge=charge)
+    ensure(not charge,"缺少电荷模型")
+    return deck
 
 
-def adapted(path,assets,files,manifest,study,*,startup=False):
+def adapted(path,assets,files,manifest,study,*,startup=False,charge=False):
     """Independent ngspice rerun. Never read a circuit or a library from the comparison directory."""
     from .spice import executable, _run
     exe = executable(path)
@@ -149,7 +154,7 @@ def adapted(path,assets,files,manifest,study,*,startup=False):
         ensure(re.search(r"\bngspice-47\b",_run(exe,["-n","--version"],here)),"需要 ngspice 47")
     def measure(pair):
         case,r = pair
-        deck = adapted_deck(files[case["stem"]+".cir"],r["deck"],startup=startup)
+        deck = adapted_deck(files[case["stem"]+".cir"],r["deck"],startup=startup,charge=charge)
         with tempfile.TemporaryDirectory(prefix="copperpact-flat-") as tmp:
             for name in FILES:
                 (Path(tmp)/name).write_bytes(buck if name=="buck.lib" else files[name])

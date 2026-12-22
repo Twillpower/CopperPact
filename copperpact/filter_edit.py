@@ -33,16 +33,19 @@ def suitable(item,nf,footprint):
             and re.search(r"额定电压:(10|16|25|50)V;",desc) is not None)
 
 
-def lookup(nf,job):
+def lookup(nf,job,*,expected=None):
     old = job["parts"]["cout"]
     shape = job["page"]["shapes"][old["code"]]
     pf = str(nf*1000)
     project = Project()
     version = project.initialize()
     with project.opened():
-        rows = search(project,"CL21A"+pf[:2]+str(len(pf)-2))
+        rows = search(project,expected["mpn"] if expected else "CL21A"+pf[:2]+str(len(pf)-2))
         candidates = sorted((r for r in rows if suitable(r,nf,old["binding"]["footprint"])),
                             key=lambda r:int(r["code"][1:]))
+        if expected:
+            candidates = [r for r in candidates if all(r.get(k)==expected[k]
+                          for k in ("code","mpn","device","name","footprint","symbol"))]
         for index in range(0,min(24,len(candidates)),6):
             group = candidates[index:index+6]
             details = project.query([x["code"] for x in group])

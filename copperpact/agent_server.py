@@ -223,6 +223,9 @@ def main():
     parser.add_argument("--constraints", help="独立准备的工程约束与核对表")
     parser.add_argument("--resume", help="从 runs 下已核验的逻辑或电源模块目录继续改图")
     parser.add_argument("--balance-study",help="仅限本机已有的启动与纹波复算目录名，位于 runs 下")
+    parser.add_argument("--field-reference",type=Path,help="非理想复算的已重开并联对照工程")
+    parser.add_argument("--source-corners",nargs=12,type=float,metavar="X",
+                        help="低端、高端各给出限流 mA、输入 mΩ/nH、远端支路 mΩ/nH、开关节点 pF")
     parser.add_argument("--manual-copy", help="配合 --resume 指定本机手工标注副本，仍需在对话中核对并确认")
     parser.add_argument("--symbols", action="append", default=[], help="已有的查库报告，可重复")
     parser.add_argument("--eda", action="store_true", help="允许用户在界面分别确认查库和新建工程")
@@ -242,6 +245,12 @@ def main():
                         allow_eda=args.eda, model_calls=args.codex_calls, online=args.datasheets,
                         ngspice=args.ngspice, ti_assets=args.ti_assets, foreground=args.eda and not args.headless,
                         integrated=not args.desktop_panel,pspice_cmd=args.pspice_cmd)
+    if args.field_reference or args.source_corners:
+        if not (args.resume and args.field_reference and args.source_corners):
+            parser.error("偏压复核需要 --resume、--field-reference 和 --source-corners")
+        from .nonideal import PARAMS
+        chat.field_reference = args.field_reference
+        chat.source_corners = [dict(zip(PARAMS,args.source_corners[i:i+6],strict=True)) for i in (0,6)]
     if args.balance_study:
         from .filter_balance import folder
         if not args.resume:

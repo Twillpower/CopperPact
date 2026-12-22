@@ -117,7 +117,8 @@ def send(chat, text, model):
         chat.job = saved["job"]
         chat.profile = saved["profile"]
         ensure(not chat.view.get("filter_result"),"滤波副本为复核版，继续改版请恢复原核验版")
-        if ("纹波" in text and "升压" in text and any(w in text for w in ("改图","并联","应用","预览","浪涌","启动"))):
+        if ("纹波" in text and "升压" in text and any(w in text for w in
+                ("改图","并联","应用","预览","浪涌","启动","偏压","降容","寄生","限流"))):
             from .filter_flow import preview as filter_preview
             return filter_preview(chat,text,model,prior_filter)
         from .manual_power import plan as hand_plan
