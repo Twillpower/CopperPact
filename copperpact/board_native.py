@@ -15,7 +15,7 @@ from .drawing import store
 from .library import EdaError, require
 from .pcb_check import compare_pads
 from .revision import snapshot as sheet_snapshot
-from .workspace import clone, files_of, fingerprint, run_folder
+from .workspace import clone, files_of, fingerprint, restore, run_folder
 
 
 _GROUPS = {"Clearance Error", "Clearance Error in the same footprint", "Physical Error",
@@ -212,13 +212,23 @@ def _um(v):
     return round(v*25.4)
 
 
-def _placement(board, items):
-    points, reserved = [], [p["box"] for p in board["parts"]]
+def _placement(board, items, ink=None):
+    def envelope(p):
+        body = p["box"]
+        drawing = ink["boxes"].get(p["ref"], body) if ink else body
+        return [op(a, b) for a, b, op in zip(body, drawing, (min, min, max, max))]
+
+    boxes = {p["ref"]: envelope(p) for p in board["parts"]}
+    points, reserved = [], list(boxes.values())
     w, h = board["board"][2:]
+    if ink:
+        for _, x, y, d, _ in board["vias"]:
+            r = (d+1)//2
+            reserved.append((x-r, y-r, x+r, y+r))
     for p in board["parts"]:
         ref = p["ref"]
         rotation = _rotation(p)
-        l, b, r, t = p["box"]
+        l, b, r, t = boxes[ref]
         # Reserve one em per glyph plus stroke and margin. The actual
         # font still has to be checked in the host artwork.
         dx, dy = 1100*len(ref)+180, 1300
@@ -269,7 +279,7 @@ def _outline(path, board):
             "原生板框不符")
 
 
-def _designators(board, items, attributes, readback, legacy):
+def _designators(board, items, attributes, readback, legacy, ink=None):
     """Compare the saved ATTRs, host readings and the approved label plan."""
     actual = [(uid, row) for uid, row in attributes.items() if row["key"] == "Designator"]
     require(actual and all(row["origin"] == "LEFT_BOTTOM" for _, row in actual), "位号缺失或锚点不符")
@@ -284,7 +294,7 @@ def _designators(board, items, attributes, readback, legacy):
             planned[items[ref]["id"]] = (ref, (l+r)//2-330*len(ref), t+250, 30, 5)
     else:
         planned = {uid: (ref, sx, sy, font, width)
-                   for uid, ref, _, _, sx, sy, font, width, _ in _placement(board, items)}
+                   for uid, ref, _, _, sx, sy, font, width, _ in _placement(board, items, ink)}
 
     def collect(rows):
         owners = {}
@@ -309,7 +319,7 @@ def _designators(board, items, attributes, readback, legacy):
                 "重开位号缺失或变化")
 
 
-def _archive(raw, pcb, board, source, items, readback, outline, *, geometry=None, legacy=False):
+def _archive(raw, pcb, board, source, items, readback, outline, *, geometry=None, legacy=False, ink=None):
     """Check persisted copper independently of API rounding of via diameters."""
     _pads(raw, board, source, items, geometry=geometry)
     indexed = defaultdict(dict)
@@ -349,7 +359,7 @@ def _archive(raw, pcb, board, source, items, readback, outline, *, geometry=None
                 and _matches_angle(actual["angle"], _rotation(part))
                 and actual["attrs"]["Unique ID"] == items[part["ref"]]["uid"] and
                 [_um(actual["x"]), _um(actual["y"])] == part["at"], "原生存档器件变化 " + part["ref"])
-    _designators(board, items, indexed["ATTR"], readback, legacy)
+    _designators(board, items, indexed["ATTR"], readback, legacy, ink)
     layers = {p["layerId"] for p in indexed["LAYER"].values() if p["use"]}
     require({1, 2, 11} <= layers and not (layers & set(range(15, 47))), "非双面 PCB")
     require(set(indexed["POLY"]) == {outline} and len(readback["border"]) == 1
@@ -551,12 +561,12 @@ def _unchanged(folder, expected, snapshot, target):
     return _document(now, ".epcb2")
 
 
-def _write(project, key, source, board):
+def _write(project, key, source, board, ink=None):
     with project.opened():
         imported = _invoke(project, key, "import")
         store(project.folder, "native-import.json", imported)
         items = _components(source, imported)
-        points = _placement(board, items)
+        points = _placement(board, items, ink)
         placed = _invoke(project, key, "place", board=board["board"], points=points)
         store(project.folder, "native-place.json", dict(placed, points=points))
         for op in ("vias", "lines"):
@@ -570,10 +580,48 @@ def _write(project, key, source, board):
     return placed["outline"], {ref: c["id"] for ref, c in items.items()}
 
 
-def preflight(folder, source_sha256, board):
+def _derived(snapshot, board, source, settings, approved=None):
+    """Derive a closed blank project before import, without editing a PCB instance."""
+    from .footprint_patch import prepare
+    from .ink_output import check_layout
+    name, = [k for k in snapshot if k.endswith(".esch2")]
+    data, plan = prepare(snapshot[name], board, source, settings)
+    check_layout(board, plan)
+    derived = {**snapshot, name: data}
+    plan["bindings"] = [{k: p[k] for k in ("ref", "footprint")} for p in source["parts"]]
+    plan["project_sha256"] = digest({k: sha256(v).hexdigest() for k, v in derived.items()})
+    require(approved is None or digest(plan) == digest(approved), "封装丝印预览已变化")
+    return derived, plan
+
+
+def _embedded(snapshot, raw, source):
+    from .footprint_patch import check_embedded
+    check_embedded(_document(snapshot, ".esch2"), raw, source)
+
+
+def check_ink(board, data, plan):
+    from .board_process import profile
+    from .board_silk import inspect_silk
+    from .ink_drill import check
+    from .ink_output import check_changes
+    limits = profile("jlc-green-1oz")["minimum"]
+    silk = inspect_silk(board, data)
+    require(silk["complete"] and silk["status"] != "blocked" and
+            (silk["min_width_um"] or 0) >= limits["silk_line"] and
+            (silk["min_mask_gap_um"] or 0) >= limits["silk_mask"],
+            "原生丝印实测未达标，请核对导出记录 " +
+            str((silk["min_width_um"], silk["min_mask_gap_um"], silk["issues"])))
+    return dict(segments=check_changes(board, data, plan),
+                width_um=silk["min_width_um"], gap_um=silk["min_mask_gap_um"],
+                edge_um=silk["min_edge_gap_um"], drill=check(data, board))
+
+
+def preflight(folder, source_sha256, board, settings=None):
     """Read a closed blank board and reject incompatible sources before confirmation."""
     try:
-        _source(folder, source_sha256, board)
+        _, source, snapshot, _ = _source(folder, source_sha256, board)
+        if settings is not None:
+            return _derived(snapshot, board, source, settings)[1]
     except (AttributeError, KeyError, TypeError, IndexError, StopIteration) as exc:
         raise ValueError("未找到可核实的空白 PCB、图页或焊盘") from exc
 
@@ -585,12 +633,17 @@ def _evidence(saved, name):
     return decode(path.read_text("utf8"))
 
 
-def recovery(folder, source_sha256, board, saved):
+def recovery(folder, source_sha256, board, saved, *, ink=None):
     """Bind a read-only retry to already persisted copper and its first readback."""
     saved = run_folder(saved)
     key, source, snapshot, geometry = _source(folder, source_sha256, board, restoring=True)
 
     expected = fingerprint(saved)
+    if ink:
+        snapshot, ink = _derived(snapshot, board, source, ink["settings"], ink)
+        require(digest(_evidence(saved, "silk")) == digest(ink), "原生丝印修正记录不符")
+    else:
+        require(not (saved/"native-silk.json").exists(), "恢复需原封装丝印约束")
     require(_evidence(saved, "source") == dict(board=board, source=source), "原生恢复来源不符")
     before = _components(source, _evidence(saved, "import"))
     placed = _evidence(saved, "place")
@@ -598,24 +651,27 @@ def recovery(folder, source_sha256, board, saved):
     observed = _evidence(saved, "readback")
     legacy = ("points" not in placed and "labels" not in observed
               and all(_rotation(p) == 0 for p in board["parts"]))
-    require(legacy or placed.get("points") == _placement(board, before), "位号布局回执变化")
+    require(not (legacy and ink) and (legacy or placed.get("points") == _placement(board, before, ink)),
+            "位号布局回执变化")
     _check_rules(observed)
     items = _components(source, observed, board)
     ids = {ref: c["id"] for ref, c in before.items()}
     require(ids == {ref: c["id"] for ref, c in items.items()}, "恢复前器件身份有变化")
     raw = _unchanged(folder, source_sha256, snapshot, saved)
+    if ink:
+        _embedded(snapshot, raw, source)
     rules = _archive(raw, key["pcb"], board, source, items, observed, outline,
-                     geometry=geometry, legacy=legacy)
+                     geometry=geometry, legacy=legacy, ink=ink)
     require(fingerprint(saved) == expected, "核验期间待恢复副本发生变化")
     return dict(folder=saved.name, project_sha256=expected, readback_sha256=digest(observed),
                 ids=ids, outline=outline, rules=rules, legacy_labels=legacy)
 
 
-def check_export(folder, source_sha256, board, receipt):
+def check_export(folder, source_sha256, board, receipt, *, ink=None):
     """Verify a direct export after an interrupted archive, without opening any project."""
     saved = run_folder(receipt["folder"])
     require(digest(_evidence(saved, "report")) == digest(receipt), "导出报告与回执不符")
-    checked = recovery(folder, source_sha256, board, saved)
+    checked = recovery(folder, source_sha256, board, saved, ink=ink)
     observed = _evidence(saved, "readback")
     require(not checked["legacy_labels"] and checked["readback_sha256"] == digest(observed)
             and receipt["bridge"].split(".")[:3] == ["4", "1", "128"], "导出证据不完整")
@@ -638,17 +694,25 @@ def check_export(folder, source_sha256, board, receipt):
                     components=len(checked["ids"]), pads=len(board["pads"]), lines=len(observed["lines"]),
                     vias=len(observed["vias"]), ratlines=observed["ratlines"],
                     drc_errors=observed["drc"]["totalCount"])
+    if ink:
+        expected.update(footprint_silk=ink, measured_silk=check_ink(board, data, ink))
     require(digest(expected) == digest(receipt), "原生导出证据与存档不一致")
 
 
-def apply(folder, source_sha256, board, *, resume=None):
+def apply(folder, source_sha256, board, *, resume=None, ink=None):
     """The caller binds approval to the source and complete preview before calling."""
     folder = run_folder(folder)
     key, source, snapshot, geometry = _source(folder, source_sha256, board, restoring=bool(resume))
+    expected = source_sha256
+    if ink:
+        snapshot, ink = _derived(snapshot, board, source, ink["settings"], ink)
+        expected = ink["project_sha256"]
     if resume:
         saved = run_folder("runs/" + resume["folder"])
-        require(recovery(folder, source_sha256, board, saved) == resume, "恢复预览失效")
+        require(recovery(folder, source_sha256, board, saved, ink=ink) == resume, "恢复预览失效")
         project = clone(saved, resume["project_sha256"])
+    elif ink:
+        project = restore(snapshot, expected)
     else:
         project = clone(folder, source_sha256)
     target = project.folder
@@ -656,14 +720,18 @@ def apply(folder, source_sha256, board, *, resume=None):
         version = project.check_host()
         require(version.split(".")[:3] == ["4", "1", "128"], "尚未核验此 PCB 桥接版本")
         store(target, "native-source.json", dict(source=source, board=board))
+        if ink:
+            store(target, "native-silk.json", ink)
         require(fingerprint(folder) == source_sha256, "原理图发生变化")
         if resume:
             require(fingerprint(target) == resume["project_sha256"], "只读副本来源变化")
             outline, ids = resume["outline"], resume["ids"]
         else:
-            require(fingerprint(target) == source_sha256, "写入前工程变化")
-            outline, ids = _write(project, key, source, board)
+            require(fingerprint(target) == expected, "写入前工程变化")
+            outline, ids = _write(project, key, source, board, ink)
         raw = _unchanged(folder, source_sha256, snapshot, target)
+        if ink:
+            _embedded(snapshot, raw, source)
         sha = fingerprint(target)
         with project.opened():
             readback = _invoke(project, key, "read")
@@ -673,7 +741,7 @@ def apply(folder, source_sha256, board, *, resume=None):
             require({ref: c["id"] for ref, c in items.items()} == ids, "重开器件身份变化")
             require("labels" in readback, "重开回读缺少位号")
             rules = _archive(raw, key["pcb"], board, source, items, readback, outline,
-                             geometry=geometry, legacy=bool(resume and resume.get("legacy_labels")))
+                             geometry=geometry, legacy=bool(resume and resume.get("legacy_labels")), ink=ink)
             if resume:
                 require(resume["rules"] == rules, "恢复后规则发生变化")
             exported = _invoke(project, key, "gerber")
@@ -690,6 +758,8 @@ def apply(folder, source_sha256, board, *, resume=None):
                       components=len(items), pads=len(board["pads"]), lines=len(readback["lines"]),
                       vias=len(readback["vias"]), ratlines=readback["ratlines"],
                       drc_errors=readback["drc"]["totalCount"])
+        if ink:
+            report.update(footprint_silk=ink, measured_silk=check_ink(board, data, ink))
         if resume:
             require(fingerprint(saved) == resume["project_sha256"], "原有 PCB 发生变化")
             report["resumed_sha256"] = resume["project_sha256"]

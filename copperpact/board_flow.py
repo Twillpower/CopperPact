@@ -27,6 +27,26 @@ def _index(files):
     return {key: {"bytes": len(raw), "sha256": sha256(raw).hexdigest()} for key, raw in files.items()}
 
 
+def _mechanical(profile):
+    if type(profile) is dict and "silk" in profile:
+        return {k: v for k, v in profile.items() if k != "silk"}
+    return profile
+
+
+def _check_silk(native, profile, board, project, gerber):
+    plan = native.get("footprint_silk")
+    if "silk" not in profile:
+        ensure("footprint_silk" not in native and "measured_silk" not in native, "缺少封装丝印约束")
+        return
+    from .board_native import _document, check_ink
+    from .footprint_patch import check_embedded
+    sheet = _document(project, ".esch2")
+    ensure(plan and plan["settings"] == profile["silk"] and
+           sha256(sheet).hexdigest() == plan["after_sha256"] and
+           digest(native["measured_silk"]) == digest(check_ink(board, gerber, plan)), "原生丝印记录不符")
+    check_embedded(sheet, _document(project, ".epcb2"), {"parts": plan["bindings"]})
+
+
 def _bundle(folder, board, profile, identity, cam, audit, native):
     payload = {"cam/"+name: raw for name, raw in cam.items()}
     payload.update({"board.json": _json(board), "board.svg": svg(board).encode("utf8"),
@@ -43,6 +63,7 @@ def _bundle(folder, board, profile, identity, cam, audit, native):
         ensure(gerber.resolve() == gerber and gerber.stat().st_nlink == 1, "原生光绘路径不符")
         payload["native/Gerber.zip"] = gerber.read_bytes()
         ensure(sha256(payload["native/Gerber.zip"]).hexdigest() == native["gerber_sha256"], "原生光绘有变化")
+        _check_silk(native, profile, board, project, payload["native/Gerber.zip"])
         layers = verify_layers(board, payload["native/Gerber.zip"])
         payload["native/layers.json"] = _json(layers)
         payload["native/check.json"] = _json({k: v for k, v in native.items() if k != "folder"})
@@ -119,6 +140,8 @@ def audit_package(filename, expected, *, process=None, assembly=None, legend_out
                    and native["release_allowed"] is False and native["drc_errors"] == native["ratlines"] == 0,
                    "原生工程、规则记录或光绘与清单不符")
             check_gerber(gerber, board)
+            _check_silk(native, decode(payload["constraints.json"].decode("utf8")), board,
+                        {k[8:]:v for k,v in payload.items() if k.startswith("Circuit/")}, gerber)
             layers = result["layers"] = verify_layers(board, gerber)
             if "native/layers.json" in payload:
                 ensure(decode(payload["native/layers.json"].decode("utf8")) == layers, "原生分层记录不符")
@@ -146,25 +169,35 @@ def audit_package(filename, expected, *, process=None, assembly=None, legend_out
 def _prepare(folder, profile, native, recover=None):
     ensure(type(native) is bool, "未指定导出模式")
     root = run_folder(folder)
-    identity, spec = source(root, profile)
+    identity, spec = source(root, _mechanical(profile))
     board = plan(spec)
     cam = export_cam(board)
     audit = verify_cam(board, cam)
-    resume = None
+    resume = ink = None
+    if "silk" in profile:
+        from .board_native import preflight
+        s = profile["silk"]
+        ensure(native and type(s) is dict and type(s.get("mask")) is int and
+               all(type(s.get(k)) is int and s[k] >= 150 for k in ("width", "gap"))
+               and s["mask"] >= profile["rules"].get("mask", 0),
+               "封装丝印要求原生模式、笔宽与间距至少 150 µm，并覆盖开窗预算")
+        ink = preflight(root, identity["project_sha256"], board, s)
     if recover is not None:
         ensure(native, "恢复 PCB 导出需要原生模式")
         from .board_native import recovery
-        resume = recovery(root, identity["project_sha256"], board, recover)
+        resume = recovery(root, identity["project_sha256"], board, recover, ink=ink)
     scope = dict(schema="copperpact.board-action.v1", folder=root.name, source=identity,
                  native=native, constraints=digest(profile), board=digest(board), files=_index(cam))
     result = dict(status="review_required", release_allowed=False, source=identity,
                   board_sha256=scope["board"], native=native, cam_check=audit)
+    if ink:
+        scope["footprint_silk"] = result["footprint_silk"] = ink
     if resume:
         scope["recover"] = resume
         result["recover"] = resume["project_sha256"]
     elif native:
         from .board_native import _placement
-        points = _placement(board, {p["ref"]:{} for p in board["parts"]})
+        points = _placement(board, {p["ref"]:{} for p in board["parts"]}, ink)
         scope["silk"] = result["silk"] = [row[1:] for row in points]
     return root, spec, board, cam, scope, resume, result
 
@@ -174,7 +207,7 @@ def execute(folder, profile, approval=None, *, native=False, recover=None):
     root, spec, board, cam, scope, resume, result = _prepare(folder, profile, native, recover)
     identity = result["source"]
     if approval is None:
-        if native and not resume:
+        if native and not resume and "footprint_silk" not in scope:
             from .board_native import preflight
             preflight(root, identity["project_sha256"], board)
         nonce = secrets.token_hex(16)
@@ -194,7 +227,7 @@ def execute(folder, profile, approval=None, *, native=False, recover=None):
     receipt = None
     if native:
         from .board_native import apply
-        receipt = apply(root, identity["project_sha256"], board, resume=resume)
+        receipt = apply(root, identity["project_sha256"], board, resume=resume, ink=scope.get("footprint_silk"))
     return _publish(directory, root, profile, spec, board, cam, result, receipt)
 
 
@@ -207,7 +240,7 @@ def _publish(directory, root, profile, spec, board, cam, result, receipt):
         if native:
             result["layers"] = decode(payload["native/layers.json"].decode("utf8"))
         partial = _package(directory, payload, identity, board, native)
-        ensure(source(root, profile) == (identity, spec), "归档时原工程或回读证据发生变化")
+        ensure(source(root, _mechanical(profile)) == (identity, spec), "归档时原工程或回读证据发生变化")
         if native:
             ensure(fingerprint(receipt["folder"]) == receipt["project_sha256"], "归档时 PCB 发生变化")
         result.update(mode="eda" if native else "offline", pcb=receipt,
@@ -240,7 +273,7 @@ def repack(folder, profile, operation):
     ensure(digest(record("approved.json")) == digest(scope), "原图、约束或板级范围与原操作不符")
     receipt = record("native-receipt.json")
     verify(spec, board)
-    check_export(root, result["source"]["project_sha256"], board, receipt)
+    check_export(root, result["source"]["project_sha256"], board, receipt, ink=scope.get("footprint_silk"))
     # Leave the failed directory and the original approval untouched, even on a second failure.
     target = root.parent / ("repacked-" + secrets.token_hex(16))
     target.mkdir()

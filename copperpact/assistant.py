@@ -348,7 +348,15 @@ class Conversation:
                                       nets=len({p["net"] for p in layout["pads"] if p["net"]}),
                                       lines=len(layout["lines"]), vias=len(layout["vias"]))
             self.board_request = profile, native, result["approval"]
-            self.note("已规划双层板。请核对板框、工艺和器件方向，再确认本次导出范围。")
+            notice = "已规划双层板。"
+            if "footprint_silk" in result:
+                ink = result["footprint_silk"]
+                rows = ink["changes"]
+                refs = "、".join(sorted({ref for row in rows for ref in row["refs"]}))
+                notice += (f"仅在新副本导入前调整 {refs or '无'} 的 {len(rows)} 个封装顶丝印图元，"
+                           f"不改原库。图页摘要 {ink['after_sha256'][:12]}。")
+                self.view["board"]["rules"] = dict(profile["rules"], silk=ink["settings"])
+            self.note(notice + "请核对板框、工艺和器件方向，再确认本次导出范围。")
             return
         ensure(self.board_request and body["approval"] == self.board_request[2], "需要当前板级预览确认")
         profile, native, approval = self.board_request
