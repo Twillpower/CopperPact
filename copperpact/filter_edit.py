@@ -9,13 +9,13 @@ from .drawing import reopen, store
 from .library import Project, search, symbol_shapes
 from .native_locks import check_writable
 from .pageguard import page_state
-from .placement import attributes, pins_at, text_width
+from .placement import attributes, bounds, pins_at, text_width
 from .power_research import matched
 from .preservation import outside
 from .revision import snapshot
 from .sheet import design_check, ensure
 from .terminals import check_clearance, edges, mark_cells, occupied, saved_guard
-from .tracks import Board, label_box, segment
+from .tracks import Board, label_box, rectangle, segment
 from .workspace import clone, fingerprint
 
 
@@ -64,12 +64,22 @@ def capacity(text):
     return Decimal(match[1])*(1 if match[2]=="n" else 1000)
 
 
+def body_cells(part,shape):
+    # A library bodyBBox may use screen Y while native PART.BBOX uses local
+    # Y up. Mirror the body before placement, never the measured pin tips.
+    l,b,r,t = shape["body"]
+    reflected = dict(body=[l,-t,r,-b])
+    return rectangle(*bounds(part,shape)) | rectangle(*bounds(part,reflected))
+
+
 def slot(job,obs,guard,part,shape,display):
     """Search the same frame, keeping existing manual labels and conductors fixed."""
     page = job["page"]
     frame = page["frames"][part["group"]]
     ink,symbols,ports = occupied(job,obs,guard)
     fixed = ink|symbols|ports|mark_cells(obs,guard["labels"],page["rails"])
+    for placed in job["parts"].values():
+        fixed.update(body_cells(placed,page["shapes"][placed["code"]]))
     for w in obs["wires"]:
         for edge in edges(w["line"]):
             fixed.update(segment(*edge))
@@ -87,8 +97,9 @@ def slot(job,obs,guard,part,shape,display):
         ensure([pin[2] for pin in pins]==["left","right"],"需要横向双端电容符号")
         board = Board(frame)
         board.reserve(p,shape,pins,anchors=attributes(p,shape))
-        local = board.ink|board.symbols|board.ports
-        if blocked & local:
+        body = body_cells(p,shape)
+        local = board.ink|board.symbols|board.ports|body
+        if blocked & local or body & board.ink or not all(map(board.inside,body)):
             continue
         routes = []
         for (u,v,_),net,side in zip(pins,p["pins"],(-1,1)):

@@ -17,6 +17,41 @@ def decision():
 
 
 class FilterReview(TestCase):
+    def test_asymmetric_body_uses_local_axes_without_moving_pins(self):
+        shape = dict(body=[-10,-30,10,0],pins=[[-5,-30,"bottom"],[5,-30,"bottom"]])
+        p = dict(at=[100,80],rotation=270)
+        before = deepcopy(shape)
+        cells = edit.body_cells(p,shape)
+        self.assertIn((75,80),cells)
+        self.assertIn((125,80),cells)
+        self.assertNotIn((100,105),cells)
+        self.assertEqual(shape,before)
+        other = edit.body_cells(dict(p,rotation=90,mirror=True),dict(body=[0,5,15,20]))
+        self.assertIn((85,95),other)
+        self.assertIn((115,95),other)
+        self.assertNotIn((115,65),other)
+
+    def test_slot_avoids_back_of_single_bank_symbol(self):
+        shape = dict(body=[-8,-5,8,5],pins=[[-15,0,"left"],[15,0,"right"]])
+        asym = dict(body=[-10,-30,10,0],pins=[[-5,-30,"bottom"],[5,-30,"bottom"]])
+        fixed = dict(ref="X9",code="src",at=[100,100],rotation=270,group=0,
+                     binding=dict(name="X"),pins=["P","Q"])
+        part = dict(ref="C31",at=[155,100],group=0,rotation=0,pins=["A","B"],
+                    binding=dict(name="C"))
+        page = dict(frames=[dict(box=[0,230,310,220])],rails={},shapes=dict(src=asym))
+        job = dict(page=page,parts=dict(source=fixed))
+        obs = dict(wires=[],parts=[dict(ref="X9",primitive="k",points=[[70,105],[70,95]],pins=["P","Q"])])
+        attrs = dict(Designator=dict(offset=[0,15],rotation=0,align=None),
+                     Name=dict(offset=[0,-30],rotation=0,align=None))
+        guard = dict(labels={},attributes=dict(k=attrs))
+        at,routes = edit.slot(job,obs,guard,part,shape,"1uF")
+        self.assertNotEqual(at,part["at"])
+        self.assertEqual(len(routes),2)
+        for route in routes:
+            x,y,u,v = route["line"]
+            for a,b in edit.segment((x,y),(u,v)):
+                self.assertFalse(95<=a<=135 and 85<=b<=115)
+
     def test_feedback_dividers_are_still_verified_after_replacement(self):
         from copperpact import power_change
         names = ("upper","lower","high","low")
