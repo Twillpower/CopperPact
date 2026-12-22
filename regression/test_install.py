@@ -54,6 +54,7 @@ class InstalledTests(unittest.TestCase):
                 wheel, = base.glob("*.whl")
                 with zipfile.ZipFile(wheel) as z:
                     self.assertIn("copperpact/sheet.js", z.namelist())
+                    self.assertIn("copperpact/board_native.js", z.namelist())
                     self.assertIn("copperpact/assistant.html", z.namelist())
                     self.assertIn("copperpact/agent_server.py", z.namelist())
                     self.assertTrue(all(p.startswith("copperpact/") or ".dist-info/" in p
@@ -78,6 +79,10 @@ class InstalledTests(unittest.TestCase):
 import sys
 sys.path.insert(0, sys.argv[1])
 from copperpact.agent_server import Conversation, files
+from copperpact.board_flow import execute
+from copperpact.board_native import apply
+assert callable(execute) and callable(apply)
+assert files("copperpact").joinpath("board_native.js").is_file()
 chat = Conversation()
 chat.advance(dict(action='send', revision=chat.revision, model='local', text='UART 转 RS485'))
 assert chat.stage == 'input' and '速率' in chat.history[-1]['text']

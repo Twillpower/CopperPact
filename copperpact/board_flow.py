@@ -1,0 +1,191 @@
+"""From a checked drawing to one review archive. No case lookup, host or model on preview."""
+
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+from datetime import datetime, timezone
+import re
+import secrets
+from zipfile import ZipFile, ZIP_DEFLATED, BadZipFile
+
+from . import __version__
+from .board_cam import export_cam, verify_cam
+from .board_layers import verify_layers
+from .board_plan import plan, verify
+from .board_source import source
+from .board_view import svg
+from .contract import canonical, decode, digest
+from .sheet import ensure
+from .workspace import files_of, fingerprint, run_folder
+
+
+def _json(data):
+    return (canonical(data) + "\n").encode("utf8")
+
+
+def _index(files):
+    return {key: {"bytes": len(raw), "sha256": sha256(raw).hexdigest()} for key, raw in files.items()}
+
+
+def _bundle(folder, board, profile, identity, cam, audit, native):
+    payload = {"cam/"+name: raw for name, raw in cam.items()}
+    payload.update({"board.json": _json(board), "board.svg": svg(board).encode("utf8"),
+                    "constraints.json": _json(profile), "cam-check.json": _json(audit)})
+    if native:
+        root = run_folder(native["folder"])
+        project = files_of(root)
+        ensure(native["source_sha256"] == identity["project_sha256"] and
+               native["board_sha256"] == digest(board) and
+               native["project_sha256"] == digest({k: sha256(v).hexdigest() for k, v in project.items()})
+               and native["ratlines"] == native["drc_errors"] == 0 and native["release_allowed"] is False,
+               "原生工程核验身份或规则结果不符")
+        gerber = root / "Gerber.zip"
+        ensure(gerber.resolve() == gerber and gerber.stat().st_nlink == 1, "原生光绘路径不符")
+        payload["native/Gerber.zip"] = gerber.read_bytes()
+        ensure(sha256(payload["native/Gerber.zip"]).hexdigest() == native["gerber_sha256"], "原生光绘有变化")
+        layers = verify_layers(board, payload["native/Gerber.zip"])
+        payload["native/layers.json"] = _json(layers)
+        payload["native/check.json"] = _json({k: v for k, v in native.items() if k != "folder"})
+    else:
+        project = files_of(folder)
+        ensure(digest({k: sha256(v).hexdigest() for k, v in project.items()}) == identity["project_sha256"],
+               "原理图归档与核验版不符")
+    for key, data in project.items():
+        ensure("\\" not in key and ":" not in key and ".." not in key.split("/"), "工程路径无效")
+        payload["Circuit/"+key] = data
+    payload["README.txt"] = (
+        "仅供工程评审，禁止直接投产或上电。\n" +
+        ("Circuit 为原生 PCB 副本，native/Gerber.zip 由 EDA 导出。\n"
+         "请查看 native/layers.json 中的阻焊差异，未核工厂能力。\n" if native else
+         "离线候选。Circuit 仅为原理图，未在编辑器写入 PCB、运行 PCB DRC 或导出原生 Gerber。\n") +
+        "board.json 和 board.svg 为整微米规划。cam/ 为独立生成和回读的几何参考，"
+        "不含丝印与工厂补偿。CPL 只列顶层贴片，原点左下、向右向上，须复核吸取中心、方向和工艺。\n"
+        "请核对实物、回流、热、电流、去耦、工厂制造能力和原生光绘差异。不要混用两套文件。\n"
+    ).encode("utf8")
+    return payload
+
+
+def _package(directory, payload, identity, board, native):
+    manifest = dict(schema="copperpact.review.v1", version=__version__, source=identity,
+                    board_sha256=digest(board), native=bool(native), release_allowed=False,
+                    created=datetime.now(timezone.utc).isoformat(), files=_index(payload))
+    contents = {**payload, "manifest.json": _json(manifest)}
+    partial = directory / "review.partial"
+    with ZipFile(partial, "x", ZIP_DEFLATED) as archive:
+        for key in sorted(contents):
+            archive.writestr(key, contents[key])
+    try:
+        with ZipFile(partial) as archive:
+            ensure(sorted(archive.namelist()) == sorted(contents), "归档清单不一致")
+            saved = {name: archive.read(name) for name in contents}
+    except BadZipFile as exc:
+        raise ValueError("制造评审包损坏") from exc
+    ensure(saved == contents, "归档与已核对的文件不同")
+    verify_cam(decode(saved["board.json"].decode("utf8")),
+               {k[4:]: v for k, v in saved.items() if k.startswith("cam/")})
+    return partial
+
+
+def audit_package(filename, expected):
+    """Offline recheck against the separately recorded package hash. Never extract files."""
+    ensure(type(expected) is str and re.fullmatch("[a-f0-9]{64}", expected), "需要独立记录的评审包摘要")
+    with Path(filename).open("rb") as stream:
+        raw = stream.read(48_000_001)
+    ensure(len(raw) <= 48_000_000 and sha256(raw).hexdigest() == expected, "评审包超限或摘要不符")
+    try:
+        with ZipFile(BytesIO(raw)) as archive:
+            names = archive.namelist()
+            ensure(len(set(names)) == len(names) <= 512 and
+                   sum(i.file_size for i in archive.infolist()) <= 72_000_000, "评审包清单不符")
+            payload = {name: archive.read(name) for name in names}
+        manifest = decode(payload.pop("manifest.json").decode("utf8"))
+        ensure(manifest["schema"] == "copperpact.review.v1" and manifest["release_allowed"] is False
+               and manifest["files"] == _index(payload), "评审包文件内容或状态不符")
+        board = decode(payload["board.json"].decode("utf8"))
+        ensure(digest(board) == manifest["board_sha256"], "板级几何摘要不符")
+        project = digest({k[8:]:sha256(v).hexdigest() for k,v in payload.items() if k.startswith("Circuit/")})
+        cam = verify_cam(board, {k[4:]:v for k,v in payload.items() if k.startswith("cam/")})
+        ensure(cam == decode(payload["cam-check.json"].decode("utf8")), "制造文件记录不符")
+        result = dict(mode="offline", status="review_required", release_allowed=False, cam_check=cam,
+                      sha256=expected, project_sha256=project, native=manifest["native"])
+        if manifest["native"]:
+            from .board_native import check_gerber
+            native = decode(payload["native/check.json"].decode("utf8"))
+            gerber = payload["native/Gerber.zip"]
+            ensure(native["source_sha256"] == manifest["source"]["project_sha256"]
+                   and native["project_sha256"] == project and native["board_sha256"] == digest(board)
+                   and native["gerber_sha256"] == sha256(gerber).hexdigest()
+                   and native["release_allowed"] is False and native["drc_errors"] == native["ratlines"] == 0,
+                   "原生工程、规则记录或光绘与清单不符")
+            check_gerber(gerber, board)
+            layers = result["layers"] = verify_layers(board, gerber)
+            if "native/layers.json" in payload:
+                ensure(decode(payload["native/layers.json"].decode("utf8")) == layers, "原生分层记录不符")
+        else:
+            ensure(project == manifest["source"]["project_sha256"] and
+                   not any(name.startswith("native/") for name in payload), "离线包与原理图不符")
+        return result
+    except (BadZipFile, KeyError, IndexError, TypeError, AttributeError, RuntimeError) as exc:
+        raise ValueError("评审包缺项或格式无效") from exc
+
+
+def execute(folder, profile, approval=None, *, native=False, recover=None):
+    """Each preview gets an independent, single-use confirmation bound to its operation."""
+    ensure(type(native) is bool, "未指定导出模式")
+    root = run_folder(folder)
+    identity, spec = source(root, profile)
+    board = plan(spec)
+    cam = export_cam(board)
+    audit = verify_cam(board, cam)
+    resume = None
+    if recover is not None:
+        ensure(native, "恢复 PCB 导出需要原生模式")
+        from .board_native import recovery
+        resume = recovery(root, identity["project_sha256"], board, recover)
+    scope = dict(schema="copperpact.board-action.v1", folder=root.name, source=identity,
+                 native=native, constraints=digest(profile), board=digest(board), files=_index(cam))
+    result = dict(status="review_required", release_allowed=False, source=identity,
+                  board_sha256=scope["board"], native=native, cam_check=audit)
+    if resume:
+        scope["recover"] = resume
+        result["recover"] = resume["project_sha256"]
+    if approval is None:
+        if native and not resume:
+            from .board_native import preflight
+            preflight(root, identity["project_sha256"], board)
+        nonce = secrets.token_hex(16)
+        return dict(result, mode="preview", board=board, approval=nonce+digest([nonce, scope]))
+    ensure(type(approval) is str and re.fullmatch("[0-9a-f]{96}", approval)
+           and approval[32:] == digest([approval[:32], scope]), "板级确认已过期或操作范围已变化")
+    # Re-derive from the source on confirmation. A failed or interrupted
+    # execution retains this directory and can never replay the same token.
+    directory = root.parent / ("board-" + approval[:32])
+    try:
+        directory.mkdir()
+    except FileExistsError as exc:
+        raise ValueError("这次板级确认已经使用，请核对现场") from exc
+    (directory/"approved.json").write_bytes(_json(scope))
+    verify(spec, board)
+    ensure(fingerprint(root) == identity["project_sha256"], "写入前原工程已变化")
+    receipt = None
+    if native:
+        from .board_native import apply
+        receipt = apply(root, identity["project_sha256"], board, resume=resume)
+    try:
+        if receipt:
+            (directory/"native-receipt.json").write_bytes(_json(receipt))
+        payload = _bundle(root, board, profile, identity, cam, audit, receipt)
+        if native:
+            result["layers"] = decode(payload["native/layers.json"].decode("utf8"))
+        partial = _package(directory, payload, identity, board, native)
+        ensure(source(root, profile) == (identity, spec), "归档时原工程或回读证据发生变化")
+        if native:
+            ensure(fingerprint(receipt["folder"]) == receipt["project_sha256"], "归档时 PCB 发生变化")
+        result.update(mode="eda" if native else "offline", pcb=receipt,
+                      package=(directory/"review.zip").as_posix(), sha256=sha256(partial.read_bytes()).hexdigest())
+        partial.rename(directory/"review.zip")
+    except (OSError, ValueError, KeyError, BadZipFile) as exc:
+        if receipt:
+            raise OSError(f"PCB 已存在于 {receipt['folder']}，请勿重写。归档失败 · {exc}") from exc
+        raise
+    return result

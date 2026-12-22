@@ -1,0 +1,115 @@
+// Only used by the approved fresh-board path. Input data never becomes code.
+const a = __CLI__.args;
+const D = eda.pcb_Document, C = eda.pcb_PrimitiveComponent, A = eda.pcb_PrimitiveAttribute;
+const P = eda.pcb_PrimitivePolyline, L = eda.pcb_PrimitiveLine, V = eda.pcb_PrimitiveVia;
+function check(v, reason) { if (!v) throw Error(reason); }
+const id = v => v.getState_PrimitiveId();
+const mil = um => um / 25.4;
+
+async function components() {
+  const file = await eda.pcb_ManufactureData.getNetlistFile("board.enet","JLCEDA");
+  const raw = JSON.parse(await file.text());
+  const pins = Object.values(raw.components).map(({props:p, pinInfoMap:m}) => ({
+    ref:p.Designator, uid:p["Unique ID"], code:p["Supplier Part"], footprint:p.Footprint,
+    pins:Object.entries(m).map(([n,v]) => [n,v.net])
+  }));
+  const items = (await C.getAll()).map(c => ({
+    ref:c.getState_Designator(), id:id(c), uid:c.getState_UniqueId(),
+    footprint:c.getState_Footprint().uuid, x:c.getState_X(), y:c.getState_Y(),
+    angle:c.getState_Rotation(), layer:c.getState_Layer(), locked:c.getState_PrimitiveLock(),
+    pads:c.getState_Pads().map(p => [p.padNumber,p.net,p.primitiveId])
+  }));
+  return {pins,items};
+}
+
+async function emptyCopper() {
+  check(!(await P.getAll(undefined,11)).length && !(await L.getAll()).length &&
+        !(await V.getAll()).length && !(await eda.pcb_PrimitiveRegion.getAll()).length,
+        "existing board geometry");
+}
+
+async function run() {
+  check(await eda.dmt_Project.waitForReady(undefined,40000), "project not ready");
+  const boards = await eda.dmt_Board.getAllBoardsInfo();
+  check(boards.length === 1 && boards[0].pcb?.uuid === a.pcb &&
+        boards[0].schematic.page.length === 1 && boards[0].schematic.page[0].uuid === a.page,
+        "board identity");
+  const editor = eda.dmt_EditorControl, tab = await editor.openDocument(a.pcb);
+  check(tab && await editor.waitForDocumentReady(tab) && await editor.activateDocument(tab), "open PCB");
+  if (a.op === "import") {
+    check(!(await C.getAll()).length, "existing components");
+    await emptyCopper();
+    check(await D.importChanges(undefined,true), "import");
+    check(await D.save(), "import save");
+    return await components();
+  }
+  if (a.op === "place") {
+    await emptyCopper();
+    const items = await C.getAll();
+    const byId = new Map(items.map(c => [id(c),c]));
+    const labels = (await A.getAll()).filter(v => v.getState_Key() === "Designator");
+    const byOwner = new Map(labels.map(v => [v.getState_ParentPrimitiveId(),v]));
+    check(items.length === a.points.length && byOwner.size === items.length &&
+          labels.length === items.length, "component count");
+    for (const [k,ref] of a.points) {
+      const c = byId.get(k), v = byOwner.get(k);
+      check(c && c.getState_Designator() === ref && !c.getState_PrimitiveLock() &&
+            c.getState_Layer() === 1 && c.getState_Rotation() === 0 && v &&
+            !v.getState_PrimitiveLock() && v.getState_Value() === ref && v.getState_ValueVisible(),
+            "component changed " + ref);
+    }
+    const [l,b,r,t] = a.board.map(mil);
+    const path = eda.pcb_MathPolygon.createPolygon([l,b,"L",r,b,r,t,l,t,l,b]);
+    const outline = await P.create("",11,path,4,false);
+    check(outline,"outline");
+    for (const [k,ref,x,y,sx,sy] of a.points) {
+      check(await C.modify(k,{x:mil(x),y:mil(y)}), "move " + ref);
+      check(await A.modify(id(byOwner.get(k)),{x:mil(sx),y:mil(sy),rotation:0,fontSize:30,lineWidth:5}),
+            "label " + ref);
+    }
+    check(await D.save(),"placement save");
+    return {outline:id(outline)};
+  }
+  if (a.op === "lines" || a.op === "vias") {
+    const ids = [];
+    for (const [net,...v] of a.rows) {
+      let item;
+      if (a.op === "lines") {
+        const [side,w,x,y,u,z] = v;
+        item = await L.create(net,side,mil(x),mil(y),mil(u),mil(z),mil(w),false);
+      } else {
+        const [x,y,diameter,drill] = v;
+        item = await V.create(net,mil(x),mil(y),mil(drill),mil(diameter));
+      }
+      check(item,a.op+" "+ids.length);
+      ids.push(id(item));
+    }
+    check(await D.save(),"copper save");
+    return {ids};
+  }
+  if (a.op === "read") {
+    const border = (await P.getAll(undefined,11)).map(p => [id(p),p.getState_Polygon().getSource()]);
+    const lines = (await L.getAll()).map(l => [id(l),l.getState_Net(),l.getState_Layer(),
+      l.getState_LineWidth(),l.getState_StartX(),l.getState_StartY(),l.getState_EndX(),l.getState_EndY()]);
+    const vias = (await V.getAll()).map(v => [id(v),v.getState_Net(),v.getState_X(),v.getState_Y(),
+      v.getState_Diameter(),v.getState_HoleDiameter()]);
+    const ratlines = (await D.getRatlines()).total;
+    const drc = await eda.pcb_Drc.checkDetailed({includeGroups:true});
+    return {...await components(),border,lines,vias,ratlines,drc};
+  }
+  if (a.op === "gerber") {
+    const file = await eda.pcb_ManufactureData.getGerberFile("Gerber");
+    check(file && file.size > 0 && file.size <= 5500000, "Gerber size");
+    const raw = new Uint8Array(await file.arrayBuffer());
+    const table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let data = "";
+    for (let i=0; i<raw.length; i+=3) {
+      const n = (raw[i]<<16) | (raw[i+1]<<8) | raw[i+2];
+      data += table[n>>18] + table[n>>12&63] + (i+1<raw.length ? table[n>>6&63] : "=")
+              + (i+2<raw.length ? table[n&63] : "=");
+    }
+    return {size:file.size,data};
+  }
+  throw Error("unknown board operation");
+}
+try { return await run(); } catch (e) { return {failure:String(e)}; }

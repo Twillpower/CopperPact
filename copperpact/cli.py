@@ -22,7 +22,7 @@ class Once(argparse.Action):
 
 def parser():
     root = argparse.ArgumentParser(prog="copperpact", allow_abbrev=False,
-                                   description="CopperPact 铜契 · 硬件需求和模块方案分析，不写工程")
+                                   description="CopperPact 铜契 · 需求、原理图与 PCB 评审，写入须单独确认")
     root.add_argument("--version", action="version", version=f"CopperPact {__version__}")
     commands = root.add_subparsers(dest="command", required=True)
 
@@ -67,6 +67,15 @@ def parser():
     electrical.add_argument("file")
     electrical.add_argument("--design", required=True, action=Once)
     electrical.add_argument("--drawing", action=Once, help="复核已关闭的原生多页工程及其网表")
+    board = command("board", "从已核验原理图规划双层板，确认后生成制造评审包")
+    board.add_argument("folder", help="已保存重开的原理图目录")
+    board.add_argument("profile", help="板框、机械限制与布线工艺 JSON")
+    board.add_argument("--native", action="store_true", help="批准后在真实 EDA 新副本写入、重开和导出")
+    board.add_argument("--approve", action=Once, help="预览的完整单次确认码")
+    board.add_argument("--recover", action=Once, help="已保存并重开过的 PCB 副本，只读重核和导出")
+    audit = command("board-audit", "按独立保存的摘要只读复核评审包和光绘文件")
+    audit.add_argument("file")
+    audit.add_argument("--sha256", action=Once, required=True)
     pcb = command("pcb-place", "离线初排 PCB 顶层器件或核对读回的原点坐标")
     pcb.add_argument("file")
     pcb.add_argument("--observed", action=Once, help="含输入摘要、单位和原点坐标的独立读回")
@@ -309,6 +318,13 @@ def main(argv=None):
         elif args.command == "electrical":
             from .electrical import assess
             result = assess(read_request(args.file)[0], read_request(args.design)[0], args.drawing)
+        elif args.command == "board-audit":
+            from .board_flow import audit_package
+            result = audit_package(args.file, args.sha256)
+        elif args.command == "board":
+            from .board_flow import execute
+            result = execute(args.folder, read_request(args.profile)[0], args.approve,
+                             native=args.native, recover=args.recover)
         elif args.command == "pcb-place":
             result = _placement(args)
         elif args.command == "pcb-refine":

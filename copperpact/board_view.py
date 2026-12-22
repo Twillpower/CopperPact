@@ -1,0 +1,165 @@
+"""Self-contained, top-view SVG of a two-layer review candidate."""
+from collections import defaultdict
+from html import escape
+from math import floor, log10
+from unicodedata import east_asian_width
+
+from .board_cam import _validate
+
+
+_INK, _PAPER, _BOARD = "#122f37", "#f4f7f6", "#103537"
+_TRACK = {1: "#ff7959", 2: "#50b6ff"}
+_PAD, _VIA, _BODY = "#ffcf67", "#79ead4", "#d3e9df"
+
+
+def _text(value):
+    if not value.isprintable():
+        raise ValueError("图面标注含控制字符")
+    return escape(value)
+
+
+def _position(box, length, pads, scale, board, obstacles):
+    """Try free space around the part before reducing the in-body label size."""
+    l, b, r, t = box
+    # Reserve outer labels immediately so that later ones cannot overwrite them.
+    dx, dy = (length+0.4)*10/scale, 13/scale
+    x, y = (l+r)/2, (b+t)/2
+    gap = 4/scale
+    for a, c in ((x, t+dy+gap), (x, b-dy-gap), (l-dx-gap, y), (r+dx+gap, y)):
+        if dx <= a <= board[2]-dx and dy <= c <= board[3]-dy and not any(
+                u < a+dx and a-dx < s and v < c+dy and c-dy < z for u, v, s, z in obstacles):
+            obstacles.append((a-dx, c-dy, a+dx, c+dy))
+            return a, c, 20, False, False
+    best = None
+    for vertical in (False, True):
+        width, height = (1.2, length) if vertical else (length, 1.2)
+        size = min(21 / scale, .88 * (r-l) / width, .88 * (t-b) / height)
+        for factor in (1, .75, .55):
+            font = size * factor
+            dx, dy = font * width / 2, font * height / 2
+            for x in ((l+r)/2, l+dx*1.05, r-dx*1.05):
+                for y in ((b+t)/2, t-dy*1.05, b+dy*1.05):
+                    touched = sum(a < x+dx and x-dx < c and d < y+dy and y-dy < e
+                                  for a, d, c, e in pads)
+                    rank = (-touched, font, not vertical, -abs(x-(l+r)/2)-abs(y-(b+t)/2))
+                    if best is None or rank > best[0]:
+                        best = (rank, x, y, font * scale, vertical)
+    return (*best[1:], True)
+
+
+def _label(x, y, size, text, *, anchor="middle", angle=0, color=_INK, bold=False):
+    return (f'<text transform="translate({x:.5f} {y:.5f}) rotate({angle})"'
+            f' y="{size*.34:g}" font-size="{size:g}" text-anchor="{anchor}" fill="{color}"'
+            f' font-weight="{600 if bold else 400}">{_text(text)}</text>')
+
+
+def svg(board):
+    """Use one physical coordinate system for both layers; text stays upright in screen space."""
+    _validate(board)
+    _, _, w, h = board["board"]
+    parts, pads, vias = board["parts"], board["pads"], board["vias"]
+    scale = min(1072/w, 1260/h)
+    left = (1280 - w*scale) / 2
+    top = 128
+    bottom = top + h*scale
+    height = round(bottom + 132)
+    rows = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 {height}"'
+        f' width="1280" height="{height}" role="img"'
+        ' font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">',
+        '<title>双层 PCB 评审图</title>',
+        '<desc>从顶面观察。左下为原点，底层无镜像。仅供核对布局和走线。</desc>',
+        f'<rect width="1280" height="{height}" fill="{_PAPER}"/>',
+        _label(56, 42, 28, "双层 PCB 评审图", anchor="start", bold=True),
+        _label(1224, 42, 19, f"{len(parts)} 个器件    ·    {len(pads)} 个焊盘    ·    {len(vias)} 个过孔",
+               anchor="end"),
+        '<path d="M56 96 H1224" stroke="#bbcdc9"/>',
+        _label(56, 75, 16, "顶视图    ·    左下角为原点    ·    底层未镜像", anchor="start", color="#486666"),
+        _label(1224, 75, 16, "离线预览    ·    待复核", anchor="end", color="#486666"),
+    ]
+    # The dimensions, track widths, pad sizes and holes are all drawn in whole
+    # micrometres. The sole Y inversion maps the board origin to the lower left.
+    rows.append(f'<g transform="translate({left:.6f} {bottom:.6f}) scale({scale:.12g} {-scale:.12g})">')
+    rows.append(f'<rect width="{w}" height="{h}" fill="{_BOARD}"/>')
+    base = 10 ** max(0, floor(log10(72/scale)))
+    pitch = next(base*n for n in (1, 2, 5, 10) if base*n*scale >= 72)
+    rows.append(f'<g stroke="#244949" stroke-width="{1/scale:g}">')
+    rows.extend(f'<path d="M{x} 0 V{h}"/>' for x in range(pitch, w, pitch))
+    rows.extend(f'<path d="M0 {y} H{w}"/>' for y in range(pitch, h, pitch))
+    rows.append("</g>")
+    obstacles = []
+    for side in (2, 1):
+        rows.append(f'<g data-layer="{side}" stroke="{_TRACK[side]}" stroke-linecap="round">')
+        for net, layer, thickness, x, y, u, v in board["lines"]:
+            if layer == side:
+                q = thickness/2
+                obstacles.append((min(x,u)-q, min(y,v)-q, max(x,u)+q, max(y,v)+q))
+                rows.append(f'<path d="M{x} {y} L{u} {v}" stroke-width="{thickness}">'
+                            f'<title>{_text(net)} · {thickness} µm</title></path>')
+        rows.append("</g>")
+    occupied = defaultdict(list)
+    for pad in pads:
+        ref, pin = pad["ref"], pad["pin"]
+        x, y = pad["at"]
+        a, b = pad["size"]
+        d = pad["drill"]
+        occupied[ref].append((x-a/2, y-b/2, x+a/2, y+b/2))
+        rows.append(f'<g fill="{_PAD}"><title>{_text(ref)}.{_text(pin)} · {_text(pad["net"] or "NC")}</title>')
+        if d and pad.get("shape", "circle") == "circle":
+            rows.append(f'<circle cx="{x}" cy="{y}" r="{a/2}"/>')
+        else:
+            rows.append(f'<rect x="{x-a/2}" y="{y-b/2}" width="{a}" height="{b}"/>')
+        if d:
+            rows.append(f'<circle cx="{x}" cy="{y}" r="{d/2}" fill="{_PAPER}"/>')
+        rows.append("</g>")
+    for net, x, y, diameter, drill in vias:
+        q = diameter/2
+        obstacles.append((x-q, y-q, x+q, y+q))
+        rows.append(f'<circle cx="{x}" cy="{y}" r="{diameter/2}" fill="{_VIA}">'
+                    f'<title>{_text(net)} · Ø {drill} µm</title></circle>')
+        rows.append(f'<circle cx="{x}" cy="{y}" r="{drill/2}" fill="{_PAPER}"/>')
+    for part in parts:
+        box, ref = part.get("box"), part["ref"]
+        if (type(box) is not list or len(box) != 4 or any(type(i) is not int for i in box)
+                or not (0 <= box[0] < box[2] <= w and 0 <= box[1] < box[3] <= h)):
+            raise ValueError("器件外廓无效 " + ref)
+        l, b, r, t = box
+        obstacles.append(box)
+        rows.append(f'<rect x="{l}" y="{b}" width="{r-l}" height="{t-b}" fill="none"'
+                    f' stroke="{_BODY}" stroke-width="{1.5/scale:g}">'
+                    f'<title>{_text(ref)} · {_text(part["mpn"])}</title></rect>')
+    rows.append("</g>")
+    for part in parts:
+        ref = part["ref"]
+        length = sum(1.1 if east_asian_width(c) in "WF" else .78 for c in ref)
+        x, y, font, rotate, inside = _position(
+            part["box"], length, occupied[ref], scale, board["board"], obstacles)
+        px, py = left+x*scale, bottom-y*scale
+        if inside:
+            size = font * length
+            a, b = (font*1.2, size) if rotate else (size, font*1.2)
+            rows.append(f'<rect x="{px-a/2}" y="{py-b/2}" width="{a}" height="{b}"'
+                        f' fill="{_BOARD}" opacity=".85"/>')
+        rows.append(_label(px, py, font, ref, angle=-90 if rotate else 0, color="#fff", bold=True))
+    edge = bottom+24
+    right = 1280-left
+    rows.extend([
+        f'<path d="M{left} {edge-6} v12 m0 -6 H{right} m0 -6 v12 '
+        f'M{left-30} {top} h12 m-6 0 V{bottom} m-6 0 h12" fill="none" stroke="#5e7978"/>',
+        _label(640, edge+20, 16, f"{w/1000:.8g} mm"),
+        _label(left-46, (top+bottom)/2, 16, f"{h/1000:.8g} mm", angle=-90),
+    ])
+    for i, (color, name) in enumerate(((_TRACK[1], "顶层走线"), (_TRACK[2], "底层走线"),
+                                       (_PAD, "焊盘"), (_VIA, "过孔"), (_BODY, "器件外框"))):
+        x, y = 130 + 230*i, height-39
+        rows.append(f'<rect x="{x}" y="{y-12}" width="38" height="24" rx="4" fill="{_BOARD}"/>')
+        if i < 2:
+            rows.append(f'<path d="M{x+7} {y} h24" stroke="{color}" stroke-width="5" stroke-linecap="round"/>')
+        elif i == 3:
+            rows.append(f'<circle cx="{x+19}" cy="{y}" r="6" fill="{_PAPER}" stroke="{color}" stroke-width="4"/>')
+        else:
+            rows.append(f'<rect x="{x+9}" y="{y-6}" width="20" height="12" stroke="{color}"'
+                        f' fill="{color if i == 2 else "none"}" stroke-width="2"/>')
+        rows.append(_label(x+50, y, 18, name, anchor="start", bold=True))
+    rows.append("</svg>")
+    return "\n".join(rows)

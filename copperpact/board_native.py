@@ -1,0 +1,494 @@
+"""Authorized LCEDA PCB write to a new copy and verification after reopening."""
+
+from base64 import b64decode
+from collections import Counter, defaultdict
+from hashlib import sha256
+from importlib.resources import as_file, files
+from io import BytesIO
+import json
+from pathlib import PurePosixPath
+import re
+from zipfile import BadZipFile, ZipFile
+
+from .contract import decode, digest
+from .drawing import store
+from .library import EdaError, require
+from .pcb_check import compare_pads
+from .revision import snapshot as sheet_snapshot
+from .workspace import clone, files_of, fingerprint, run_folder
+
+
+_GROUPS = {"Clearance Error", "Clearance Error in the same footprint", "Physical Error",
+           "Differential Pair Error", "Connection Error", "Netlist Error",
+           "Panel Interference", "Creepage Error"}
+
+
+def _invoke(project, key, op, **payload):
+    project.guard()
+    args = json.dumps(dict(key, op=op, **payload), separators=(",", ":"), allow_nan=False)
+    require(len(args) + args.count('"') < 27000, "PCB 操作超过 CLI 单次容量")
+    with as_file(files("copperpact").joinpath("board_native.js")) as script:
+        result = project.call("invoke", "--session", project.sid, "--timeout", "120000",
+                              "--code-file", script.resolve().as_posix(), "--args", args)
+    require(type(result) is dict and not result.get("failure"),
+            "PCB " + op + " · " + str(result.get("failure") if type(result) is dict else "缺少回执"))
+    return result
+
+
+def _records(raw):
+    active = None
+    for line in raw.decode("utf-8-sig").split("\n"):
+        if not line.strip():
+            continue
+        head, sep, data = line.strip().partition("||")
+        require(sep, "原生工程记录不完整")
+        h = decode(head)
+        kind = h["type"]
+        data = data.removesuffix("|")
+        if kind == "DOCHEAD":
+            doc = decode(data)
+            active = (doc["docType"], doc["uuid"])
+            yield active, kind, None, doc
+        elif active and active[0] in ("PCB", "FOOTPRINT"):
+            yield active, kind, h["id"], decode(data) if data else None
+
+
+def _document(contents, suffix):
+    found = [data for name, data in contents.items() if name.endswith(suffix)]
+    require(len(found) == 1, "需要唯一的原生文件 " + suffix)
+    return found[0]
+
+
+def _source(folder, expected, board):
+    """Bind to a verified, unopened PCB and the same schematic pin ledger."""
+    job, obs, _, sha = sheet_snapshot(folder)
+    require(sha == expected, "原理图源工程已变更")
+    snapshot = files_of(folder)
+    profile = decode(snapshot["Circuit.eprj3"].decode("utf-8-sig"))["profile"]
+    require(all(len(profile[k]) == 1 for k in ("boards", "schematics", "sheets", "pcbs")),
+            "仅支持单板单页")
+    page = next(iter(profile["sheets"]))
+    pcb, entry = next(iter(profile["pcbs"].items()))
+    records = list(_records(_document(snapshot, ".epcb2")))
+    require([k for _, k, _, _ in records] == ["DOCHEAD", "META"] and
+            all(d == ("PCB", pcb) for d, *_ in records) and
+            records[1][3]["board"] == entry["board"] == next(iter(profile["boards"])),
+            "仅允许从空白且身份相符的 PCB 开始")
+
+    require(obs["page"] == page and obs["input_sha256"] == digest(job) and
+            obs["project_id"] == job["project_id"], "原理图与工程身份不一致")
+    source = dict(source_sha256=expected, parts=[])
+    components = []
+    parts = {p["ref"]: p for p in board["parts"]}
+    require(len(parts) == len(board["parts"]) == len(obs["parts"]) and board["unit"] == "um",
+            "PCB 器件数或单位错误")
+    for row in obs["parts"]:
+        ref = row["ref"]
+        p = parts.get(ref)
+        require(p and p["rotation"] == 0 and p["footprint"] == row["footprint"], "封装变化 " + ref)
+        source["parts"].append(dict(ref=ref, code=row["code"], uid=row["uid"],
+                                    footprint=row["local_footprint"],
+                                    pins=[[str(i), n] for i, n in enumerate(row["pins"], 1)]))
+        pairs = [[q["pin"], q["net"]] for q in board["pads"] if q["ref"] == ref]
+        components.append(dict(ref=ref, code=p["code"], uid=p["uid"],
+                               footprint=row["local_footprint"], pads=pairs, pins=pairs))
+    planned = dict(source_sha256=expected, components=components)
+    require(compare_pads(source, planned)["consistent"] and
+            len(board["pads"]) == sum(len(c["pads"]) for c in components), "PCB 与原理图端点不一致")
+    _pads(_document(snapshot, ".esch2"), board, source)
+    _placement(board, parts)
+    return dict(page=page, pcb=pcb), source, snapshot
+
+
+def _pads(raw, board, source, items=None):
+    """Compare actual saved geometry to the board, not the coarser SDK pad positions."""
+    shapes = defaultdict(dict)
+    for (doc, uuid), kind, pid, body in _records(raw):
+        if doc == "FOOTPRINT" and kind == "PAD":
+            require(body and body["num"] not in shapes[uuid], "焊盘重复或已删除")
+            shapes[uuid][body["num"]] = (pid, body)
+    locations = {p["ref"]: p["at"] for p in board["parts"]}
+    planned = {(q["ref"], q["pin"]): q for q in board["pads"]}
+    for p in source["parts"]:
+        ref, footprint = p["ref"], p["footprint"]
+        pads = shapes[footprint]
+        require(set(pads) == {k for k, _ in p["pins"]}, "项目内封装脚号不符 " + ref)
+        if items is not None:
+            require({n: uid for n, _, uid in items[ref]["pads"]} ==
+                    {n: row[0] for n, row in pads.items()}, "焊盘身份不符 " + ref)
+        for pin, (_, g) in pads.items():
+            q = planned[ref, pin]
+            pad = g["defaultPad"]
+            hole = g["hole"] or {}
+            x, y = locations[ref]
+            # Physical offsets in LCEDA are already expressed on the board axes.
+            at = [x + _um(g["centerX"]), y + _um(g["centerY"])]
+            size = [round(pad[k]*25.4) for k in ("width", "height")]
+            if g["padAngle"] % 180:
+                size.reverse()
+            drill = round(hole.get("width", 0)*25.4)
+            shape = q.get("shape", "circle" if drill else "rect")
+            require(_um(g["padOffsetX"]) == _um(g["padOffsetY"]) == 0 and
+                    g["padAngle"] % 90 == 0 and not g["specialPad"] and
+                    g["layerId"] == (12 if drill else 1) and
+                    (not drill or g["plated"] and hole["holeType"] == "ROUND"
+                     and hole["width"] == hole["height"]) and
+                    (shape == "rect" and pad["padType"] == "RECT" and not pad.get("radius")
+                     or shape == "circle" and pad["padType"] == "ELLIPSE" and size[0] == size[1])
+                    and (at, size, drill) == (q["at"], q["size"], q["drill"]),
+                    "封装几何不符 " + ref + "." + pin)
+
+
+def _components(source, observed, board=None):
+    items = {c["ref"]: c for c in observed["items"]}
+    require(len(items) == len(observed["items"]) == len(observed["pins"]) ==
+            len({c["id"] for c in items.values()}) == len(source["parts"]), "器件遗漏或重复")
+    positions = {p["ref"]: p["at"] for p in board["parts"]} if board else None
+    ledger = []
+    for p in observed["pins"]:
+        ref = p["ref"]
+        c = items.get(ref)
+        require(c and c["uid"] == p["uid"] and c["footprint"] == p["footprint"] and
+                c["angle"] == 0 and c["layer"] == 1 and c["locked"] is False,
+                "原生器件不符或已锁定 " + ref)
+        if positions:
+            require([_um(c["x"]), _um(c["y"])] == positions[ref], "器件位置不符 " + ref)
+        ledger.append(dict(p, pins=[[n, None if net == "" else net] for n, net in p["pins"]],
+                           pads=[[n, None if net == "" else net] for n, net, _ in c["pads"]]))
+    actual = dict(components=ledger, source_sha256=source["source_sha256"])
+    check = compare_pads(source, actual)
+    require(check["consistent"], "原生器件或焊盘网表不符 " + str(check["checks"])[:220])
+    return items
+
+
+def _um(v):
+    require(type(v) in (int, float) and abs(v) < 1000000, "原生 mil 坐标无效")
+    return round(v*25.4)
+
+
+def _placement(board, items):
+    points = []
+    for p in board["parts"]:
+        ref = p["ref"]
+        l, _, r, t = p["box"]
+        # Reserve a horizontal label centred over the part. Actual glyphs require review.
+        sx, sy = (l+r)//2 - 330*len(ref), t+250
+        require(0 < sx and sx+660*len(ref) < board["board"][2] and sy+762 < board["board"][3],
+                "位号空间不足 " + ref)
+        points.append([items[ref].get("id"), ref, *p["at"], sx, sy])
+    return points
+
+
+def _coverage(lines):
+    """Group by supporting line and merge only adjacent intervals on the same layer/net."""
+    spans = defaultdict(list)
+    for net, side, width, x, y, u, v in lines:
+        require((x, y) != (u, v) and side in (1, 2) and width > 0, "无效的原生铜线")
+        if x == u:
+            axis, offset, endpoints = "v", x, (y, v)
+        else:
+            require(y == v or abs(x-u) == abs(y-v), "斜线不符")
+            slope = (y-v)//(x-u)
+            axis, offset, endpoints = slope, y-slope*x, (x, u)
+        spans[net, side, width, axis, offset].append(sorted(endpoints))
+    result = {}
+    for key, pairs in spans.items():
+        merged = result[key] = []
+        for lo, hi in sorted(pairs):
+            require(not merged or merged[-1][1] <= lo, "原生走线重复覆盖")
+            if merged and merged[-1][1] == lo:
+                merged[-1][1] = hi
+            else:
+                merged.append([lo, hi])
+    return result
+
+
+def _outline(path, board):
+    require(len(path) == 11 and path[2] == "L", "板框路径不完整")
+    coords = [_um(v) for v in path[:2]+path[3:]]
+    points = list(zip(coords[::2], coords[1::2]))
+    w, h = board["board"][2:]
+    require(points[0] == points[-1] and set(points) == {(0, 0), (w, 0), (w, h), (0, h)}
+            and all((x == u) != (y == v) for (x, y), (u, v) in zip(points, points[1:])),
+            "原生板框不符")
+
+
+def _archive(raw, pcb, board, source, items, readback, outline):
+    """Check persisted copper independently of API rounding of via diameters."""
+    _pads(raw, board, source, items)
+    indexed = defaultdict(dict)
+    permitted = {"COMPONENT", "CANVAS", "NET", "PAD_NET", "META", "LAYER_PHYS", "ACTIVE_LAYER",
+                 "SILK_OPTS", "POLY", "PRIMITIVE", "LAYER", "RULE_TEMPLATE", "RULE", "PREFERENCE",
+                 "PANELIZE", "D3_ATTRIBUTE", "ATTR", "LINE", "VIA"}
+    docs = []
+    # The editor retires the unnamed placeholder and its selector on import.
+    # A named net, a live selector or a partial pair cannot use this exception.
+    blank = {("NET", '["NET",""]'), ("RULE_SELECTOR", '["RULE_SELECTOR",["NET",""]]')}
+    retired = set()
+    for (doc, uid), k, pid, data in _records(raw):
+        if doc != "PCB":
+            continue
+        if k == "DOCHEAD":
+            docs.append(uid)
+        elif (k, pid) in blank:
+            require(data is None and (k, pid) not in retired, "空网删除记录异常")
+            retired.add((k, pid))
+        elif k == "LINE" and data is None:
+            # Replacement by the editor can leave a tombstone in the archive.
+            indexed[k].pop(pid, None)
+        else:
+            require(k in permitted and data and pid not in indexed[k], "板内出现未核验对象 " + k)
+            indexed[k][pid] = data
+    require(not retired or retired == blank, "空网及其规则删除记录不成对")
+    if indexed["NET"] or retired:
+        expected_nets = {q["net"] for q in board["pads"] if q.get("net")}
+        require(set(indexed["NET"]) == {json.dumps(["NET", n], ensure_ascii=False, separators=(",", ":"))
+                                        for n in expected_nets}, "存档网络集合不符")
+    require(docs == [pcb] and set(indexed["COMPONENT"]) == {p["id"] for p in items.values()}
+            and indexed["RULE"] and not any(p["on"] for p in indexed["PANELIZE"].values()),
+            "PCB 存档对象或规则不符")
+    for part in board["parts"]:
+        actual = indexed["COMPONENT"][items[part["ref"]]["id"]]
+        require(actual["locked"] is False and actual["layerId"] == 1 and actual["angle"] == 0
+                and actual["attrs"]["Unique ID"] == items[part["ref"]]["uid"] and
+                [_um(actual["x"]), _um(actual["y"])] == part["at"], "原生存档器件变化 " + part["ref"])
+    layers = {p["layerId"] for p in indexed["LAYER"].values() if p["use"]}
+    require({1, 2, 11} <= layers and not (layers & set(range(15, 47))), "非双面 PCB")
+    require(set(indexed["POLY"]) == {outline} and len(readback["border"]) == 1
+            and readback["border"][0][0] == outline, "板框标识不符")
+    border = indexed["POLY"][outline]
+    require(border["layerId"] == 11 and border["locked"] is False and border["width"] == 4,
+            "板框层或线宽不符")
+    _outline(border["path"], board)
+    _outline(readback["border"][0][1], board)
+
+    lines = []
+    for p in indexed["LINE"].values():
+        require(p["locked"] is False, "原生线段已锁定")
+        lines.append([p["netName"], p["layerId"], *(_um(p[k]) for k in
+                      ("width", "startX", "startY", "endX", "endY"))])
+    expected = _coverage(board["lines"])
+    require(_coverage(lines) == expected and _coverage(
+        [[n, layer, *map(_um, coords)] for _, n, layer, *coords in readback["lines"]]) == expected,
+        "原生线宽、网络、层或线段覆盖不一致")
+
+    vias = []
+    observed = {uid: row for uid, *row in readback["vias"]}
+    require(len(observed) == len(readback["vias"]) and observed.keys() == indexed["VIA"].keys(),
+            "原生过孔身份不符")
+    for uid, p in indexed["VIA"].items():
+        native = [p[k] for k in ("centerX", "centerY", "viaDiameter", "holeDiameter")]
+        net, *values = observed[uid]
+        # The API reports diameter and drill to 0.1 mil. The file retains 0.0001 mil.
+        require(p["locked"] is False and p["viaType"] == "NORMAL" and p["netName"] == net
+                and len(values) == 4 and all(abs(a-b) <= 0.051 for a, b in zip(values, native)),
+                "原生过孔回读不符")
+        vias.append([net, *map(_um, native)])
+    require(sorted(vias) == sorted(board["vias"]), "原生过孔位置、网络或尺寸不符")
+    return digest(indexed["RULE"])
+
+
+def _check_rules(readback):
+    drc = readback["drc"]
+    groups = drc["groups"]
+    require(len(groups) == len(_GROUPS) and {g["name"] for g in groups} == _GROUPS and
+            drc["state"] == "passed" and drc["violations"] == [] and all(
+                type(n) is int and n == 0 for n in (drc["totalCount"], drc["failedItems"],
+                readback["ratlines"], *(g["count"] for g in groups))),
+            "重开检查未通过，请核对飞线、原生 DRC 明细和规则组")
+
+
+def _drills(raw):
+    """Read the guarded decimal, metric plated-through drill subset of the native export."""
+    rows = raw.decode("ascii").strip().splitlines()
+    require(rows[0] == ";TYPE=PLATED" and "METRIC,LZ,0000.00000" in rows and
+            rows[-1] == "M30" and "G90" in rows, "原生钻孔类型、单位或坐标格式不符")
+    tools, tool, holes = {}, None, Counter()
+    for row in rows:
+        match = re.fullmatch(r"T(\d+)C(\d+\.\d+)", row)
+        if match:
+            require(match[1] not in tools, "钻孔刀具重复")
+            tools[match[1]] = round(float(match[2])*1000)
+        elif re.fullmatch(r"T\d+", row):
+            tool = tools[row[1:]]
+        elif row and not row.startswith(";") and row not in ("M48", "METRIC,LZ,0000.00000", "%",
+                                                             "G05", "G90", "M30"):
+            match = re.fullmatch(r"X(\d+\.\d+)Y(\d+\.\d+)", row)
+            require(match and tool, "原生钻孔坐标不符")
+            holes[round(float(match[1])*1000), round(float(match[2])*1000), tool] += 1
+    return holes
+
+
+def _gerber(result, board):
+    data = b64decode(result["data"], validate=True)
+    require(len(data) == result["size"] <= 5500000, "Gerber 文件长度不符")
+    return check_gerber(data, board)
+
+
+def check_gerber(data, board):
+    require(0 < len(data) <= 5500000, "Gerber 文件长度不符")
+    with ZipFile(BytesIO(data)) as z:
+        names = {n.upper() for n in z.namelist()}
+        require(len(names) == len(z.infolist()) <= 64 and all(
+            n == PurePosixPath(n).name and "\\" not in n and ":" not in n and n not in (".", "..")
+            for n in names) and sum(i.file_size for i in z.infolist()) <= 64000000 and not z.testzip(),
+            "原生 Gerber 压缩包不完整")
+        required = {".GKO", ".GTL", ".GTS"}
+        if any(p["drill"] for p in board["pads"]) or board["vias"] or any(
+                s[1] == 2 for s in board["lines"]):
+            required.add(".GBL")
+        if any(p["drill"] for p in board["pads"]):
+            required.add(".GBS")
+        if any(not p["drill"] for p in board["pads"]):
+            required.add(".GTP")
+        for suffix in required:
+            members = [n for n in z.namelist() if n.upper().endswith(suffix)]
+            require(len(members) == 1, "原生光绘层缺失或重复 " + suffix)
+            member = members[0]
+            content = z.read(member)
+            require(b"%MOMM*%" in content and b"%FSLAX45Y45*%" in content and
+                    content.strip().endswith(b"M02*"), "原生光绘层不完整 " + suffix)
+            if suffix == ".GKO":
+                rows = re.findall(rb"G01X(\d+)Y(\d+)D0([12])\*", content)
+                w, h = board["board"][2:]
+                require(len(rows) == 5 and [r[2] for r in rows] == [b"2"]+[b"1"]*4 and
+                        {(round(int(x)/100), round(int(y)/100)) for x, y, _ in rows}
+                        == {(0, 0), (w, 0), (0, h), (w, h)} and rows[0][:2] == rows[-1][:2],
+                        "原生光绘板框尺寸不符")
+        holes = Counter((*p["at"], p["drill"]) for p in board["pads"] if p["drill"])
+        holes.update((x, y, d) for _, x, y, _, d in board["vias"])
+        require({n for n in names if n.endswith(".DRL")} ==
+                ({"DRILL_PTH_THROUGH.DRL"} if holes else set()), "钻孔层清单与预期不符")
+        if holes:
+            require(_drills(z.read("Drill_PTH_Through.DRL")) == holes, "原生光绘钻孔位置或孔径不符")
+    return data
+
+
+def _unchanged(folder, expected, snapshot, target):
+    require(fingerprint(folder) == expected, "原件发生变化")
+    now = files_of(target)
+    require(now.keys() == snapshot.keys() and all(
+        now[name] == value for name, value in snapshot.items() if not name.endswith((".epcb2", ".eprj3"))),
+        "原理图或其他文件被改动")
+    # A PCB save can update its own index entry. Other document identities,
+    # versions and project settings must stay exactly as in the approved source.
+    def protected(fileset):
+        index = decode(fileset["Circuit.eprj3"].decode("utf-8-sig"))
+        pcb, = index["profile"]["pcbs"].values()
+        for field in ("version", "updateTime"):
+            pcb.pop(field, None)
+        return index
+
+    require(protected(now) == protected(snapshot), "原生工程索引发生范围外变化")
+    return _document(now, ".epcb2")
+
+
+def _write(project, key, source, board):
+    with project.opened():
+        imported = _invoke(project, key, "import")
+        store(project.folder, "native-import.json", imported)
+        items = _components(source, imported)
+        points = _placement(board, items)
+        placed = _invoke(project, key, "place", board=board["board"], points=points)
+        store(project.folder, "native-place.json", placed)
+        for op in ("vias", "lines"):
+            # The editor may split tracks as later segments arrive. Compare final
+            # geometry instead of assuming that the receipt count remains stable.
+            for i in range(0, len(board[op]), 100):
+                rows = board[op][i:i+100]
+                receipt = _invoke(project, key, op, rows=rows)
+                store(project.folder, f"native-{op}-{i}.json", receipt)
+                require(len(rows) == len(receipt["ids"]) and all(receipt["ids"]), "铜线或过孔回执不完整")
+    return placed["outline"], {ref: c["id"] for ref, c in items.items()}
+
+
+def preflight(folder, source_sha256, board):
+    """Read a closed blank board and reject incompatible sources before confirmation."""
+    try:
+        _source(folder, source_sha256, board)
+    except (AttributeError, KeyError, TypeError, IndexError, StopIteration) as exc:
+        raise ValueError("未找到可核实的空白 PCB、图页或焊盘") from exc
+
+
+def recovery(folder, source_sha256, board, saved):
+    """Bind a read-only retry to already persisted copper and its first readback."""
+    saved = run_folder(saved)
+    key, source, snapshot = _source(folder, source_sha256, board)
+
+    def read(name):
+        path = saved / ("native-" + name + ".json")
+        require(path.resolve() == path and path.is_file() and path.stat().st_nlink == 1 and
+                path.stat().st_size <= 8000000, "缺少独立的板级证据 " + name)
+        return decode(path.read_text("utf8"))
+
+    expected = fingerprint(saved)
+    require(read("source") == dict(board=board, source=source), "原生恢复来源不符")
+    before = _components(source, read("import"))
+    outline = read("place")["outline"]
+    observed = read("readback")
+    _check_rules(observed)
+    items = _components(source, observed, board)
+    ids = {ref: c["id"] for ref, c in before.items()}
+    require(ids == {ref: c["id"] for ref, c in items.items()}, "恢复前器件身份有变化")
+    raw = _unchanged(folder, source_sha256, snapshot, saved)
+    rules = _archive(raw, key["pcb"], board, source, items, observed, outline)
+    require(fingerprint(saved) == expected, "核验期间待恢复副本发生变化")
+    return dict(folder=saved.name, project_sha256=expected, readback_sha256=digest(observed),
+                ids=ids, outline=outline, rules=rules)
+
+
+def apply(folder, source_sha256, board, *, resume=None):
+    """The caller binds approval to the source and complete preview before calling."""
+    folder = run_folder(folder)
+    key, source, snapshot = _source(folder, source_sha256, board)
+    if resume:
+        saved = run_folder("runs/" + resume["folder"])
+        require(recovery(folder, source_sha256, board, saved) == resume, "恢复预览失效")
+        project = clone(saved, resume["project_sha256"])
+    else:
+        project = clone(folder, source_sha256)
+    target = project.folder
+    try:
+        version = project.check_host()
+        require(version.split(".")[:3] == ["4", "1", "128"], "尚未核验此 PCB 桥接版本")
+        store(target, "native-source.json", dict(source=source, board=board))
+        require(fingerprint(folder) == source_sha256, "原理图发生变化")
+        if resume:
+            require(fingerprint(target) == resume["project_sha256"], "只读副本来源变化")
+            outline, ids = resume["outline"], resume["ids"]
+        else:
+            require(fingerprint(target) == source_sha256, "写入前工程变化")
+            outline, ids = _write(project, key, source, board)
+        raw = _unchanged(folder, source_sha256, snapshot, target)
+        sha = fingerprint(target)
+        with project.opened():
+            readback = _invoke(project, key, "read")
+            store(target, "native-readback.json", readback)
+            _check_rules(readback)
+            items = _components(source, readback, board)
+            require({ref: c["id"] for ref, c in items.items()} == ids, "重开器件身份变化")
+            rules = _archive(raw, key["pcb"], board, source, items, readback, outline)
+            if resume:
+                require(resume["rules"] == rules, "恢复后规则发生变化")
+            exported = _invoke(project, key, "gerber")
+            store(target, "native-export.json", exported)
+            data = _gerber(exported, board)
+        _unchanged(folder, source_sha256, snapshot, target)
+        require(fingerprint(target) == sha, "重开或导出时工程发生变化")
+        with (target/"Gerber.zip").open("xb") as stream:
+            stream.write(data)
+        report = dict(mode="eda", status="review_required", release_allowed=False,
+                      folder=target.as_posix(), project_sha256=sha, board_sha256=digest(board),
+                      source_sha256=source_sha256, gerber_sha256=sha256(data).hexdigest(),
+                      bridge=version, rules_sha256=rules, readback_sha256=digest(readback),
+                      components=len(items), pads=len(board["pads"]), lines=len(readback["lines"]),
+                      vias=len(readback["vias"]), ratlines=readback["ratlines"],
+                      drc_errors=readback["drc"]["totalCount"])
+        if resume:
+            require(fingerprint(saved) == resume["project_sha256"], "原有 PCB 发生变化")
+            report["resumed_sha256"] = resume["project_sha256"]
+        store(target, "native-report.json", report)
+        return report
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError, KeyError,
+            IndexError, BadZipFile) as exc:
+        raise EdaError(f"PCB 副本 {target.name} 已保留，禁止重放 · {exc}") from exc

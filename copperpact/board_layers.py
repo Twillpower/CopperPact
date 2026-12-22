@@ -1,0 +1,165 @@
+"""Read-only geometry comparison for metric 4.5, two-layer LCEDA Gerber exports."""
+
+from collections import Counter
+from decimal import Decimal
+from io import BytesIO
+import re
+from zipfile import BadZipFile, ZipFile
+
+
+_NAMES = {"GTL": "TopLayer", "GBL": "BottomLayer", "GTP": "TopPasteMaskLayer",
+          "GTS": "TopSolderMaskLayer", "GBS": "BottomSolderMaskLayer"}
+
+
+def _check(value, message):
+    if not value:
+        raise ValueError(message)
+
+
+def _round_macro():
+    """Describe the permitted AM construction. Never evaluate macro expressions."""
+    corners = ["$2,$3", "$4,$5", "0-$2,0-$3", "0-$4,0-$5"]
+    # Four equal corner circles joined by four strokes and one filled rectangle.
+    edges = corners + corners[:1]
+    circles = ["1,1,$1," + p for p in corners]
+    strokes = ["20,1,$1," + a + "," + b + ",0" for a, b in zip(edges, edges[1:])]
+    fill = "4,1,4," + ",".join(edges) + ",0"
+    return "%AMRoundRect*" + "*".join([*circles, *strokes, fill]) + "*%"
+
+
+def _aperture(shape, numbers, macro):
+    # Keep decimal micrometres for comparing mask expansions below a whole unit.
+    _check(re.fullmatch(r"-?\d{1,4}(?:\.\d{1,5})?(?:X-?\d{1,4}(?:\.\d{1,5})?){0,4}",
+                        numbers), "光圈尺寸格式无效")
+    values = [Decimal(x)*1000 for x in numbers.split("X")]
+    if shape == "RoundRect":
+        _check(macro and len(values) == 5, "缺少圆角矩形宏或参数")
+        d, x, y, u, v = values
+        _check(d > 0 and x == -u and y == v and x < 0 < y, "圆角矩形方向或尺寸无效")
+        return "rect", 2*u+d, 2*y+d, d/2
+    _check(min(values) > 0 and len(values) == (1 if shape == "C" else 2), "光圈外廓错误")
+    return ("circle" if shape == "C" else "rect", values[0], values[-1], Decimal(0))
+
+
+def _parse(raw, layer):
+    rows = raw.decode("ascii").strip().splitlines()
+    _check(rows and rows[0] == "G04 Layer: " + _NAMES[layer] + "*" and rows[-1] == "M02*",
+           "层标识或结束符错误")
+    tools, flashes, tracks = {}, {}, Counter()
+    header = ["%FSLAX45Y45*%", "%MOMM*%"]
+    active = point = None
+    macro = drawing = pending = False
+    for row in rows[:-1]:
+        if not row or re.fullmatch(r"G04 [^*]*\*", row):
+            continue
+        if header:
+            _check(row == header.pop(0), "仅支持公制 4.5 绝对坐标")
+            continue
+        if not drawing:
+            if row == "G75*":
+                drawing = True
+            elif not macro and row == _round_macro():
+                macro = True
+            else:
+                m = re.fullmatch(r"%ADD([1-9]\d{1,4})(C|R|RoundRect),([^*]+)\*%", row)
+                _check(m and m[1] not in tools, "光圈定义不支持或重复")
+                tools[m[1]] = _aperture(m[2], m[3], macro)
+            continue
+        m = re.fullmatch(r"G54D(\d+)\*", row)
+        if m:
+            _check(m[1] in tools and not pending, "光圈选择错误")
+            active = tools[m[1]]
+            point = None
+            continue
+        m = re.fullmatch(r"G01X(-?\d{1,9})Y(-?\d{1,9})D0([123])\*", row)
+        _check(m and active, "未支持的光绘指令")
+        pos = tuple(round(Decimal(v)/100) for v in (m[1], m[2]))
+        if m[3] == "3":
+            _check(not pending and pos not in flashes, "重复闪孔或缺失画线")
+            flashes[pos] = active
+            point = None
+        elif m[3] == "2":
+            _check(not pending, "不完整的直线")
+            point, pending = pos, True
+        else:
+            _check(active[0] == "circle" and point and point != pos, "直线缺少起点或线宽错误")
+            tracks[round(active[1]), *sorted((point, pos))] += 1
+            point, pending = pos, False
+    _check(drawing and not pending, "未完成光绘数据")
+    return flashes, tracks
+
+
+def _compare(board, layer, raw, differences):
+    flashes, tracks = _parse(raw, layer)
+    side = 2 if layer.startswith("GB") else 1
+    copper = layer in ("GTL", "GBL")
+    mask = layer in ("GTS", "GBS")
+    strokes = Counter()
+    expect = {}
+
+    def add(pos, shape, width, height, owner):
+        _check(tuple(pos) not in expect, "预期焊盘或孔位重复")
+        expect[tuple(pos)] = shape, width, height, owner
+
+    if copper:
+        for _, s, width, x, y, u, v in board["lines"]:
+            if s == side:
+                strokes[width, *sorted(((x, y), (u, v)))] += 1
+        for _, x, y, diameter, _ in board["vias"]:
+            add([x, y], "circle", diameter, diameter, None)
+    for pad in board["pads"]:
+        hole = pad["drill"] > 0
+        if (side == 2 and not hole) or (layer == "GTP" and hole):
+            continue
+        shape = pad.get("shape", "circle" if hole else "rect")
+        add(pad["at"], shape, *pad["size"], pad)
+    _check(strokes == tracks, f"{layer} 走线缺失 {next(iter(strokes-tracks), None)}，"
+                              f"多出 {next(iter(tracks-strokes), None)}")
+    _check(expect.keys() == flashes.keys(), f"{layer} 闪孔位置或数量不符")
+    for center, (shape, width, height, pad) in expect.items():
+        actual, w, h, r = flashes[center]
+        _check(actual == shape, f"{layer} {center} 焊盘形状不符")
+        if not mask:
+            _check(not r and (round(w), round(h)) == (width, height),
+                   f"{layer} {center} 焊盘尺寸不符")
+            continue
+        dx, dy = (w-width)/2, (h-height)/2
+        expected = board["rules"]["mask"]
+        if r or dx != expected or dy != expected:
+            differences.append(dict(layer=layer, ref=pad["ref"], pin=pad["pin"], at_um=list(center),
+                                    expected_um=expected, expansion_um=[float(dx), float(dy)],
+                                    delta_um=[float(dx-expected), float(dy-expected)],
+                                    radius_um=float(r)))
+    return dict(flashes=len(flashes), tracks=tracks.total())
+
+
+def verify_layers(board, raw_zip_bytes):
+    """Check both copper faces, top paste and mask openings. Never authorize manufacture."""
+    _check(board.get("unit") == "um" and type(raw_zip_bytes) is bytes and
+           len(raw_zip_bytes) <= 5500000, "需要微米板级数据及有界的原生 ZIP")
+    required = {"GTL", "GTS"}
+    if any(not p["drill"] for p in board["pads"]):
+        required.add("GTP")
+    if any(p["drill"] for p in board["pads"]):
+        required.update(("GBL", "GBS"))
+    if board["vias"] or any(line[1] == 2 for line in board["lines"]):
+        required.add("GBL")
+    layers, differences = {}, []
+    try:
+        with ZipFile(BytesIO(raw_zip_bytes)) as z:
+            names = z.namelist()
+            _check(0 < len(names) <= 64 and len({n.upper() for n in names}) == len(names)
+                   and sum(i.file_size for i in z.infolist()) <= 64000000, "压缩包清单异常")
+            for name in names:
+                ext = name.rsplit(".", 1)[-1].upper()
+                _check(not any(ch in name for ch in "/\\:") and ext in (
+                    *_NAMES, "GKO", "GTO", "GBO", "GDD", "GDL", "DRL", "JSON", "TXT"),
+                    "存在未审核的附加层或路径")
+                if ext in _NAMES:
+                    _check(ext not in layers, "光绘层重复 " + ext)
+                    layers[ext] = _compare(board, ext, z.read(name), differences)
+            _check(required <= layers.keys(), "缺少原生光绘层 " + ", ".join(sorted(required-layers.keys())))
+    except (BadZipFile, RuntimeError, OSError) as exc:
+        raise ValueError("原生光绘文件无法读取") from exc
+    return dict(status="review_required", release_allowed=False, copper_match=True, paste_match=True,
+                mask_match=not differences, layers=layers, mask_differences=differences)

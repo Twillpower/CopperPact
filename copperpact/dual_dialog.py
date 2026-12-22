@@ -30,6 +30,10 @@ def schema():
 
 
 def recognize(text):
+    # A count of logic inputs and the power pin of their connector are
+    # independent. Keep explicit conversion and rail requests intact.
+    if not re.search("升压|Boost|LDO|稳压", text, re.I):
+        text = re.sub(r"(?:双|两|多|三|3)路\s*(?:数字|逻辑|信号)?输入(?!\s*电源)", "", text)
     return re.search("双路|两路|多路|三路|3路",text) and re.search("电源|升压|Boost|LDO|稳压",text,re.I)
 
 

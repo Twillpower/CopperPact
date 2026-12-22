@@ -204,6 +204,7 @@ class Conversation:
         self.stage = "start"
 
     def revise(self):
+        self.board_request = None
         if getattr(self, "automatic", False):
             self.profile = None
         self.automatic = False
@@ -227,7 +228,8 @@ class Conversation:
         return dict(project=self.project, revision=self.revision, stage=self.stage, history=self.history,
                     model_calls=self.remaining, eda=self.allow_eda, cached=bool(self.reports),
                     profile=config and {k: config[k] for k in ("name", "parameters", "connectors")},
-                    foreground=self.foreground, integrated=self.integrated, release_allowed=False, **view)
+                    foreground=self.foreground, integrated=self.integrated, awaiting_manual=self.hand is not None,
+                    release_allowed=False, **view)
 
     def note(self, text):
         self.history.append(dict(role="assistant", text=text))
@@ -235,13 +237,21 @@ class Conversation:
     def advance(self, body):
         action = body.get("action")
         args = {"reset": (), "configure": ("profile",), "send": ("text", "model"),
-                "lookup": ("approval",), "create": ("approval",)}
+                "lookup": ("approval",), "create": ("approval",),
+                "board": ("profile", "native"), "export": ("approval",)}
         ensure(type(action) is str and action in args, "未知动作")
         fields(body, ("action", "revision", *args[action]))
         ensure(body["revision"] == self.revision, "对话已变化，请重新连接查看最新进度")
         if action == "reset":
             self.reset()
             return
+        if action in ("board", "export"):
+            self._board(body)
+            return
+        if self.board_request or "board" in self.view:
+            self.board_request = None
+            self.view.pop("board", None)
+            self.revision = secrets.token_hex(16)
         if self.stage not in ("failed", "complete"):
             from .power_dialog import recognize
             from .topologies import recognize as switching
@@ -307,6 +317,43 @@ class Conversation:
                 self._plan()
         else:
             self._send(body["text"], body["model"])
+
+    def _board(self, body):
+        from .board_flow import execute
+        from .board_view import svg
+        from .workspace import fingerprint
+        ensure(self.hand is None, "请先核对手改或放弃合并，再规划 PCB")
+        ensure(self.saved and self.stage == "verified" and self.view.get("output") == self.saved["output"],
+               "仅可接续本次已保存重开的核验版")
+        folder = self.saved["folder"]
+        ensure(fingerprint(folder) == self.saved["sha256"], "原理图已变化，请先重新核验")
+        if body["action"] == "board":
+            profile, native = deepcopy(body["profile"]), body["native"]
+            ensure(not native or self.allow_eda, "未授权原生 PCB 写入")
+            self.revision = secrets.token_hex(16)
+            self.board_request = None
+            self.view.pop("board", None)
+            result = execute(folder, profile, native=native)
+            ensure(result["source"]["drawing_sha256"] == self.saved["job_sha256"] and
+                   result["source"]["project_sha256"] == self.saved["sha256"], "板级预览与对话工程不一致")
+            layout = result.pop("board")
+            self.view["board"] = dict(result, image=svg(layout), rules=profile["rules"],
+                                      placements=[[p["ref"], *p["at"]] for p in layout["parts"]],
+                                      nets=len({p["net"] for p in layout["pads"] if p["net"]}),
+                                      lines=len(layout["lines"]), vias=len(layout["vias"]))
+            self.board_request = profile, native, result["approval"]
+            self.note("已规划双层板。请核对板框、工艺和器件方向，再确认本次导出范围。")
+            return
+        ensure(self.board_request and body["approval"] == self.board_request[2], "需要当前板级预览确认")
+        profile, native, approval = self.board_request
+        ensure(not native or self.allow_eda, "未授权原生 PCB 写入")
+        self.revision = secrets.token_hex(16)
+        self.board_request = None
+        self.view.pop("board", None)
+        result = execute(folder, profile, approval, native=native)
+        self.view["board"] = result
+        self.note(("原生 PCB 副本已重开核验。" if native else "已生成离线双层板候选。") +
+                  "制造评审包已回读，请先人工复核。对话仍以此前的原理图为基准。")
 
     def _send(self, text, model):
         ensure(model in ("local", "codex"), "模型选择无效")
