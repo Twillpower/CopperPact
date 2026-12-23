@@ -50,6 +50,9 @@ def parser():
     compare = command("compare", "复算同一项目的两份方案报告，比较器件和端点")
     compare.add_argument("before")
     compare.add_argument("after")
+    logical = command("folio-check", "只读核对多页设计、独立逐脚表和跨页范围")
+    logical.add_argument("file")
+    logical.add_argument("--expected", required=True, action=Once)
     folio = command("folio", "预览多页图纸，--approve 完整摘要才在真实 EDA 新建工程")
     folio.add_argument("file")
     folio.add_argument("--expected", required=True, action=Once)
@@ -302,6 +305,9 @@ def main(argv=None):
         elif args.command == "compare":
             from .planning import compare
             result = compare(read_request(args.before)[0], read_request(args.after)[0])
+        elif args.command == "folio-check":
+            from .folio import preflight
+            result = preflight(read_request(args.file)[0], read_request(args.expected)[0])
         elif args.command == "folio":
             from .folio_host import execute
             result = execute(read_request(args.file)[0], read_request(args.expected)[0],

@@ -200,8 +200,26 @@ def _physical(parts):
     return codes
 
 
-def prepare(design, expected, reports):
-    """Validate explicit page ownership and a separately supplied pin table."""
+def compose(project_id, name, sections):
+    """Combine explicit physical parts and pages without consulting an oracle."""
+    _token(project_id, r"[\w-]{1,80}", "项目标识")
+    string(name)
+    parts, pages = {}, []
+    for section in _list(sections, "设计分段"):
+        fields(section, ("pages", "parts"))
+        new = _mapping(section["parts"], "器件")
+        repeated = parts.keys() & new.keys()
+        _require(not repeated, "重复位号 " + ", ".join(sorted(repeated)))
+        parts.update(new)
+        pages.extend(_list(section["pages"], "图页"))
+    _physical(parts)
+    units = _units(parts)
+    links = _links(parts, units, _pages(pages, units))
+    return deepcopy(dict(schema="copperpact.folio.v1", project_id=project_id, name=name,
+                         parts=parts, pages=pages, links=sorted(links)))
+
+
+def _logical(design, expected):
     fields(design, ("schema","project_id","name","pages","parts","links"))
     fields(expected, ("schema","source","project_id","parts","links"))
     _require(design["schema"] == "copperpact.folio.v1" and
@@ -212,14 +230,12 @@ def prepare(design, expected, reports):
     string(expected["source"])
     parts = design["parts"]
     codes = _physical(parts)
-    library = _library(reports, codes)
     fields(expected["parts"], parts)
     for ref, part in parts.items():
         oracle = expected["parts"][ref]
         fields(oracle, ("code","pins"))
         _require(oracle["code"] == part["code"], "独立料号不一致 " + ref)
         numbers = part["pins"].keys()
-        _require(numbers == set(library[part["code"]]["pads"]), "缺少或多出物理引脚 " + ref)
         fields(oracle["pins"], numbers)
         for number, net in part["pins"].items():
             wanted = oracle["pins"][number]
@@ -236,6 +252,30 @@ def prepare(design, expected, reports):
         assertion = expected["links"][net]
         _require(type(assertion) is list and all(type(i) is int for i in assertion)
                  and sorted(assertion) == pages, "独立预期跨页范围不符 " + net)
+    return codes, units, links
+
+
+def preflight(design, expected):
+    """No symbol, board or editor claim is implied by a logical match."""
+    codes, units, links = _logical(design, expected)
+    parts = design["parts"]
+    pins = [net for part in parts.values() for net in part["pins"].values()]
+    return dict(mode="offline", status="review_required", scope="logical",
+                project_id=design["project_id"], input_sha256=digest(design),
+                expected_sha256=digest(expected), pages=len(design["pages"]),
+                parts=len(parts), units=len(units), pins=len(pins), nc=pins.count(None),
+                nets=len(set(pins) - {None}), links=links, required_codes=sorted(codes),
+                release_allowed=False)
+
+
+def prepare(design, expected, reports):
+    """Require the original library and geometry proof before any native operation."""
+    codes, units, _ = _logical(design, expected)
+    parts = design["parts"]
+    library = _library(reports, codes)
+    for ref, part in parts.items():
+        _require(part["pins"].keys() == set(library[part["code"]]["pads"]),
+                 "缺少或多出物理引脚 " + ref)
     job = deepcopy(dict(design, library=library, expected=digest(expected)))
     for unit, (ref, _) in units.items():
         if "unitGeometries" in library[parts[ref]["code"]]:

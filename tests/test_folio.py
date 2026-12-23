@@ -8,7 +8,7 @@ from copy import deepcopy
 import unittest
 
 from copperpact.contract import digest
-from copperpact.folio import prepare, unit_geometry, verify
+from copperpact.folio import compose, preflight, prepare, unit_geometry, verify
 
 
 def row(code, numbers):
@@ -56,6 +56,28 @@ def observation(job, expected):
 
 
 class FolioTests(unittest.TestCase):
+    def test_explicit_composition_and_logical_review(self):
+        design, expected, _ = inputs()
+        parts = design["parts"]
+        left = dict(parts={k: parts[k] for k in ("X14", "P7")}, pages=design["pages"][:1])
+        right = dict(parts={"P9": parts["P9"]}, pages=design["pages"][1:])
+        merged = compose(design["project_id"], "Renamed", [left, right])
+        self.assertEqual(merged, dict(design, name="Renamed"))
+        result = preflight(merged, expected)
+        self.assertEqual((result["parts"], result["pins"], result["nets"]), (3, 134, 3))
+        self.assertFalse(result["release_allowed"])
+        self.assertNotIn("approval", result)
+        with self.assertRaisesRegex(ValueError, "缺库证据"):
+            prepare(merged, expected, [])
+        with self.assertRaisesRegex(ValueError, "重复位号"):
+            compose("m", "n", [left, right, right])
+        merged["parts"]["P7"]["pins"] = {"1": "RETURN", "2": "DRIVE"}
+        self.assertEqual(parts["P7"]["pins"]["1"], "DRIVE")
+        with self.assertRaisesRegex(ValueError, "P7.1"):
+            preflight(merged, expected)
+        with self.assertRaisesRegex(ValueError, "跨页"):
+            preflight(design, dict(expected, links={"RETURN": [2]}))
+
     def test_physical_pins_identify_the_native_unit(self):
         design, expected, reports = inputs()
         unsplit = prepare(design, expected, reports)
