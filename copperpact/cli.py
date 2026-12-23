@@ -10,7 +10,7 @@ from .intent import analyze, reply, request, restore
 from .legacy import import_v1
 from .records import read_request, save
 
-EXIT = {"screened": 0, "rejected": 1, "clarify": 3, "review_required": 5, "unsupported": 6}
+EXIT = {"screened": 0, "rejected": 1, "design_conflict": 1, "clarify": 3, "review_required": 5, "unsupported": 6}
 
 
 class Once(argparse.Action):
@@ -66,6 +66,10 @@ def parser():
     edit.add_argument("--changes", action=Once)
     edit.add_argument("--strict", action="store_true", help="锁定状态未知时也禁止修改")
     edit.add_argument("--approve", action=Once)
+    command("envelope", "核对分段保护、误差和工作点的静态余量").add_argument("file")
+    preserve = command("pcb-preserve", "只读核对人工保存版与只增不改的板级变更")
+    for name in ("base", "saved", "candidate", "scope"):
+        preserve.add_argument(name)
     electrical = command("electrical", "按有单位的独立约束核对供电、复位、顺序及接口")
     electrical.add_argument("file")
     electrical.add_argument("--design", required=True, action=Once)
@@ -324,6 +328,12 @@ def main(argv=None):
                 if type(changes) is not list:
                     raise ValueError("修改清单需要列表")
             result = execute(args.base, args.current, changes, args.approve, args.strict)
+        elif args.command == "envelope":
+            from .envelope import assess
+            result = dict(assess(read_request(args.file)[0]), mode="offline")
+        elif args.command == "pcb-preserve":
+            from .pcb_preserve import compare
+            result = compare(*(read_request(p)[0] for p in (args.base, args.saved, args.candidate, args.scope)))
         elif args.command == "electrical":
             from .electrical import assess
             result = assess(read_request(args.file)[0], read_request(args.design)[0], args.drawing)
