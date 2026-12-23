@@ -156,10 +156,26 @@ async function run() {
       reverse:v.getState_Reverse(), fontSize:v.getState_FontSize(), strokeWidth:v.getState_LineWidth(),
       locked:v.getState_PrimitiveLock()
     }));
-    const border = (await P.getAll(undefined,11)).map(p => [id(p),p.getState_Polygon().getSource()]);
-    const extra = {};
+    const border = [], extra = {};
     if (a.withMarks === true) {
-      extra.marks = (await P.getAll(undefined,3)).map(p => [id(p),markPath(p.getState_Polygon())]);
+      // A layer-filtered query in 4.1.128 can pair the first mark ID with the outline path.
+      // Read intact objects in one pass. The caller checks each path against its creation ID.
+      const rows = await P.getAll(), seen = new Set();
+      check(Array.isArray(rows) && rows.length >= 2 && rows.length <= 129, "mark count");
+      extra.marks = [];
+      for (const p of rows) {
+        const uid = id(p), layer = p.getState_Layer();
+        check(typeof uid === "string" && uid.trim() && !seen.has(uid), "mark identity");
+        seen.add(uid);
+        if (layer === 11) border.push([uid,p.getState_Polygon().getSource()]);
+        else {
+          check(layer === 3, "unexpected polyline layer");
+          extra.marks.push([uid,markPath(p.getState_Polygon())]);
+        }
+      }
+      check(border.length === 1, "board outline count");
+    } else {
+      for (const p of await P.getAll(undefined,11)) border.push([id(p),p.getState_Polygon().getSource()]);
     }
     const lines = (await L.getAll()).map(l => [id(l),l.getState_Net(),l.getState_Layer(),
       l.getState_LineWidth(),l.getState_StartX(),l.getState_StartY(),l.getState_EndX(),l.getState_EndY()]);

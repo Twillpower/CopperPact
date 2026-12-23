@@ -39,13 +39,20 @@ function probe(opts={}) {
       return paths.length===opts.badPath ? undefined : polygon(src);
     }},
     pcb_PrimitivePolyline:{
-      getAll:(net,layer)=>{reads.push([net,layer]);return polys.get(layer)},
+      getAll:(net,layer)=>{
+        reads.push([net,layer]);
+        const all = [...polys.values()].flat();
+        if (layer===undefined) return all;
+        if (opts.skew && layer===3 && all.length)
+          return polys.get(layer).map((p,i)=>({...p,getState_Polygon:all[i].getState_Polygon}));
+        return polys.get(layer);
+      },
       create:async (net,layer,poly,width,locked)=>{
         const rows = polys.get(layer);
         const uid = layer===11 ? "border" : opts.ids ? opts.ids[rows.length] : "mark"+rows.length;
         writes.push([net,layer,poly.getSource(),width,locked]);
         if (uid===undefined) return undefined;
-        const item = state({PrimitiveId:uid,Polygon:poly});
+        const item = state({PrimitiveId:uid,Polygon:poly,Layer:layer});
         rows.push(item);
         return item;
       }
@@ -66,7 +73,7 @@ class MarkBridge(unittest.TestCase):
 
     def test_order_units_layer_and_reopen_readback(self):
         self.js(r"""
-        const p=probe();
+        const p=probe({skew:true});
         assert.deepEqual(await p.call({marks:[first,second]}), {outline:"border",marks:["mark0","mark1"]});
         assert.deepEqual(p.writes, [
           ["",11,[0,0,"L",1000,0,1000,500,0,500,0,0],4,false],"move","label",
@@ -78,7 +85,7 @@ class MarkBridge(unittest.TestCase):
         assert.deepEqual(result.marks,[["mark1",[300,200,"L",300,100]],
                                        ["mark0",[200,100,"L",300,200]]]);
         assert.equal(result.border[0][0],"border");
-        assert.deepEqual(p.reads,[[undefined,11],[undefined,3],[undefined,11],[undefined,3]]);
+        assert.deepEqual(p.reads,[[undefined,11],[undefined,3],[undefined,undefined]]);
         assert.equal(p.writes.length,6);
         """)
 
@@ -142,8 +149,28 @@ class MarkBridge(unittest.TestCase):
           assert.match((await bad.call({marks:[first]})).failure,/mark polygon/);
           assert.deepEqual(bad.writes,[]);
         }
-        p.polys.get(3)[0] = state({PrimitiveId:"mark0",Polygon:{}});
+        p.polys.get(3)[0] = state({PrimitiveId:"mark0",Polygon:{},Layer:3});
         assert.match((await p.call({op:"read",withMarks:true})).failure,/missing mark polygon/);
+        """)
+
+    def test_read_requires_one_border_distinct_strokes_and_known_layers(self):
+        self.js(r"""
+        for (const change of [
+          p=>p.polys.get(11).pop(),
+          p=>p.polys.get(3).pop(),
+          p=>p.polys.get(3).push(p.polys.get(3)[0]),
+          p=>p.polys.get(3)[0].getState_Layer=()=>4,
+          p=>p.polys.get(3)[0].getState_PrimitiveId=()=>"border",
+          p=>p.polys.get(3)[0].getState_Polygon=p.polys.get(11)[0].getState_Polygon,
+          p=>p.polys.get(11).push({...p.polys.get(11)[0],getState_PrimitiveId:()=>"other"})
+        ]) {
+          const p=probe();
+          await p.call({marks:[first]});
+          change(p);
+          const count=p.writes.length;
+          assert.ok((await p.call({op:"read",withMarks:true})).failure);
+          assert.equal(p.writes.length,count);
+        }
         """)
 
     def test_failed_creation_or_save_is_not_replayed(self):
