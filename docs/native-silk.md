@@ -10,6 +10,8 @@
 
 从仓库根执行，替换为实际路径与本次批准的令牌。预览和成功出包退出码 5 表示待审，输入错误或证据不全应停止。预览不启动 EDA。
 
+原生光绘在重排圆形描线时可能沿反方向绘制等形弧，原校验器会报“原生 GTO 未找到批准的图形”。仅对非填充弧允许交换起终点后核对，仍要求弧形、中点、笔宽及两端点均吻合。相同端点的另一侧弧、重复使用、缺失或移动均拒绝。运行 `python -B -X utf8 -S -m unittest tests.test_native_ink tests.test_board_silk`，预期退出码 0。该核验不改写原生文件。
+
 ```powershell
 python -B -m unittest discover -s tests -p "test_*ink*.py"
 python -B -m copperpact board $folder $constraints --native --json

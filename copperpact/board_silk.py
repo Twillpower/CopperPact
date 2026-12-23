@@ -137,10 +137,12 @@ def _parse(raw, ext):
                 polygon.append(point)
         else:
             _check(point and (shape == "circle" or polygon is not None), "描线缺少起点或光圈错误")
-            if pos == point and not curved:
-                _check(polygon is not None, "零长度描线")
+            if pos == point and not curved and polygon is not None:
                 drawings.duplicate_vertices += 1
                 continue
+            # Gerber §2.4: a zero-length linear draw paints its entire circular
+            # aperture. Keep the point segment and width for all clearance checks.
+            _check(silk or pos != point, "板框零长度描线")
             vertices, guard = [pos], 0
             if curved:
                 vertices, guard = _arc(point, pos, int(i)/100, int(j)/100, interpolation == "3")

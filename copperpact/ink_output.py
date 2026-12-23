@@ -87,7 +87,11 @@ def check_changes(board, data, plan):
             for start, end, middle, arc in _edges(parts[ref], path):
                 for line, spans in strokes.items():
                     a, b = spans[0][0], spans[-1][1]
-                    if (dist(start, a) > .05 or dist(end, b) > .05 or arc != (len(spans) > 1)):
+                    # A stroked arc may be plotted in reverse. The signed
+                    # midpoint below still distinguishes complementary arcs.
+                    forward = dist(start, a) <= .05 and dist(end, b) <= .05
+                    reverse = arc and not fill and dist(start, b) <= .05 and dist(end, a) <= .05
+                    if not (forward or reverse) or arc != (len(spans) > 1):
                         continue
                     # A fill has no stroke radius. The parser adds at most .04 µm
                     # for the chord and rounding guard on an arc.

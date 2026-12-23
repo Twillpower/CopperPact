@@ -37,6 +37,32 @@ def fixture(top="G01X50000Y50000D02*\nG01X150000Y50000D01*", bottom=""):
 
 
 class Silk(unittest.TestCase):
+    def test_coincident_draw_is_painted_ink_not_a_flash_or_a_skipped_vertex(self):
+        point = "G01X50000Y100000D02*\nG01X50000Y100000D01*"
+        board, layers = fixture(point)
+        data = inspect_silk(board, packed(layers))["layers"]["GTO"]
+        self.assertEqual((data["strokes"], data["flashes"], data["duplicate_vertices"]), (1, 0, 0))
+        self.assertEqual((data["min_width_um"], data["min_mask_gap_um"], data["min_edge_gap_um"]),
+                         (100, 250, 450))
+        _, layers = fixture(bottom="G54D11*\n"+point.replace("X50000", "X80000"))
+        result = inspect_silk(board, packed(layers))
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual((result["min_width_um"], result["min_mask_gap_um"]), (20, -10))
+        self.assertEqual(result["layers"]["GBO"]["nearest_mask"]["silk_line"], 10)
+        layers["GBO"] = layer("BottomSilkscreenLayer", "%ADD10R,0.1X0.1*%", point)
+        self.check_invalid(board, packed(layers))
+        _, layers = fixture(point)
+        layers["GKO"] = layers["GKO"].replace(b"X0Y0D02*", b"X0Y0D02*\nG01X0Y0D01*")
+        self.check_invalid(board, packed(layers))
+
+    def test_same_point_between_arcs_has_its_own_stroke(self):
+        board, layers = fixture("G01X50000Y85000D02*\nG03X50000Y115000I0J15000D01*\n"
+                                "G01X50000Y115000D01*\nG03X50000Y85000I0J-15000D01*")
+        top = inspect_silk(board, packed(layers))["layers"]["GTO"]
+        self.assertEqual((top["arcs"], top["strokes"], top["flashes"]), (2, 3, 0))
+        self.assertAlmostEqual(top["min_mask_gap_um"], 100, delta=.02)
+
     def test_actual_windows_only_used_width_and_present_blank_face(self):
         board, layers = fixture()
         original = deepcopy(board)

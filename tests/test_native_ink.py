@@ -73,6 +73,26 @@ class NativeInk(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "GTO"):
                 ink_output.check_changes(board, b"", dict(plan, changes=[line, line]))
 
+    def test_reverse_arc_must_cover_same_side_and_cannot_be_reused(self):
+        board, source, _, _ = sample(ref="H9")
+        arc = dict(footprint="shape", refs=["H9"], kind="POLY", id="round",
+                   after=dict(width=10, path=[0, 0, "ARC", 180, 30, 0]))
+        plan = dict(bindings=source["parts"], changes=[arc])
+        # Traverse the lower semicircle from right to left, radius 381 µm.
+        raw = (b"G04 Layer: TopSilkscreenLayer*\n%FSLAX45Y45*%\n%MOMM*%\n"
+               b"%ADD10C,0.254*%\nG75*\nG54D10*\nG01X330200Y254000D02*\n"
+               b"G02X254000Y254000I-38100J0D01*\nM02*")
+        for data in (raw, raw.replace(b"G02", b"G03"), raw.replace(b"0.254", b"0.253"),
+                     raw.replace(b"Y254000", b"Y254006")):
+            with patch.object(ink_output, "_read_layers", return_value={"GTO":_parse(data, "GTO")}):
+                if data == raw:
+                    self.assertEqual(ink_output.check_changes(board, b"", plan), 1)
+                else:
+                    with self.assertRaisesRegex(ValueError, "GTO"):
+                        ink_output.check_changes(board, b"", plan)
+                with self.assertRaisesRegex(ValueError, "GTO"):
+                    ink_output.check_changes(board, b"", dict(plan, changes=[arc,arc]))
+
     def test_export_fails_closed_even_after_drc(self):
         for w, gap in ((149.99, 200), (155, 149.99), (None, None)):
             fake = dict(complete=True, status="review_required", min_width_um=w,
