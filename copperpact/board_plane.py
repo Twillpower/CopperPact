@@ -23,7 +23,8 @@ class _Scan:
     inset: int
     blocks: list
     anchors: list
-    occupied: set
+    occupied: dict
+    phase: int
 
     def line(self, strip):
         y, l, r = strip
@@ -35,7 +36,8 @@ class _Scan:
                and line[:3] == [self.net, 2, self.width], "参考铜带网络、板层或宽度不符")
         l, y, r, t = _turn(self.vertical, line[3:])
         _check(y == t and r-l >= self.width and self.inset <= l < r <= self.right-self.inset
-               and self.inset <= y <= self.top-self.inset and y not in self.occupied,
+               and self.inset <= y <= self.top-self.inset
+               and (y-self.inset-self.phase) % self.pitch == 0,
                "参考铜带方向、跨度、板边或原有走线冲突")
         return y, l, r
 
@@ -57,13 +59,34 @@ def _scan(routing, rules, lines, vias):
     _check(len(lines)+len(vias)+len(routing["pads"])+len(routing["keepouts"]) <= 4000,
            "参考铜障碍规模超限")
     existing = [(x, y, u, v) for n, layer, _, x, y, u, v in lines if layer == 2 and n == net]
-    vertical = (sum(abs(v-y) for x, y, u, v in existing if x == u) >
-                sum(abs(u-x) for x, y, u, v in existing if y == v))
-    right, top = routing["board"][::-1] if vertical else routing["board"]
-    parallel = (_turn(vertical, box) for box in existing)
-    occupied = {y for _, y, _, t in parallel if y == t}
+    prefer_vertical = (sum(abs(v-y) for x, y, u, v in existing if x == u) >
+                       sum(abs(u-x) for x, y, u, v in existing if y == v))
     # Keep one additional micrometre beyond the requested distances for coordinate rounding.
     inset = routing["edge"] + (width+1)//2 + 1
+    _check(all(size == width for n, side, size, *_ in lines if side == 2 and n == net),
+           "参考网原有底线宽度不符")
+    # A host can snap a close parallel stroke onto an existing track. Put existing
+    # axes on the grid itself and add only the portions that are missing.
+    for vertical in (prefer_vertical, not prefer_vertical):
+        occupied = defaultdict(list)
+        for l, y, r, t in (_turn(vertical, box) for box in existing):
+            if y == t:
+                occupied[y].append((min(l,r), max(l,r)))
+        phases = {(y-inset) % p["pitch"] for y in occupied}
+        if len(phases) <= 1:
+            break
+    else:
+        raise ValueError("参考铜带步距无法对齐原有底线")
+    for y, intervals in occupied.items():
+        row = []
+        for a, z in sorted(intervals):
+            _check(a < z and (not row or row[-1][1] <= a), "参考网原有底线重叠")
+            if row and row[-1][1] == a:
+                row[-1] = (row[-1][0], z)
+            else:
+                row.append((a,z))
+        occupied[y] = row
+    right, top = routing["board"][::-1] if vertical else routing["board"]
     gap = routing["gap"]
     blocks, anchors = [], []
 
@@ -89,15 +112,12 @@ def _scan(routing, rules, lines, vias):
         if name != net and side == 2:
             block([min(x,u), min(y,v), max(x,u), max(y,v)], gap+(size+1)//2)
     _check(anchors, "参考网络需要同网插件孔或过孔连接底面")
-    return _Scan(net, width, p["pitch"], vertical, right, top, inset, blocks, anchors, occupied)
+    return _Scan(net, width, p["pitch"], vertical, right, top, inset, blocks, anchors,
+                 dict(occupied), next(iter(phases), 0))
 
 
 def _strips(scan):
-    # Shift the entire sweep to avoid coinciding with any original same-net track.
-    residues = {(y-scan.inset) % scan.pitch for y in scan.occupied}
-    phase = next((k for k in range(len(residues)+1) if k not in residues), scan.pitch)
-    _check(phase < scan.pitch, "参考铜带无可用扫描相位")
-    rows = range(scan.inset+phase, scan.top-scan.inset+1, scan.pitch)
+    rows = range(scan.inset+scan.phase, scan.top-scan.inset+1, scan.pitch)
     _check(len(rows) <= 1000, "参考铜带行数超限")
     guard = (scan.width+1)//2 + 1
     result = []
@@ -173,7 +193,34 @@ def propose(routing, rules, lines, vias):
     best = max(viable, key=lambda group: sum(r-l for _, l, r in group), default=None)
     _check(best, "没有能可靠接地的连续参考铜面")
     _check(len(best) <= 1000, "参考铜带超过 1000 条")
-    return [scan.line(s) for s in sorted(best)]
+    result = []
+    for y, l, r in sorted(best):
+        for a, z in scan.occupied.get(y, ()):
+            if a >= r or z <= l:
+                continue
+            _check(a-l >= scan.width and r-z >= scan.width, "原有底线两侧缺少铜带延伸空间")
+            result.append(scan.line((y,l,a)))
+            l = z
+        result.append(scan.line((y,l,r)))
+    _check(len(result) <= 1000, "参考铜带超过 1000 条")
+    return result
+
+
+def _joined(scan, pieces):
+    """Credit an original run only where both new ends meet it exactly."""
+    rows = []
+    starts = {(y,l) for y,l,_ in pieces}
+    for y, l, r in sorted(pieces):
+        start = l
+        for a, z in scan.occupied.get(y, ()):
+            _check(r <= a or l >= z, "铜带与原有底线重叠")
+            if r == a:
+                _check((y,z) in starts, "原有底线延伸断开")
+            if l == z:
+                _check(rows and rows[-1][0] == y and rows[-1][2] == a, "原有底线延伸断开")
+                start = rows.pop()[1]
+        rows.append((y,start,r))
+    return rows
 
 
 def _trim(path, length):
@@ -246,7 +293,8 @@ def verify(routing, rules, lines, vias, plane_lines, *, corridors=None):
     """Inspect actual additional traces independently of the obstacle-clipping search."""
     scan = _scan(routing, rules, lines, vias)
     _check(type(plane_lines) is list and 2 <= len(plane_lines) <= 1000, "参考铜带数量无效")
-    strips = [scan.read(line) for line in plane_lines]
+    pieces = [scan.read(line) for line in plane_lines]
+    strips = _joined(scan, pieces)
     for y, x, u in strips:
         for l, b, r, t in scan.blocks:
             _check(2*max(l-u, x-r, b-y, y-t) > scan.width, "参考铜带侵入异网或禁区")
@@ -276,4 +324,4 @@ def verify(routing, rules, lines, vias, plane_lines, *, corridors=None):
         covered.append(dict(nets=list(names), box=box, lengths=lengths))
     return dict(net=scan.net, layer=2, width=scan.width, pitch=scan.pitch,
                 direction="vertical" if scan.vertical else "horizontal",
-                strips=len(strips), anchors=contacts, covered=covered)
+                strips=len(pieces), anchors=contacts, covered=covered)

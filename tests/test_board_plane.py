@@ -57,10 +57,62 @@ class CopperPlane(unittest.TestCase):
         vias.extend([["return",2001,y,600,300] for y in (1200,4900)])
         lines.append(["return",2,200,2001,1200,2001,4900])
         strips = board_plane.propose(routing, rules, lines, vias)
-        self.assertTrue(all(x == u != 2001 for _, _, _, x, y, u, v in strips))
+        self.assertTrue(all(x == u for _, _, _, x, y, u, v in strips))
+        self.assertEqual([(y,v) for _,_,_,x,y,_,v in strips if x == 2001],
+                         [(501,1200), (4900,5499)])
         audit = board_plane.verify(routing, rules, lines, vias, strips)
         self.assertEqual(audit["direction"], "vertical")
         self.assertEqual(audit["anchors"], [[2001,1200],[2001,4900]])
+
+    def test_nearby_parallel_line_becomes_two_exact_extensions(self):
+        fixture = sample("chassis")
+        routing, rules, lines, vias = fixture
+        lines.extend([["chassis",2,200,2042,2500,2042,1300],
+                      ["chassis",2,200,2042,2500,2042,4300]])
+        strips = board_plane.propose(*fixture)
+        report = board_plane.verify(*fixture, strips)
+        self.assertEqual(report["strips"], len(strips))
+        self.assertTrue(all((x-2042)%150 == 0 for _,_,_,x,*_ in strips))
+        i,j = [i for i,s in enumerate(strips) if s[3] == 2042]
+        self.assertEqual(strips[i][3:], [2042,501,2042,1300])
+        self.assertEqual(strips[j][3:], [2042,4300,2042,5499])
+        for index, delta in ((i,-1), (i,1), (j,1), (j,-1)):
+            bad = deepcopy(strips)
+            bad[index][6 if index == i else 4] += delta
+            with self.assertRaises(ValueError):
+                board_plane.verify(*fixture, bad)
+        for k in (i,j):
+            with self.assertRaises(ValueError):
+                board_plane.verify(*fixture, strips[:k]+strips[k+1:])
+        bad = deepcopy(strips)
+        bad[i][3] = bad[i][5] = 2001
+        with self.assertRaises(ValueError):
+            board_plane.verify(*fixture, bad)
+        lines[-1][2] = 199
+        with self.assertRaisesRegex(ValueError, "宽度"):
+            board_plane.verify(*fixture, strips)
+
+    def test_incompatible_axis_phases_switch_direction_or_stop(self):
+        fixture = sample()
+        lines = fixture[2]
+        lines.extend([["return",2,200,x,900,x,5000] for x in (2150,3300)])
+        strips = board_plane.propose(*fixture)
+        self.assertEqual(board_plane.verify(*fixture, strips)["direction"], "horizontal")
+        lines.extend([["return",2,200,2300,y,4900,y] for y in (1250,2601)])
+        with self.assertRaisesRegex(ValueError, "对齐"):
+            board_plane.propose(*fixture)
+
+    def test_two_old_runs_are_each_credited_once(self):
+        fixture = sample()
+        lines = fixture[2]
+        lines.extend([["return",2,200,x,2120,x+800,2120] for x in (2500,3900)])
+        strips = board_plane.propose(*fixture)
+        board_plane.verify(*fixture, strips)
+        rows = [s for s in strips if s[4]==2120]
+        self.assertEqual([(s[3],s[5]) for s in rows], [(501,2500),(3300,3900),(4700,7499)])
+        rows[1][5] += 1
+        with self.assertRaisesRegex(ValueError, "重叠"):
+            board_plane.verify(*fixture, strips)
 
     def test_barrier_drops_island_and_selects_larger_anchored_surface(self):
         fixture = sample()
