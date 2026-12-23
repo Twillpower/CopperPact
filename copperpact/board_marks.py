@@ -1,6 +1,6 @@
 """Opt-in board-level, upright, single-stroke pin legends. Coordinates in micrometres."""
 
-from math import dist
+from math import dist, isqrt
 import re
 
 from .board_legend import _FONT, _gap, _geometry, _nearby
@@ -44,6 +44,42 @@ def _requests(board, rows):
     return result
 
 
+def _slides(body, span, rise, target, gap, width):
+    """Sample tangential offsets on all four faces for dense rows and blocked corners."""
+    l, b, r, t = body
+    for i in range(-16, 17):
+        shift = round(i*width/2)
+        x, y = target[0]-span//2+shift, target[1]-rise//2+shift
+        for offset in (gap, gap+2*width):
+            for left in (l-offset-span, r+offset):
+                yield left, y, left+span, y+rise
+            for bottom in (b-offset-rise, t+offset):
+                yield x, bottom, x+span, bottom+rise
+
+
+def _advantage(box, key, pins):
+    """Floor the difference of radial distances without rounding up at a limit."""
+    if len(pins) == 1:
+        return None, None
+    # Double coordinates so that even a half-micrometre centre is integral.
+    x, y = box[0]+box[2], box[1]+box[3]
+
+    def squared(at):
+        return (2*at[0]-x)**2+(2*at[1]-y)**2
+
+    a = squared(pins[key])
+    b, other = min((squared(at), pin) for pin, at in pins.items() if pin != key)
+    if b <= a:
+        return 0, other
+    # Integer roots can overstate floor((sqrt(b)-sqrt(a))/2) by at most one.
+    # Check sqrt(b) >= sqrt(a) + 2*margin by squaring twice with nonnegative sides.
+    margin = (isqrt(b)-isqrt(a))//2
+    remainder = b-a-4*margin**2
+    if remainder < 0 or remainder**2 < 16*margin**2*a:
+        margin -= 1
+    return margin, other
+
+
 def plan_marks(board, ink, keepouts):
     """Reject ambiguous associations, including a closer pin of a neighbouring component."""
     settings = ink["settings"]
@@ -52,6 +88,10 @@ def plan_marks(board, ink, keepouts):
     bodies, pads, obstacles = _geometry(dict(board, keepouts=keepouts), w, h, [])
     width = max(180, settings["width"])
     ensure(width <= 250, "引脚标识笔宽上限为 250 µm")
+    clarity = settings.get("clarity")
+    if "clarity" in settings:
+        ensure(type(clarity) is int and width <= clarity <= 10000,
+               "标识归属余量须为不低于标识笔宽且不超过 10000 的整数微米")
     gap = max(220, settings["gap"]+settings["mask"]+5)
     step = max(150, width)
     half = (width+1)//2
@@ -64,19 +104,36 @@ def plan_marks(board, ink, keepouts):
     for key, label in labels.items():
         target, body = pins[key], bodies[key[0]]
         span = 6*step + 2*half + (len(label["text"])-1)*pitch
-        ranked = {}
-        for box in _nearby(body, span, height+2*half, target, gap, width):
+        ranked, margins = {}, {}
+        args = body, span, height+2*half, target, gap, width
+        candidates = dict.fromkeys(_nearby(*args))
+        if clarity is not None:
+            candidates.update(dict.fromkeys(_slides(*args)))
+        for box in candidates:
             l, b, r, t = box
             if min(l, b, w-r, h-t) < gap:
                 continue
             center = (l+r)/2, (b+t)/2
             distance = dist(center, target)
-            if any(dist(center, at) <= distance+1 for other, at in pins.items() if other != key):
-                continue
+            if clarity is None:
+                if any(dist(center, at) <= distance+1 for other, at in pins.items() if other != key):
+                    continue
+            else:
+                advantage, _ = _advantage(box, key, pins)
+                if advantage is not None and advantage < clarity:
+                    continue
+                margins[box] = advantage
             if all(_gap(box, area) >= gap+radius for area, radius in obstacles):
                 ranked[box] = distance
         ensure(ranked, "本体外无可明确归属的引脚标识位置 " + ".".join(key))
-        options[key] = sorted(ranked, key=ranked.get)
+        if clarity is None:
+            options[key] = sorted(ranked, key=ranked.get)
+        else:
+            # Prefer separation within a short reach. Do not send an already
+            # unambiguous label to a distant corner to gain more separation.
+            reach = min(ranked.values())+2*width
+            options[key] = sorted(ranked, key=lambda box: (
+                max(0, ranked[box]-reach), -min(margins[box] or 0, 3*clarity), ranked[box], box))
 
     order = sorted(options, key=lambda k: (len(options[k]), k))
     placed = {}
@@ -102,6 +159,9 @@ def plan_marks(board, ink, keepouts):
     for key in sorted(labels):
         label, box = labels[key], placed[key]
         paths = list(_lines(label["text"], box[0]+half, box[1]+half, width, step, pitch))
+        if clarity is not None:
+            margin, other = _advantage(box, key, pins)
+            label.update(advantage_um=margin, nearest_other=list(other) if other else None)
         result.append(dict(label, box=list(box), lines=paths))
     ensure(sum(len(label["lines"]) for label in result) <= 128, "引脚标识描线超过 128 段")
     return result

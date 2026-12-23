@@ -359,7 +359,15 @@ class Conversation:
                 self.view["board"]["rules"] = dict(profile["rules"], silk=ink["settings"])
                 if marks:
                     notice += "板级顶丝印另加引脚标识，须核对方向和装配遮挡。" + "、".join(
-                        f'{m["ref"]}.{m["pin"]}（{m["net"] or "NC"}）印 {m["text"]}' for m in marks)
+                        f'{m["ref"]}.{m["pin"]}（{m["net"] or "NC"}）印 {m["text"]}' for m in marks) + "。"
+                    if "clarity" in ink["settings"]:
+                        gaps = [m for m in marks if m["advantage_um"] is not None]
+                        if gaps:
+                            weakest = min(gaps, key=lambda m: m["advantage_um"])
+                            notice += (f'标识中心到邻脚与目标脚的距离差至少 {ink["settings"]["clarity"]} µm。'
+                                       f'最小值在 {weakest["ref"]}.{weakest["pin"]}，'
+                                       f'约 {weakest["advantage_um"]} µm，最近邻脚为 '
+                                       + ".".join(weakest["nearest_other"]) + "。")
             self.note(notice + "请核对板框、工艺和器件方向，再确认本次导出范围。")
             return
         ensure(self.board_request and body["approval"] == self.board_request[2], "需要当前板级预览确认")

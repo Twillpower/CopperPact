@@ -55,7 +55,8 @@ def _check_silk(native, profile, board, project, gerber):
         ensure(len(dict(rows)) == len(rows), "引脚标识重复")
         verify_objects(plan, dict(rows), ids=native.get("mark_ids"))
     else:
-        ensure("marks" not in plan and "mark_ids" not in native, "含未批准引脚标识")
+        ensure("marks" not in plan and "mark_ids" not in native and "clarity" not in profile["silk"],
+               "含未批准引脚标识或缺少标识清单")
 
 
 def _bundle(folder, board, profile, identity, cam, audit, native):

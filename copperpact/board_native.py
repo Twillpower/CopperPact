@@ -634,7 +634,10 @@ def _derived(snapshot, board, source, settings, approved=None, *, keepouts=()):
     from .footprint_patch import prepare
     from .ink_output import check_layout
     name, = [k for k in snapshot if k.endswith(".esch2")]
-    data, plan = prepare(snapshot[name], board, source, {k:v for k,v in settings.items() if k != "marks"})
+    if "clarity" in settings and "marks" not in settings:
+        raise ValueError("引脚辨识距离须同时指定标识")
+    footprint = {k:v for k,v in settings.items() if k not in ("marks", "clarity")}
+    data, plan = prepare(snapshot[name], board, source, footprint)
     check_layout(board, plan)
     if "marks" in settings:
         plan["settings"] = settings
