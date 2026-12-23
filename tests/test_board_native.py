@@ -82,6 +82,66 @@ def archive():
 
 
 class BoardNative(unittest.TestCase):
+    def test_live_blank_net_requires_exact_nc_and_complete_pad_map(self):
+        blank = '["NET",""]'
+        default = dict(netType=None, specialColor=None, retLine=True, differentialName=None,
+                       isPositiveNet=False, equalLengthGroupName=None)
+        live = record("NET", blank, default)
+        selector = '["RULE_SELECTOR",["NET",""]]'
+        retired = ''.join(json.dumps(dict(type=k, id=i)) + "|||\n"
+                          for k, i in (("NET", blank), ("RULE_SELECTOR", selector)))
+
+        def pad(n, uid, value):
+            return record("PAD_NET", f'["PAD_NET","dev","{n}","{uid}"]',
+                          dict(partitionId="", padNet=value, padLen=None, propagationDelay=None, attrsMap={}))
+
+        for net, ref in (("IO", "X4"), ("另网", "Q58")):
+            board, source, raw, read = sample(net, ref)
+            named = record("NET", f'["NET","{net}"]', dict(retLine=True))
+            first = pad("1", "pad", net)
+            spare = pad("2", "free", "")
+
+            def check(extra):
+                items = native._components(source, read, board)
+                return native._archive(raw+extra.encode(), "pcb", board, source, items, read, "edge")
+
+            with self.assertRaises(EdaError):
+                check(named+live+first)
+            # Second pad is 50 mil to the right of the component origin.
+            rows = raw.decode().splitlines(keepends=True)
+            second = json.loads(rows[1].split("||")[1].removesuffix("|\n"))
+            rows.insert(2, record("PAD", "free", dict(second, num="2", centerX=50)))
+            raw = "".join(rows).encode()
+            board["pads"].append(dict(board["pads"][0], pin="2", at=[3810, 2540], net=None))
+            source["parts"][0]["pins"].append(["2", None])
+            read["pins"][0]["pins"].append(["2", ""])
+            read["items"][0]["pads"].append(["2", "", "free"])
+            valid = named+live+first+spare
+            self.assertEqual(len(check(valid)), 64)
+            for kind in ("LINE", "VIA"):
+                with self.subTest(kind=kind), self.assertRaisesRegex(EdaError, "空网铜线"):
+                    check(valid+record(kind, "extra", dict(netName="")))
+            for bad in (live+first+spare, named+first+spare, valid+live, valid+retired,
+                        valid+record("RULE_SELECTOR", selector, {"on": True}),
+                        named+live+spare, named+live+first, valid+first, valid+pad("3", "x", ""),
+                        named+live+first+pad("2", "other", ""), named+live+first+pad("2", "free", net),
+                        named+live+spare+pad("1", "pad", ""),
+                        named+first+spare+record("NET", blank, dict(default, retLine=1)),
+                        valid.replace('"isPositiveNet": false', '"isPositiveNet": 0'),
+                        valid.replace('"padLen": null', '"padLen": 0'),
+                        valid.replace('"padNet": ""', '"padNet": null')):
+                with self.subTest(net=net, bad=bad), self.assertRaises(EdaError):
+                    check(bad)
+            for row, bad in ((read["pins"][0]["pins"][1], None), (read["items"][0]["pads"][1], None),
+                             (source["parts"][0]["pins"][1], net)):
+                previous, row[1] = row[1], bad
+                with self.assertRaises(EdaError):
+                    check(valid)
+                row[1] = previous
+            board["pads"][1]["net"] = net
+            with self.assertRaises(EdaError):
+                check(valid)
+
     def test_only_empty_net_and_its_selector_may_be_retired(self):
         board, source, raw, observed = sample()
         board["pads"][0]["net"] = "P"

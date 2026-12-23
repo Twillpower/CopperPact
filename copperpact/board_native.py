@@ -324,6 +324,28 @@ def _designators(board, items, attributes, readback, legacy, ink=None):
                 "重开位号缺失或变化")
 
 
+def _unconnected_pads(board, source, items, readback, indexed):
+    """Bind the host's live blank net to explicit NC pins and every saved pad."""
+    expected = {(p["ref"], pin): net for p in source["parts"] for pin, net in p["pins"]}
+    planned = {(q["ref"], q["pin"]): q["net"] for q in board["pads"]}
+    require(len(planned) == len(board["pads"]) and planned == expected and None in expected.values(),
+            "空网缺少明确的未连接端点")
+    # The host uses the empty string in both APIs. A missing/null value is not evidence.
+    native = {k: "" if net is None else net for k, net in expected.items()}
+    pins = {(p["ref"], pin): net for p in readback["pins"] for pin, net in p["pins"]}
+    require(_components(source, readback, board) == items and pins == native, "重开空网端点不符")
+    saved = {}
+    for ref, part in items.items():
+        for pin, net, pad in part["pads"]:
+            require(net == native[ref, pin] and type(pad) is str and pad and
+                    type(part["id"]) is str and part["id"], "未连接焊盘身份或网络不符")
+            key = json.dumps(["PAD_NET", part["id"], pin, pad], ensure_ascii=False, separators=(",", ":"))
+            saved[key] = dict(partitionId="", padNet=net, padLen=None, propagationDelay=None, attrsMap={})
+    require(len(saved) == len(native) and saved == indexed["PAD_NET"], "存档焊盘网络不符")
+    require(all(row["netName"] for k in ("LINE", "VIA") for row in indexed[k].values()),
+            "存在空网铜线或过孔")
+
+
 def _archive(raw, pcb, board, source, items, readback, outline, *, geometry=None, legacy=False,
              ink=None, mark_ids=None):
     """Check persisted copper independently of API rounding of via diameters."""
@@ -335,13 +357,21 @@ def _archive(raw, pcb, board, source, items, readback, outline, *, geometry=None
     docs = []
     # The editor retires the unnamed placeholder and its selector on import.
     # A named net, a live selector or a partial pair cannot use this exception.
-    blank = {("NET", '["NET",""]'), ("RULE_SELECTOR", '["RULE_SELECTOR",["NET",""]]')}
+    empty = ("NET", '["NET",""]')
+    blank = {empty, ("RULE_SELECTOR", '["RULE_SELECTOR",["NET",""]]')}
+    live = False
     retired = set()
     for (doc, uid), k, pid, data in _records(raw):
         if doc != "PCB":
             continue
         if k == "DOCHEAD":
             docs.append(uid)
+        elif (k, pid) == empty and data is not None:
+            # Compare canonical encodings, since Python would equate 1 and True.
+            default = dict(netType=None, specialColor=None, retLine=True, differentialName=None,
+                           isPositiveNet=False, equalLengthGroupName=None)
+            require(not live and digest(data) == digest(default), "重复或非默认空网")
+            live = True
         elif (k, pid) in blank:
             require(data is None and (k, pid) not in retired, "空网删除记录异常")
             retired.add((k, pid))
@@ -352,7 +382,10 @@ def _archive(raw, pcb, board, source, items, readback, outline, *, geometry=None
             require(k in permitted and data and pid not in indexed[k], "板内出现未核验对象 " + k)
             indexed[k][pid] = data
     require(not retired or retired == blank, "空网及其规则删除记录不成对")
-    if indexed["NET"] or retired:
+    if live or any(q["net"] is None for q in board["pads"]):
+        require(live and not retired, "未连接脚缺少独立的默认空网")
+        _unconnected_pads(board, source, items, readback, indexed)
+    if indexed["NET"] or retired or live:
         expected_nets = {q["net"] for q in board["pads"] if q.get("net")}
         require(set(indexed["NET"]) == {json.dumps(["NET", n], ensure_ascii=False, separators=(",", ":"))
                                         for n in expected_nets}, "存档网络集合不符")
