@@ -279,6 +279,12 @@ def _validate(board):
         _require(type(net) is str and net in nets and type(diameter) is int, "过孔网络或尺寸无效")
         inside([x, y], diameter, diameter)
         hole([x, y], diameter, drill)
+    if "routing_review" in board or "pairs" in rules or "plane" in rules:
+        from .board_plan import check_routed_copper
+        try:
+            check_routed_copper(board, outlines)
+        except (KeyError, TypeError, AttributeError, IndexError) as exc:
+            raise ValueError("差分或参考铜规则不完整") from exc
     return outlines
 
 

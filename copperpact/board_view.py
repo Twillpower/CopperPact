@@ -89,10 +89,24 @@ def svg(board, *, marks=()):
     rows.extend(f'<path d="M{x} 0 V{h}"/>' for x in range(pitch, w, pitch))
     rows.extend(f'<path d="M0 {y} H{w}"/>' for y in range(pitch, h, pitch))
     rows.append("</g>")
+    review = board.get("routing_review", {})
+    plane = review.get("plane", {})
+    count = plane.get("strips", 0)
+    if count:
+        rows.append('<g data-plane="2" stroke="#21545a" stroke-linecap="round">')
+        for net, _, thickness, x, y, u, v in board["lines"][-count:]:
+            rows.append(f'<path d="M{x} {y} L{u} {v}" stroke-width="{thickness}">'
+                        f'<title>{_text(net)} · 底层参考铜</title></path>')
+        rows.append("</g>")
+        for item in plane["covered"]:
+            x, y, r, t = item["box"]
+            rows.append(f'<rect x="{x}" y="{y}" width="{r-x}" height="{t-y}" fill="none" '
+                        f'stroke="#8ef2cb" stroke-width="{1.5/scale:g}" stroke-dasharray="{5/scale:g} {4/scale:g}">'
+                        '<title>回流覆盖检查范围</title></rect>')
     obstacles = []
     for side in (2, 1):
         rows.append(f'<g data-layer="{side}" stroke="{_TRACK[side]}" stroke-linecap="round">')
-        for net, layer, thickness, x, y, u, v in board["lines"]:
+        for net, layer, thickness, x, y, u, v in board["lines"][:len(board["lines"])-count]:
             if layer == side:
                 q = thickness/2
                 obstacles.append((min(x,u)-q, min(y,v)-q, max(x,u)+q, max(y,v)+q))

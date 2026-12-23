@@ -2,6 +2,8 @@
 
 # CopperPact 铜契 · 许愿式硬件设计与改版助手
 
+需要约束成对信号时，可通过板级 JSON 指定[顶层差分对](docs/board-pair.md)和[底层连续参考铜](docs/board-plane.md)。预览列出平行段、线长差和回流覆盖范围。参考铜由搭接的固定导线组成，改线后需重新规划。几何检查不验证阻抗。标识容易混淆时可用 `silk.clarity` 指定目标脚相对邻脚的最小距离优势。
+
 需要标明首脚或端子网络时，可在板级约束中指定[装配标识](docs/assembly-marks.md)。预览时检查标识与实际焊盘的对应关系，原生导出后逐笔复核顶丝印。
 
 单页原理图保存重开并通过核验后，可在助手中填写板框与工艺，预览[双层 PCB 和制造评审包](docs/board-flow.md)。确认后在独立副本导入元件、布线、重开并检查飞线和规则，导出原生 Gerber、钻孔、BOM 与贴片坐标。支持矩形空板、[方向搜索和分网加宽](docs/board-orientation.md)、[拥挤布局回退和布线重试](docs/dense-board.md)。底贴和[多边形贴片盘](docs/polygon-cam.md)限离线。可预览[副本内封装丝印调整](docs/native-silk.md)，导出后按所选条件复核[阻焊、孔环、丝印和装配](docs/board-process.md)。

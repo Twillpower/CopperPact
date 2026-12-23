@@ -142,6 +142,13 @@ def audit_package(filename, expected, *, process=None, assembly=None, legend_out
         ensure(cam == decode(payload["cam-check.json"].decode("utf8")), "制造文件记录不符")
         result = dict(mode="offline", status="review_required", release_allowed=False, cam_check=cam,
                       sha256=expected, project_sha256=project, native=manifest["native"])
+        profile = decode(payload["constraints.json"].decode("utf8"))
+        from .board_signal import enabled
+        if "routing_review" in board or enabled(profile.get("rules", {})):
+            ensure(digest(profile["rules"]) == digest(board["rules"]) and
+                   digest(profile["keepouts"]) == digest(board["keepouts"]) and
+                   digest(profile["board"]) == digest(board["board"]), "归档板框、禁区或布线规则不符")
+            result["routing_review"] = board["routing_review"]
         ensure(process is not None or (assembly is None and legend_out is None), "装配或丝印复核需指定工艺")
         if manifest["native"]:
             from .board_native import check_gerber
@@ -153,7 +160,7 @@ def audit_package(filename, expected, *, process=None, assembly=None, legend_out
                    and native["release_allowed"] is False and native["drc_errors"] == native["ratlines"] == 0,
                    "原生工程、规则记录或光绘与清单不符")
             check_gerber(gerber, board)
-            _check_silk(native, decode(payload["constraints.json"].decode("utf8")), board,
+            _check_silk(native, profile, board,
                         {k[8:]:v for k,v in payload.items() if k.startswith("Circuit/")}, gerber)
             layers = result["layers"] = verify_layers(board, gerber)
             if "native/layers.json" in payload:
@@ -206,6 +213,8 @@ def _prepare(folder, profile, native, recover=None):
                  native=native, constraints=digest(profile), board=digest(board), files=_index(cam))
     result = dict(status="review_required", release_allowed=False, source=identity,
                   board_sha256=scope["board"], native=native, cam_check=audit)
+    if "routing_review" in board:
+        result["routing_review"] = board["routing_review"]
     if ink:
         scope["footprint_silk"] = result["footprint_silk"] = ink
     if resume:

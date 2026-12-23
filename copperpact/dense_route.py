@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 
-from . import pcb_batch
+from . import board_signal, pcb_batch
 from .contract import fields
 
 
@@ -90,7 +90,7 @@ def route(spec, rules, initial, verify):
         jobs = [[n, [widths[n]], bridges] for n in order]
         trial = dict(spec, pitch=pitch, pads=pads, jobs=jobs, lines=[], vias=[],
                      connected=[], preferred=[])
-        result = pcb_batch.batch(trial, _quota=quota)
+        result = board_signal.batch(trial, rules, quota=quota)
         if result["unselected"]:
             raise ValueError("布线复试遗漏网络")
         blocked = result["remaining"]

@@ -350,6 +350,21 @@ class Conversation:
                                       lines=len(layout["lines"]), vias=len(layout["vias"]))
             self.board_request = profile, native, result["approval"]
             notice = "已规划双层板。"
+            review = result.get("routing_review", {})
+            for pair in review.get("pairs", []):
+                notice += (" / ".join(pair["nets"]) + f' 顶层平行段 {pair["parallel"]} µm，'
+                           f'边距 {pair["gap"]} µm，线长差 {pair["skew"]} µm。')
+            if "plane" in review:
+                plane = review["plane"]
+                notice += (f'底层 {plane["net"]} 静态参考铜 {plane["strips"]} 条，'
+                           f'{len(plane["anchors"])} 个接点。')
+                if plane["covered"]:
+                    notice += (f'绿色虚框内回流覆盖通过，插件端允许豁免 '
+                               f'{profile["rules"]["plane"]["escape"]} µm。')
+            elif review:
+                notice += "未检查参考面覆盖。"
+            if review:
+                notice += "未验证阻抗和实板信号完整性。"
             if "footprint_silk" in result:
                 ink = result["footprint_silk"]
                 rows = ink["changes"]

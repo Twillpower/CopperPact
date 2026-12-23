@@ -6,7 +6,7 @@ from heapq import heappop, heappush
 from itertools import product
 from math import isqrt
 
-from . import pcb_batch, pcb_place, pcb_rules
+from . import board_signal, pcb_place, pcb_rules
 from .contract import digest, fields, string
 from .pad_polygon import bounds as polygon_bounds
 
@@ -90,7 +90,8 @@ def _placement(spec):
              "需要零原点矩形板框")
     dimensions = "edge gap grid clearance width step limit".split()
     _require(type(rules) is dict, "板级规则无效")
-    fields(rules, set(dimensions) | {"mask", "bridge"} | ({"widths", "dense"} & rules.keys()))
+    fields(rules, set(dimensions) | {"mask", "bridge"} |
+           ({"widths", "dense", "plane", "pairs"} & rules.keys()))
     _require(type(rules.get("dense", False)) is bool, "拥挤板选项须为布尔值")
     _require(all(type(rules[k]) is int and 0 < rules[k] <= 10**7 for k in dimensions)
              and type(rules["mask"]) is int and 0 <= rules["mask"] < 10**7, "板级规则无效")
@@ -180,6 +181,14 @@ def _absolute(spec, layout):
             pads.append(dict(ref=ref, pin=pad["pin"], net=pad["net"], at=[x, y],
                              size=[w, h], drill=d, shape=shape, **extra))
     _pad_clearance(spec["board"], geometry, gap, rules["mask"])
+    candidate = dict(unit="um", board=spec["board"], rules=rules, parts=parts, pads=pads)
+    return candidate, _routing(spec, geometry), drills
+
+
+def _routing(spec, geometry):
+    rules = spec["rules"]
+    bridge, gap = rules["bridge"], rules["clearance"]
+    ring = bridge["ring"] if bridge else 1
     # The search API always allocates a hole mask. Zero allowed transitions
     # disables it completely when the caller has not supplied a via geometry.
     if bridge:
@@ -189,8 +198,28 @@ def _absolute(spec, layout):
     routing = dict(unit="um", board=spec["board"][2:], edge=rules["edge"], gap=gap, pitch=rules["step"],
                    via=[diameter, drill, ring, clear, diameter+clear], keepouts=spec["keepouts"],
                    min_width=rules["width"], pads=geometry, budget=25000)
-    candidate = dict(unit="um", board=spec["board"], rules=rules, parts=parts, pads=pads)
-    return candidate, routing, drills
+    return routing
+
+
+def check_routed_copper(board, outlines):
+    """Recover pad geometry from the CAM input, without placement or route search."""
+    geometry, drills = [], {}
+    bottom = {p["ref"] for p in board["parts"] if p.get("side") == "Bottom"}
+    for i, pad in enumerate(board["pads"]):
+        x, y = pad["at"]
+        ref, pin = pad["ref"], pad["pin"]
+        a, b = [(n+1)//2 for n in pad["size"]]
+        box = outlines.get((ref, pin), (x-a, y-b, x+a, y+b))
+        key = f"pad-{i}"
+        drills[key] = pad["drill"]
+        layer = 0 if pad["drill"] else 2 if ref in bottom else 1
+        geometry.append([key, pad["net"], layer, x, y, *box])
+    rules = board["rules"]
+    _require(type(board.get("keepouts")) is list, "缺少参考铜禁区")
+    routing = _routing(board, geometry)
+    _geometry(routing, drills, rules, board["lines"], board["vias"])
+    lines = board_signal.verify(board, routing)
+    _connected(geometry, lines, board["vias"], rules["limit"])
 
 
 def _pad_clearance(board, pads, gap, mask):
@@ -235,7 +264,8 @@ def _route(spec, rules):
         attempted.add(key)
         jobs = [[n, [rules.get("widths",{}).get(n,rules["width"])],
                  2 if rules["bridge"] else 0] for n in priority]
-        result = pcb_batch.batch(dict(spec, jobs=jobs, lines=[], vias=[], connected=[], preferred=[]))
+        result = board_signal.batch(dict(spec, jobs=jobs, lines=[], vias=[], connected=[], preferred=[]),
+                                    rules)
         blocked = dict.fromkeys(result["remaining"])
         _require(not result["unselected"], "布线遗漏网络")
         for path in result["routes"]:
@@ -370,7 +400,9 @@ def _geometry(spec, drills, constraints, lines, vias):
 def verify(spec, board):
     """Verify against the original inputs, without rerunning the placement or route search."""
     options = _options(spec)
-    fields(board, ("unit", "board", "rules", "parts", "pads", "lines", "vias"))
+    _require(type(spec.get("rules")) is dict, "板级规则无效")
+    extras = {"routing_review", "keepouts"} if board_signal.enabled(spec["rules"]) else set()
+    fields(board, {"unit", "board", "rules", "parts", "pads", "lines", "vias"} | extras)
     _require(type(board["parts"]) is list and len(board["parts"]) == len(options), "缺少器件记录")
     points, chosen = {}, []
     for p, angles in zip(board["parts"], options):
@@ -385,7 +417,8 @@ def verify(spec, board):
     for k, value in expected.items():
         _require(digest(board[k]) == digest(value), "板框、规则、器件或焊盘不符 " + k)
     _geometry(routing, drills, spec["rules"], board["lines"], board["vias"])
-    _connected(routing["pads"], board["lines"], board["vias"], spec["rules"]["limit"])
+    ordinary = board_signal.verify(board, routing)
+    _connected(routing["pads"], ordinary, board["vias"], spec["rules"]["limit"])
     return True
 
 
@@ -422,8 +455,13 @@ def _retry(spec, failures):
             def validate(lines, vias):
                 _geometry(routing, drills, spec["rules"], lines, vias)
                 _connected(routing["pads"], lines, vias, spec["rules"]["limit"])
+                if board_signal.enabled(spec["rules"]):
+                    trial = dict(board, lines=lines, vias=vias)
+                    board_signal.finish(trial, routing)
+                    _geometry(routing, drills, spec["rules"], trial["lines"], vias)
 
             board["lines"], board["vias"] = route(routing, spec["rules"], initial, validate)
+            board_signal.finish(board, routing)
             verify(spec, board)
             return deepcopy(board)
         except ValueError as exc:
@@ -451,6 +489,7 @@ def plan(spec):
             layout = pcb_place.place(placement)
             board, routing, _ = _absolute(oriented, layout)
             board["lines"], board["vias"] = _route(routing, spec["rules"])
+            board_signal.finish(board, routing)
             verify(spec, board)
         except ValueError as exc:
             failure = exc
