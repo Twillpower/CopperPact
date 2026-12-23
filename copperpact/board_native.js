@@ -28,7 +28,49 @@ async function emptyCopper() {
         "existing board geometry");
 }
 
+function markPath(polygon, row) {
+  check(polygon && typeof polygon.getSource === "function", "missing mark polygon");
+  const source = polygon.getSource();
+  check(Array.isArray(source) && source.length === 5 && source[2] === "L" &&
+        [0,1,3,4].every(i => Number.isFinite(source[i])), "invalid mark polygon");
+  if (row) {
+    // A polyline may be stored in reverse order. Never accept a closed or moved stroke.
+    const matches = order => order.every((j,i) =>
+      mil(row[i+1]-0.05) <= source[j] && source[j] <= mil(row[i+1]+0.05));
+    check(matches([0,1,3,4]) || matches([3,4,0,1]), "changed mark polygon");
+  }
+  return source;
+}
+
+async function prepareMarks() {
+  if (a.marks === undefined) return [];
+  check(Array.isArray(a.marks) && a.marks.length > 0 && a.marks.length <= 128, "mark count");
+  check(Array.isArray(a.board) && a.board.length === 4 && [...a.board].every(Number.isSafeInteger) &&
+        a.board[0] === 0 && a.board[1] === 0, "mark board");
+  const seen = new Set(), result = [];
+  for (const row of a.marks) {
+    check(Array.isArray(row) && row.length === 5 && [...row].every(Number.isSafeInteger), "mark row");
+    const [width,x,y,u,v] = row;
+    check(width >= 150 && width <= 250 && (x !== u || y !== v) &&
+          Math.min(x,y,u,v,a.board[2]-x,a.board[2]-u,a.board[3]-y,a.board[3]-v) > width/2,
+          "mark geometry");
+    const key = (x < u || (x === u && y < v) ? [x,y,u,v] : [u,v,x,y]).join(",");
+    check(!seen.has(key), "duplicate mark");
+    seen.add(key);
+    // Prepare all paths before creating even the outline. Use the same PCB frame as the border.
+    const polygon = eda.pcb_MathPolygon.createPolygon([mil(x),mil(y),"L",mil(u),mil(v)]);
+    markPath(polygon,row);
+    result.push([polygon,mil(width)]);
+  }
+  const existing = await P.getAll(undefined,3);
+  check(Array.isArray(existing) && existing.length === 0, "existing top silkscreen");
+  return result;
+}
+
 async function run() {
+  check(a.marks === undefined || a.op === "place", "unexpected marks");
+  check(a.withMarks === undefined || (a.op === "read" && typeof a.withMarks === "boolean"),
+        "unexpected mark readback");
   check(await eda.dmt_Project.waitForReady(undefined,40000), "project not ready");
   const boards = await eda.dmt_Board.getAllBoardsInfo();
   check(boards.length === 1 && boards[0].pcb?.uuid === a.pcb &&
@@ -61,8 +103,10 @@ async function run() {
             !v.getState_PrimitiveLock() && v.getState_Value() === ref && v.getState_ValueVisible(),
             "component changed " + ref);
     }
+    const strokes = await prepareMarks();
     const [l,b,r,t] = a.board.map(mil);
     const path = eda.pcb_MathPolygon.createPolygon([l,b,"L",r,b,r,t,l,t,l,b]);
+    check(path, "board polygon");
     const outline = await P.create("",11,path,4,false);
     check(outline,"outline");
     for (const [k,ref,x,y,sx,sy,fontSize,lineWidth,rotation] of a.points) {
@@ -73,8 +117,19 @@ async function run() {
       check(await A.modify(id(byOwner.get(k)),{x:mil(sx),y:mil(sy),rotation:0,fontSize,lineWidth}),
             "label " + ref);
     }
+    const result = {outline:id(outline)};
+    if (strokes.length) {
+      result.marks = [];
+      for (const [polygon,width] of strokes) {
+        const item = await P.create("",3,polygon,width,false);
+        const uid = item && id(item);
+        check(typeof uid === "string" && uid.trim() && uid !== result.outline &&
+              !result.marks.includes(uid), "mark creation " + result.marks.length);
+        result.marks.push(uid);
+      }
+    }
     check(await D.save(),"placement save");
-    return {outline:id(outline)};
+    return result;
   }
   if (a.op === "lines" || a.op === "vias") {
     const ids = [];
@@ -102,13 +157,17 @@ async function run() {
       locked:v.getState_PrimitiveLock()
     }));
     const border = (await P.getAll(undefined,11)).map(p => [id(p),p.getState_Polygon().getSource()]);
+    const extra = {};
+    if (a.withMarks === true) {
+      extra.marks = (await P.getAll(undefined,3)).map(p => [id(p),markPath(p.getState_Polygon())]);
+    }
     const lines = (await L.getAll()).map(l => [id(l),l.getState_Net(),l.getState_Layer(),
       l.getState_LineWidth(),l.getState_StartX(),l.getState_StartY(),l.getState_EndX(),l.getState_EndY()]);
     const vias = (await V.getAll()).map(v => [id(v),v.getState_Net(),v.getState_X(),v.getState_Y(),
       v.getState_Diameter(),v.getState_HoleDiameter()]);
     const ratlines = (await D.getRatlines()).total;
     const drc = await eda.pcb_Drc.checkDetailed({includeGroups:true});
-    return {...await components(),labels,border,lines,vias,ratlines,drc};
+    return {...await components(),labels,border,lines,vias,ratlines,drc,...extra};
   }
   if (a.op === "gerber") {
     const file = await eda.pcb_ManufactureData.getGerberFile("Gerber");

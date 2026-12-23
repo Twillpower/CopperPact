@@ -192,7 +192,7 @@ def _geometry(body):
     def path(value):
         if type(value) is list:
             return bool(value) and all(map(path, value))
-        return value in ("L", "ARC") or (type(value) in (int, float) and math.isfinite(value))
+        return value in ("L", "ARC", "CIRCLE") or (type(value) in (int, float) and math.isfinite(value))
 
     width = body["width"]
     _require(type(width) in (int, float) and math.isfinite(width) and width >= 0

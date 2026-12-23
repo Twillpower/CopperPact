@@ -53,7 +53,7 @@ def _label(x, y, size, text, *, anchor="middle", angle=0, color=_INK, bold=False
             f' font-weight="{600 if bold else 400}">{_text(text)}</text>')
 
 
-def svg(board):
+def svg(board, *, marks=()):
     """Use one physical coordinate system for both layers; text stays upright in screen space."""
     outlines = _validate(board)
     _, _, w, h = board["board"]
@@ -139,6 +139,13 @@ def svg(board):
         rows.append(f'<rect x="{l}" y="{b}" width="{r-l}" height="{t-b}" fill="none"'
                     f' stroke="{color}" stroke-width="{1.5/scale:g}"{dash}>'
                     f'<title>{_text(ref)} · {_text(part["mpn"])} · {side} {part["rotation"]}°</title></rect>')
+    for mark in marks:
+        obstacles.append(mark["box"])
+        title = _text(f'{mark["ref"]}.{mark["pin"]} · {mark["text"]} · {mark["net"] or "NC"}')
+        rows.append(f'<g stroke="#fff" stroke-linecap="round"><title>{title}</title>')
+        for width, x, y, u, v in mark["lines"]:
+            rows.append(f'<path d="M{x} {y} L{u} {v}" stroke-width="{width}"/>')
+        rows.append("</g>")
     rows.append("</g>")
     for part in parts:
         ref = part["ref"]

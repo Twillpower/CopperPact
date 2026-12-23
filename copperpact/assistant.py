@@ -342,7 +342,8 @@ class Conversation:
             ensure(result["source"]["drawing_sha256"] == self.saved["job_sha256"] and
                    result["source"]["project_sha256"] == self.saved["sha256"], "板级预览与对话工程不一致")
             layout = result.pop("board")
-            self.view["board"] = dict(result, image=svg(layout), rules=profile["rules"],
+            marks = result.get("footprint_silk", {}).get("marks", [])
+            self.view["board"] = dict(result, image=svg(layout, marks=marks), rules=profile["rules"],
                                       placements=[[p["ref"], *p["at"], p.get("side","Top"), p["rotation"]]
                                                   for p in layout["parts"]],
                                       nets=len({p["net"] for p in layout["pads"] if p["net"]}),
@@ -356,6 +357,9 @@ class Conversation:
                 notice += (f"仅在新副本导入前调整 {refs or '无'} 的 {len(rows)} 个封装顶丝印图元，"
                            f"不改原库。图页摘要 {ink['after_sha256'][:12]}。")
                 self.view["board"]["rules"] = dict(profile["rules"], silk=ink["settings"])
+                if marks:
+                    notice += "板级顶丝印另加引脚标识，须核对方向和装配遮挡。" + "、".join(
+                        f'{m["ref"]}.{m["pin"]}（{m["net"] or "NC"}）印 {m["text"]}' for m in marks)
             self.note(notice + "请核对板框、工艺和器件方向，再确认本次导出范围。")
             return
         ensure(self.board_request and body["approval"] == self.board_request[2], "需要当前板级预览确认")

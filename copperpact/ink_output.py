@@ -100,4 +100,20 @@ def check_changes(board, data, plan):
                     raise ValueError(f"原生 GTO 未找到批准的图形 {ref} · {change['id']}")
                 del strokes[line]
                 count += 1
+    # Match the approved board-level lettering separately. No GTO command
+    # consumed for a footprint or earlier letter may stand for another stroke.
+    for mark in plan.get("marks", []):
+        for width, x, y, u, v in mark["lines"]:
+            for line, spans in strokes.items():
+                if len(spans) != 1:
+                    continue
+                a, b, radius = spans[0]
+                if abs(2*radius-width) <= .05 and min(
+                    max(dist(a, (x,y)), dist(b, (u,v))),
+                    max(dist(b, (x,y)), dist(a, (u,v)))) <= .05:
+                    break
+            else:
+                raise ValueError(f"原生 GTO 未找到引脚标识 {mark['ref']}.{mark['pin']}")
+            del strokes[line]
+            count += 1
     return count

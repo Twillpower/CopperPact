@@ -56,6 +56,7 @@ class _Ink:
     bounds: tuple
     edges: list
     fill: bool
+    circle: bool
 
     def clears(self, windows, gap):
         return all(_gap(box, pad) >= r+gap for box, r in self.cells for pad in windows)
@@ -63,6 +64,16 @@ class _Ink:
     def touches(self, other):
         return _gap(self.bounds, other.bounds) == 0 and any(
             _gap(a, b) <= r+s for a, r in self.cells for b, s in other.cells)
+
+
+def _circle_arcs(path):
+    """Expose both signed half-arcs to the same clearance checks as any other path."""
+    if path[:1] != ["CIRCLE"]:
+        return path
+    _check(len(path) == 4, "封装丝印圆形参数无效")
+    x, y, r = map(_number, path[1:])
+    _check(r > 0, "封装丝印圆形半径无效")
+    return [x+r, y, "ARC", 180, x-r, y, "ARC", 180, x+r, y]
 
 
 def _read(kind, body, *, verify=True):
@@ -77,6 +88,7 @@ def _read(kind, body, *, verify=True):
         path = path[0]
     else:
         _check(body.get("polyType", "NORMAL") == "NORMAL", "封装丝印类型不支持")
+        path = _circle_arcs(path)
     _check(type(path) is list and 5 <= len(path) <= 512, "封装丝印路径无效")
 
     def point(i):
@@ -107,7 +119,14 @@ def _read(kind, body, *, verify=True):
             _simple(points)
         # A solid can contain a pad without crossing its boundary.
         cells = [(bounds, 0)]
-    return _Ink(cells, bounds, edges, fill)
+    circle = (not fill and len(edges) == 2 and all(arc for _, _, arc in edges)
+              and points[0] == points[-1] and path[3] == path[7] and abs(path[3]) == 180)
+    if circle:
+        # Endpoint subtraction can add a few ulps to an exactly closed centre.
+        # Require an opening larger than the coordinate rounding in _move.
+        diameter = hypot(path[4]-path[0], path[5]-path[1])
+        _check(diameter-width > 1e-9, "封装丝印圆形无中心间隙")
+    return _Ink(cells, bounds, edges, fill, circle)
 
 
 def _center(box):
@@ -118,7 +137,7 @@ def _nearest(box, windows):
     x, y = _center(box)
     distances = [_gap((x, y, x, y), w) for w in windows]
     best = min(distances)
-    return {i for i, d in enumerate(distances) if d == best}
+    return {i for i, d in enumerate(distances) if d-best <= 1e-7}
 
 
 def _same_mark(before, after, windows):
@@ -133,9 +152,30 @@ def _same_mark(before, after, windows):
     return (a-x)*(u-x)+(b-y)*(v-y) > 0
 
 
-def _move(body, ink, center, shift, rigid, target):
+def _anchors(indices, items, original, center):
+    """Keep opposite ends of an inset arc fixed along the axis it straddles."""
+    fixed = [1, 1]
+    for i in indices:
+        source = items[i][2]["path"]
+        for a, b, arc in original[i].edges:
+            if arc:
+                for axis in (0, 1):
+                    u, v = (source[j+axis]*25.4-center[axis] for j in (a, b))
+                    if u*v <= 0:
+                        fixed[axis] = max(fixed[axis], abs(u)+1, abs(v)+1)
+    return fixed
+
+
+def _move(body, ink, center, shift, rigid, target, fixed):
     """An arc moves rigidly. Only straight spans can bridge two shifted sides."""
     source = body["path"][0] if ink.fill else body["path"]
+    if ink.circle:
+        source = _circle_arcs(source)
+        target = max(target, body["width"])
+        if not rigid:
+            # A free ring can follow a displaced side, never stretch with it.
+            shift = tuple(d if p >= c else -d for d, p, c in zip(shift, _center(ink.bounds), center))
+            rigid = True
     dest = list(source)
     for i in [0, *(j for _, j, _ in ink.edges)]:
         for axis in (0, 1):
@@ -143,7 +183,7 @@ def _move(body, ink, center, shift, rigid, target):
             delta = shift[axis]
             if not rigid:
                 rel = v*25.4-center[axis]
-                if abs(rel) < 1:
+                if abs(rel) < fixed[axis]:
                     delta = 0
                 else:
                     if abs(rel)+delta <= 0:
@@ -206,10 +246,11 @@ def fit(rows, pads, *, width, gap, mask):
     current = list(original)
     dirty = {i for i, ink in enumerate(original) if not ink.clears(windows, gap)
              or not ink.fill and items[i][2]["width"]*25.4 < width}
-    outline = {i for i in dirty if not original[i].fill}
+    circles = {i for i, ink in enumerate(original) if ink.circle}
+    outline = {i for i in dirty if not original[i].fill and not original[i].circle}
     # Include attached, already clear spans so no joint is torn apart.
     while True:
-        linked = {i for i, ink in enumerate(original) if i not in outline and not ink.fill
+        linked = {i for i, ink in enumerate(original) if i not in outline and not ink.fill and not ink.circle
                   and any(ink.touches(original[j]) for j in outline)}
         if not linked:
             break
@@ -219,21 +260,32 @@ def fit(rows, pads, *, width, gap, mask):
 
     def adjust(indices, rigid):
         nonlocal budget
+        fixed = _anchors(indices, items, original, center) if not rigid else None
+        # Leave a clean mark untouched unless a moving edge would hit or detach it.
+        following = circles-dirty if not rigid else set()
+        indices = [*indices, *sorted(following)]
         for delta in _offsets(1000 if not rigid else 500, 20, span):
             proposed = {}
             for i in indices:
                 kind, uid, body = items[i]
                 ink = original[i]
+                if i in following:
+                    if all(ink.touches(other) == ink.touches(original[j])
+                           for j, (_, other) in proposed.items()):
+                        proposed[i] = (body, ink)
+                        continue
+                    if sum(map(abs, delta)) > 500:
+                        break
                 budget -= len(ink.cells)*len(pads)
                 _check(budget >= 0, "封装丝印搜索预算耗尽")
                 candidate = _move(body, ink, center, delta, rigid,
-                                  target if i in dirty else body["width"])
+                                  target if i in dirty else body["width"], fixed)
                 if candidate is None:
                     break
                 view = _read(kind, candidate, verify=False)
                 if not view.clears(windows, gap):
                     break
-                if ink.fill and not _same_mark(ink.bounds, view.bounds, windows):
+                if (ink.fill or ink.circle) and not _same_mark(ink.bounds, view.bounds, windows):
                     break
                 if any(view.touches(other) != ink.touches(original[j])
                        for j, other in enumerate(current) if j not in indices):

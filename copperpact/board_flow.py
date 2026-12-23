@@ -38,18 +38,30 @@ def _check_silk(native, profile, board, project, gerber):
     if "silk" not in profile:
         ensure("footprint_silk" not in native and "measured_silk" not in native, "缺少封装丝印约束")
         return
-    from .board_native import _document, check_ink
+    from .board_native import _document, _records, check_ink
+    from .board_marks import plan_marks, verify_objects
     from .footprint_patch import check_embedded
     sheet = _document(project, ".esch2")
     ensure(plan and plan["settings"] == profile["silk"] and
            sha256(sheet).hexdigest() == plan["after_sha256"] and
            digest(native["measured_silk"]) == digest(check_ink(board, gerber, plan)), "原生丝印记录不符")
-    check_embedded(sheet, _document(project, ".epcb2"), {"parts": plan["bindings"]})
+    pcb = _document(project, ".epcb2")
+    check_embedded(sheet, pcb, {"parts": plan["bindings"]})
+    if "marks" in profile["silk"]:
+        ensure(plan["keepouts"] == profile["keepouts"] and
+               plan["marks"] == plan_marks(board, plan, profile["keepouts"]), "引脚标识规划不符")
+        rows = [(uid, row) for (doc, _), kind, uid, row in _records(pcb)
+                if doc == "PCB" and kind == "POLY" and row["layerId"] != 11]
+        ensure(len(dict(rows)) == len(rows), "引脚标识重复")
+        verify_objects(plan, dict(rows), ids=native.get("mark_ids"))
+    else:
+        ensure("marks" not in plan and "mark_ids" not in native, "含未批准引脚标识")
 
 
 def _bundle(folder, board, profile, identity, cam, audit, native):
     payload = {"cam/"+name: raw for name, raw in cam.items()}
-    payload.update({"board.json": _json(board), "board.svg": svg(board).encode("utf8"),
+    marks = native.get("footprint_silk", {}).get("marks", []) if native else []
+    payload.update({"board.json": _json(board), "board.svg": svg(board, marks=marks).encode("utf8"),
                     "constraints.json": _json(profile), "cam-check.json": _json(audit)})
     if native:
         root = run_folder(native["folder"])
@@ -184,7 +196,7 @@ def _prepare(folder, profile, native, recover=None):
                all(type(s.get(k)) is int and s[k] >= 150 for k in ("width", "gap"))
                and s["mask"] >= profile["rules"].get("mask", 0),
                "封装丝印要求原生模式、笔宽与间距至少 150 µm，并覆盖开窗预算")
-        ink = preflight(root, identity["project_sha256"], board, s)
+        ink = preflight(root, identity["project_sha256"], board, s, keepouts=profile["keepouts"])
     if recover is not None:
         ensure(native, "恢复 PCB 导出需要原生模式")
         from .board_native import recovery
