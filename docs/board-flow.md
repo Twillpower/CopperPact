@@ -64,6 +64,23 @@ python -B -X utf8 -S -m copperpact.agent_server --resume $source --archive-board
 
 验证时应重新计算来源、约束、CAM、位号和板级摘要，核对导入与重开、规则和实际铜，再比对原生报告、导出字节和光绘摘要。换原件、错目录、缺文件、损坏或修改任一证据应退出 2，不能建立服务或改写已有记录。生成新包后按独立摘要重读，仍不得制造放行。
 
+### 恢复副本已有原生光绘，丝印解析中断
+
+若独立恢复副本已经生成 `native-export.json` 和 `Gerber.zip`，在丝印解析时退出且尚无原生报告，用下面的 Python 接口离线复算。仅适用于已确认的恢复操作。先在仓库根目录用 Python 3.11+ 导入接口，显式提供原理图目录、原约束对象、恢复操作目录、首次保存的板、恢复导出的板和事先独立记录的原生 ZIP 摘要。
+
+```python
+from copperpact.board_flow import repack, audit_package
+review = repack(source, constraints, operation, recover=saved_board,
+                exported=export_copy, gerber_sha256=expected_sha256)
+audit = audit_package(review["package"], review["sha256"], process="jlc-green-1oz")
+```
+
+核验原操作范围、首次导入和铜回执、两个工程文件集及两次原生重开，除 DRC 时间戳以外要求回读一致。重核实际光绘字节、丝印、钻孔及分层。缺失、冲突、已有最终报告或选择其他操作时停止。仅在新目录生成待审结果，`offline_rechecked` 标记该报告为离线复算。原始桥接版本未随中断归档时 `bridge` 为 null。禁止补造回执、写入原目录或启动编辑器。一般直接导出的重封仍须已有原生报告与回执。
+
+离线回归在根目录执行 `python -B -X utf8 -S -m unittest tests.test_board_repack`，预期退出码 0。覆盖换源、改读回、替换 ZIP、缺证据与误用完整归档。
+
+实测在已导出的只读副本上，修复同点直线和反向等形弧的识别后离线重封成功。原生铜线、锡膏、钻表和 76 笔丝印均核对通过。参考条件下 24 项未超限，仍有丝印覆盖过孔铜环投影的提示。工厂选项、盖油、装配和实物未核准。此次覆盖中断恢复，未证明连续写入与归档。
+
 ## 评审包和边界
 
 在原生导出后可按明确选择的[工艺条件](board-process.md)复核实际间距、[丝印](board-silk.md)、钢网和[装配](board-assembly.md)。可另生成[独立顶面丝印候选](board-legend.md)供比较。

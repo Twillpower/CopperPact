@@ -91,6 +91,69 @@ class Repack(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "已有"):
             repack(self.op)
 
+    def test_recovery_requires_complete_scope_and_no_original_receipt(self):
+        for kw in (dict(recover=self.target), dict(exported=self.source),
+                   dict(recover=self.target, exported=self.source, gerber_sha256="x"*64)):
+            with self.assertRaisesRegex(ValueError, "同时指定"):
+                flow.repack(self.source, profile(), self.op, **kw)
+        args = dict(recover=self.target, exported=self.source, gerber_sha256="3"*64)
+        prior = flow._prepare(self.source, profile(), True)[4]
+        (self.op/"approved.json").write_text(json.dumps(prior), encoding="utf8")
+        with patch.object(native,"recovery",return_value=self.verified):
+            with self.assertRaisesRegex(ValueError, "范围"):
+                flow.repack(self.source, profile(), self.op, **args)
+            scope = flow._prepare(self.source, profile(), True, self.target)[4]
+            self.assertEqual(scope["recover"], self.verified)
+            (self.op/"approved.json").write_text(json.dumps(scope), encoding="utf8")
+            (self.op/"native-receipt.json").write_text("{}", encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "已有导出"):
+                flow.repack(self.source, profile(), self.op, **args)
+
+    def test_offline_recheck_two_reads_and_separate_gerber_digest(self):
+        clone = self.source.parent/"drawing-duplicate"
+        clone.mkdir()
+        checked = dict(self.verified, folder=self.target.name)
+        ink = {"changes":[]}
+        body = {"board":self.board}
+        self.put("source", body)
+        self.enterContext(patch.object(native, "fingerprint", return_value=checked["project_sha256"]))
+        self.enterContext(patch.object(native, "check_ink", return_value={"segments":2}))
+        self.enterContext(patch.object(native, "_gerber", return_value=b"layer"))
+        obs = dict(self.records["readback"], drc=dict(state="passed", totalCount=0, failedItems=0,
+                   violations=[], groups=[dict(name=g,count=0) for g in native._GROUPS], checkedAt=123))
+        self.put("readback",obs)
+        checked["readback_sha256"]=digest(obs)
+        later = dict(obs, drc=dict(obs["drc"], checkedAt=456))
+        for name,data in (("source",body),("silk",ink),("readback",later),("export",{"data":"AA=="})):
+            (clone/f"native-{name}.json").write_text(json.dumps(data), encoding="utf8")
+        (clone/"Gerber.zip").write_bytes(b"layer")
+
+        def check(sha=sha256(b"layer").hexdigest()):
+            return native.recheck_recovery(self.source,"a"*64,self.board,checked,clone,sha,ink)
+
+        result = check()
+        self.assertTrue(result["offline_rechecked"])
+        self.assertIsNone(result["bridge"])
+        self.assertFalse(result["release_allowed"])
+        self.assertEqual(result["readback_sha256"],digest(later))
+        self.assertEqual(result["initial_readback_sha256"],digest(obs))
+        self.assertFalse((clone/"native-report.json").exists())
+        with self.assertRaisesRegex(OSError, "独立摘要"):
+            check("a"*64)
+        for name,bad in (("native-readback.json", dict(later,lines=[])),
+                         ("native-readback.json", dict(later,ratlines=1)),
+                         ("native-source.json", {}), ("native-silk.json", {}),
+                         ("Gerber.zip", {"wrong":1})):
+            file = clone/name
+            data = file.read_bytes()
+            file.write_text(json.dumps(bad),encoding="utf8")
+            with self.subTest(file=name), self.assertRaises(OSError):
+                check()
+            file.write_bytes(data)
+        (clone/"native-report.json").write_bytes(b"{}")
+        with self.assertRaisesRegex(OSError,"只读恢复"):
+            check()
+
     def test_archive_startup_cannot_enable_host_or_model(self):
         for options in (["--eda"], ["--codex-calls","1"], ["--datasheets"], ["--manual-copy","x"]):
             args = ["app", "--resume", "runs/drawing-source", "--archive-board", "op", "profile", *options]

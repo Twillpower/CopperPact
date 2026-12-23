@@ -268,10 +268,13 @@ def _publish(directory, root, profile, spec, board, cam, result, receipt):
     return result
 
 
-def repack(folder, profile, operation):
-    """Recover only an existing direct export. Never execute a preview or consume a token."""
-    from .board_native import check_export
-    root, spec, board, cam, scope, _, result = _prepare(folder, profile, True)
+def repack(folder, profile, operation, *, recover=None, exported=None, gerber_sha256=None):
+    """Recover an existing export. Never execute a preview or consume a token."""
+    from .board_native import check_export, recheck_recovery
+    ensure((recover is None and exported is None and gerber_sha256 is None) or
+           (recover is not None and exported is not None and type(gerber_sha256) is str
+            and re.fullmatch("[0-9a-f]{64}", gerber_sha256)), "恢复需同时指定两份板和光绘摘要")
+    root, spec, board, cam, scope, resume, result = _prepare(folder, profile, True, recover)
     path = Path.cwd() / operation
     ensure(path.parent in (Path.cwd() / "runs", root.parent) and
            re.fullmatch(r"board-[0-9a-f]{32}", path.name), "需要 runs 下的原板级操作目录")
@@ -286,9 +289,14 @@ def repack(folder, profile, operation):
         return decode(file.read_text("utf8"))
 
     ensure(digest(record("approved.json")) == digest(scope), "原图、约束或板级范围与原操作不符")
-    receipt = record("native-receipt.json")
     verify(spec, board)
-    check_export(root, result["source"]["project_sha256"], board, receipt, ink=scope.get("footprint_silk"))
+    sha, ink = result["source"]["project_sha256"], scope.get("footprint_silk")
+    if resume:
+        ensure(not (directory/"native-receipt.json").exists(), "已有导出回执")
+        receipt = recheck_recovery(root, sha, board, resume, exported, gerber_sha256, ink)
+    else:
+        receipt = record("native-receipt.json")
+        check_export(root, sha, board, receipt, ink=ink)
     # Leave the failed directory and the original approval untouched, even on a second failure.
     target = root.parent / ("repacked-" + secrets.token_hex(16))
     target.mkdir()

@@ -721,14 +721,11 @@ def recovery(folder, source_sha256, board, saved, *, ink=None):
                 **({"mark_ids":placed["marks"]} if strokes(ink) else {}))
 
 
-def check_export(folder, source_sha256, board, receipt, *, ink=None):
-    """Verify a direct export after an interrupted archive, without opening any project."""
-    saved = run_folder(receipt["folder"])
-    require(digest(_evidence(saved, "report")) == digest(receipt), "导出报告与回执不符")
-    checked = recovery(folder, source_sha256, board, saved, ink=ink)
+def _export_receipt(saved, target, source_sha256, board, checked, ink, bridge):
+    """Verify creation evidence on the written board and exported bytes on the read-only copy."""
     observed = _evidence(saved, "readback")
-    require(not checked["legacy_labels"] and checked["readback_sha256"] == digest(observed)
-            and receipt["bridge"].split(".")[:3] == ["4", "1", "128"], "导出证据不完整")
+    require(not checked["legacy_labels"] and checked["readback_sha256"] == digest(observed),
+            "导出证据不完整")
     for op in ("vias", "lines"):
         ids = []
         for i in range(0, len(board[op]), 100):
@@ -739,11 +736,11 @@ def check_export(folder, source_sha256, board, receipt, *, ink=None):
         # The editor may split lines. Only vias retain an exact ID correspondence.
         require(len(set(ids)) == len(ids) and
                 (op != "vias" or set(ids) == {row[0] for row in observed["vias"]}), "原生铜身份不符")
-    data = _gerber(_evidence(saved, "export"), board)
+    data = _gerber(_evidence(target, "export"), board)
     expected = dict(mode="eda", status="review_required", release_allowed=False,
-                    folder=saved.as_posix(), project_sha256=checked["project_sha256"],
+                    folder=target.as_posix(), project_sha256=checked["project_sha256"],
                     board_sha256=digest(board), source_sha256=source_sha256,
-                    gerber_sha256=sha256(data).hexdigest(), bridge=receipt["bridge"],
+                    gerber_sha256=sha256(data).hexdigest(), bridge=bridge,
                     rules_sha256=checked["rules"], readback_sha256=checked["readback_sha256"],
                     components=len(checked["ids"]), pads=len(board["pads"]), lines=len(observed["lines"]),
                     vias=len(observed["vias"]), ratlines=observed["ratlines"],
@@ -752,7 +749,46 @@ def check_export(folder, source_sha256, board, receipt, *, ink=None):
         expected.update(footprint_silk=ink, measured_silk=check_ink(board, data, ink))
         if strokes(ink):
             expected["mark_ids"] = checked["mark_ids"]
+    return expected
+
+
+def check_export(folder, source_sha256, board, receipt, *, ink=None):
+    """Verify a direct export after an interrupted archive, without opening any project."""
+    saved = run_folder(receipt["folder"])
+    require(digest(_evidence(saved, "report")) == digest(receipt), "导出报告与回执不符")
+    checked = recovery(folder, source_sha256, board, saved, ink=ink)
+    require(receipt["bridge"].split(".")[:3] == ["4", "1", "128"], "导出证据不完整")
+    expected = _export_receipt(saved, saved, source_sha256, board, checked, ink, receipt["bridge"])
     require(digest(expected) == digest(receipt), "原生导出证据与存档不一致")
+
+
+def recheck_recovery(folder, source_sha256, board, checked, exported, gerber_sha256, ink):
+    """Recompute a missing silk report only from two independently persisted host reads."""
+    saved = run_folder("runs/" + checked["folder"])
+    target = run_folder(exported)
+    require(ink and target not in (folder, saved) and not (target/"native-report.json").exists()
+            and not any(target.glob("native-import*")) and not any(target.glob("native-place*"))
+            and not any(target.glob("native-lines-*")) and not any(target.glob("native-vias-*")),
+            "需要未完成报告的只读恢复副本")
+    require(fingerprint(target) == fingerprint(saved) == checked["project_sha256"]
+            and digest(_evidence(target, "source")) == digest(_evidence(saved, "source"))
+            and digest(_evidence(target, "silk")) == digest(ink), "恢复导出来源不符")
+    first, second = (_evidence(p, "readback") for p in (saved, target))
+    _check_rules(second)
+
+    def invariant(data):
+        return digest(dict(data, drc={k:v for k,v in data["drc"].items() if k != "checkedAt"}))
+
+    require(digest(first) == checked["readback_sha256"] and invariant(first) == invariant(second),
+            "两次原生重开结果不符")
+    result = _export_receipt(saved, target, source_sha256, board, checked, ink, None)
+    archive = target/"Gerber.zip"
+    require(archive.resolve() == archive and archive.is_file() and archive.stat().st_nlink == 1
+            and archive.stat().st_size <= 5500000 and
+            sha256(archive.read_bytes()).hexdigest() == gerber_sha256 == result["gerber_sha256"],
+            "恢复导出光绘与独立摘要不符")
+    return dict(result, readback_sha256=digest(second), initial_readback_sha256=digest(first),
+                resumed_sha256=checked["project_sha256"], offline_rechecked=True)
 
 
 def apply(folder, source_sha256, board, *, resume=None, ink=None):
