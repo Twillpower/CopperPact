@@ -26,6 +26,10 @@
 
 ## 离线复跑
 
+从仓库根目录执行 `python -B -X utf8 -S -m unittest tests.test_codex tests.test_records regression.r3_moves -v`。采用替身测试请求模式、排版记录的独立保存和每次移动的确认，预期退出 0。普通需求提案会额外核对原话依据。`structured` 只负责传递指定模式与解析 JSON，调用方仍需校验业务含义。`copperpact.arrangement.v1` 存档本身不授予写入权限。
+
+仅在获准的独立通信图测试副本上，可另用 `python -B -X utf8 -S -m regression.r3_moves <基线目录> --real-eda` 实测。脚本分别预览端子和旁路电容的移动，逐次等待输入本次完整摘要。跳过或输入错误即停止。可用 `--user <手改回读目录>` 提供已移动的版本。结果应保留端子位置，旧摘要失效，两份源工程摘要不变。任一步失败保留现场，先核对回执与源工程再决定是否重新预览。
+
 从仓库根目录运行。需 Python 3.11+、Node.js 及预先安装的 pip、setuptools 77.0.3+ 和 wheel。构建测试仅取源码包、构建元数据和许可文件，在临时目录中离线打包、安装并执行。
 
 ```powershell

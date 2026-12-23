@@ -6,10 +6,22 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from copperpact.records import save
+from copperpact.records import read_request, save
 
 
 class ArchivePathTests(unittest.TestCase):
+    def test_arrangement_is_separate_and_not_an_arbitrary_filename(self):
+        with tempfile.TemporaryDirectory() as work, contextlib.chdir(work):
+            data = {"schema": "copperpact.arrangement.v1", "name": "../../other"}
+            path = save(data)
+            self.assertEqual(path.name, "arrangement.json")
+            self.assertTrue(path.parent.name.startswith("layout-"))
+            self.assertEqual(path.parent.parent, Path("runs"))
+            self.assertEqual(read_request(path)[0], data)
+            self.assertNotEqual(save(data), path)
+            with self.assertRaises(ValueError):
+                save(dict(data, schema="copperpact.arrangement.v2"))
+
     def test_equivalent_working_directory(self):
         with tempfile.TemporaryDirectory() as work, contextlib.chdir(work):
             # Simulate two spellings of the same directory, even on non-Windows CI.

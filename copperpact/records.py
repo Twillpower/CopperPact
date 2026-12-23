@@ -21,9 +21,11 @@ def read_request(filename: str) -> tuple[dict, str]:
 
 
 def save(report: dict) -> Path:
-    if report["schema"] not in (INTENT, PLAN):
+    if report["schema"] not in (INTENT, PLAN, "copperpact.arrangement.v1"):
         raise ValueError("未知的输出类型")
     kind, name = ("wish", "intent.json") if report["schema"] == INTENT else ("plan", "plan.json")
+    if report["schema"] == "copperpact.arrangement.v1":
+        kind, name = "layout", "arrangement.json"
     # 模型和用户文本均不参与路径拼接。每次新建目录，用临时文件避免暴露半份结果。
     root = Path("runs")
     root.mkdir(exist_ok=True)

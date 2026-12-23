@@ -64,6 +64,12 @@ def _run(args, work, data="", timeout=15):
 
 def propose(turns: list[str]) -> tuple[dict, dict]:
     validate_turns(turns)
+    data, provider = structured(PROMPT, turns, schema())
+    validate_proposal(data, turns)
+    return data, provider
+
+
+def structured(prompt, payload, output_schema):
     exe = shutil.which("codex.exe" if os.name == "nt" else "codex")
     if not exe:
         raise HostError("找不到 Codex CLI，请先核对 codex --version")
@@ -74,23 +80,22 @@ def propose(turns: list[str]) -> tuple[dict, dict]:
             raise HostError("未确认 ChatGPT 登录，不发送需求，请核对 codex login status")
         spec = Path(work) / "schema.json"
         answer = Path(work) / "proposal.json"
-        spec.write_text(json.dumps(schema()), encoding="utf-8")
+        spec.write_text(json.dumps(output_schema), encoding="utf-8")
         args = [exe, "--ask-for-approval", "never", "exec", "--ephemeral",
                 "--ignore-user-config", "--no-subagents", "--skip-git-repo-check",
                 "--sandbox", "read-only", "--disable", "apps", "--disable", "plugins",
                 "--disable", "shell_tool", "--disable", "unified_exec",
                 "-c", 'web_search="disabled"', "--color", "never",
                 "--output-schema", str(spec), "--output-last-message", str(answer), "-"]
-        request = PROMPT + json.dumps(turns, ensure_ascii=False)
+        request = prompt + json.dumps(payload, ensure_ascii=False)
         log = _run(args, work, request, timeout=120)
         if not answer.is_file() or answer.stat().st_size > 128_000:
             raise HostError("Codex 缺少最终提案或结果过大")
         data = decode(answer.read_text(encoding="utf-8"))
-        validate_proposal(data, turns)
 
     # 仅读取 CLI 固定标题，不让模型自述版本。无标题时保留未知。
     cli = re.search(r"^codex-cli ([\w.+-]+)", version, re.M)
     model = re.search(r"^model:[ \t]*([\w.-]+)", log, re.M)
     return data, {"kind": "codex", "provider": "OpenAI",
                   "cli": cli[1] if cli else "unknown", "model": model[1] if model else "unknown",
-                  "prompt_sha256": hashlib.sha256(PROMPT.encode()).hexdigest()}
+                  "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()}
