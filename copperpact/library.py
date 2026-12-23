@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import argparse
 from datetime import datetime, timezone
 import json
+import logging
 import re
 import sys
 from pathlib import Path
@@ -35,11 +36,20 @@ def search(project, key, page=1):
     """Query a bounded public catalog page. Never evaluate catalog text or follow its URLs."""
     require(isinstance(key,str) and re.fullmatch(r"[A-Z0-9]{3,24}",key)
             and type(page) is int and 1 <= page <= 6, "检索词或页码超出范围")
-    project.guard()
-    rows = project.call("invoke","--session",project.sid,"--timeout","120000","--code",SEARCH,
-                        "--args",json.dumps(dict(key=key,page=page)))
+    rows = project._catalog(SEARCH, dict(key=key, page=page))
     require(type(rows) is list and len(rows)<=100 and all(type(r) is dict for r in rows), "系统库响应异常")
     return rows
+
+
+def _temporary(cause):
+    # CLI text can contain catalog data or credentials. Never classify by message.
+    if isinstance(cause, subprocess.TimeoutExpired):
+        return None if cause.output or cause.stderr else "超时"
+    if isinstance(cause, TimeoutError):
+        return "超时"
+    if isinstance(cause, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
+        return "连接中断"
+    return None
 
 
 class Project:
@@ -47,6 +57,7 @@ class Project:
     visible = False
     handoff = False
     verify_visible = False
+    catalog_retries = 0
 
     def __init__(self, *, drawing=False):
         self.exe = shutil.which("lceda-pro.exe")
@@ -86,7 +97,12 @@ class Project:
         return version
 
     def sessions(self):
-        return {str(s["sessionId"]): s for s in self.call("session", "list")}
+        rows = self.call("session", "list")
+        require(type(rows) is list and all(type(s) is dict and type(s.get("sessionId")) in (int, str)
+                and str(s["sessionId"]).strip() for s in rows), "会话列表格式异常")
+        sessions = {str(s["sessionId"]): s for s in rows}
+        require(len(sessions) == len(rows), "会话标识重复")
+        return sessions
 
     def guard(self):
         row = self.sessions().get(self.sid, {})
@@ -139,10 +155,48 @@ class Project:
             require(result["status"] == "closed", "请检查编辑器会话")
             self.sid = None
 
+    def _catalog(self, script, params):
+        """Only these two fixed reads may repeat. Never wrap call() or opened()."""
+        require(script is SEARCH or script is LOOKUP, "仅可执行固定查库脚本")
+        require(type(self.sid) is str and self.sid.strip() and not self.handoff, "无独占查库会话")
+        label = "系统库检索" if script is SEARCH else "系统库详情"
+
+        def scope():
+            return self.sid, self.path, self.folder, self.exe, self.visible, self.handoff
+
+        original = scope()
+        command = ("invoke", "--session", self.sid, "--timeout", "120000",
+                   "--code", script, "--args", json.dumps(params))
+        reason = None
+        for attempt in (1, 2):
+            require(scope() == original, "查库工程或会话已变化")
+            try:
+                self.guard()
+            except (OSError, ValueError, RuntimeError, TypeError):
+                raise EdaError("查库会话核验失败，请检查工程归属和本机连接") from None
+            require(scope() == original, "查库工程或会话已变化")
+            if attempt == 2:
+                logging.getLogger(__name__).warning("%s%s，已核验原会话，补试一次", label, reason)
+                self.catalog_retries += 1
+            try:
+                result = self.call(*command)
+            except EdaError as exc:
+                reason = _temporary(exc.__cause__)
+                if not reason:
+                    raise EdaError(f"{label}失败，请检查连接、权限和返回格式") from None
+                if attempt == 2:
+                    raise EdaError(f"{label}第 2 次{reason}，已停止查询") from None
+            else:
+                require(scope() == original, "查库工程或会话已变化")
+                return result
+
     def query(self, codes):
-        self.guard()
-        return self.call("invoke", "--session", self.sid, "--timeout", "120000",
-                         "--code", LOOKUP, "--args", json.dumps({"codes": codes}))
+        codes = tuple(codes)
+        rows = self._catalog(LOOKUP, {"codes": codes})
+        require(type(rows) is list and len(rows) == len(codes), "返回数量不符")
+        require(all(type(row) is dict and row.get("code") == code for row, code in zip(rows, codes)),
+                "返回编号不符")
+        return rows
 
 
 LOOKUP = """

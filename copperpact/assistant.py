@@ -504,6 +504,8 @@ class Conversation:
         job, study, source = synthesize(self.project, self.gate, *research(self.gate))
         self._gate_selection(job, study, source, preview_sheet(job, source))
         manual = study["manual"]
+        if len(manual.get("attempts", [])) > 1:
+            self.note("TI 手册" + manual["attempts"][0] + "，本次查库内重试成功。")
         candidate = study["candidate"]
         self.stage = "preview"
         self.note(f"查到 {manual['mpn']} · {candidate['code']} · {manual['package']}。"

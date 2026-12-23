@@ -2,16 +2,15 @@
 
 from decimal import Decimal
 from hashlib import sha256
-from http.client import HTTPException
 from itertools import product
 import json
 import re
 import subprocess
 import sys
-from time import monotonic
 from urllib.request import build_opener
 
 from .datasheets import Direct
+from .manual_fetch import Unavailable, fetch_pdf
 from .sheet import ensure
 
 FAMILY = "SN74LVC1G"
@@ -133,16 +132,9 @@ def consult(mpn):
 def ti_pages(family, *, ordered=True):
     ensure(re.fullmatch(r"[A-Z0-9]{3,24}", family), "手册系列名称不合法")
     url = "https://www.ti.com/lit/ds/symlink/" + family.lower() + ".pdf"
-    raw = bytearray()
-    deadline = monotonic() + 120
     try:
-        with build_opener(Direct()).open(url, timeout=20) as response:
-            ensure(response.geturl() == url and response.status == 200, "手册来源异常")
-            while piece := response.read1(65536):
-                raw.extend(piece)
-                ensure(len(raw) <= 6_000_000, "手册超过 6 MB 上限")
-                ensure(monotonic() <= deadline, "手册下载超过 120 秒")
-    except (HTTPException, OSError) as exc:
-        raise ValueError("未能读取 TI 公开 PDF，本轮不沿用历史手册。") from exc
+        raw, attempts = fetch_pdf(url, build_opener(Direct()), timeout=20, budget=120, limit=6_000_000)
+    except Unavailable as exc:
+        raise ValueError(f"未能读取 TI 公开 PDF（{exc}），本轮不沿用历史手册。") from None
     ensure(raw.startswith(b"%PDF-") and raw.rstrip().endswith(b"%%EOF"), "手册 PDF 格式异常或不完整")
-    return read_pdf(raw, ordered=ordered), dict(url=url, sha256=sha256(raw).hexdigest())
+    return read_pdf(raw, ordered=ordered), dict(url=url, sha256=sha256(raw).hexdigest(), attempts=attempts)

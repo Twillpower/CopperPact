@@ -1,12 +1,11 @@
 """Versioned engineering index. Only fixed public PDFs may be fetched, never a URL from a turn."""
 
 from hashlib import sha256
-from http.client import HTTPException
-from time import monotonic
 from urllib.request import HTTPRedirectHandler, build_opener
 
 from .catalog import TI, PARTS, BYPASS, OBSERVED, OBSERVED_SHA256
 from .contract import digest
+from .manual_fetch import Unavailable, fetch_pdf
 from .modules import candidates, choose, route
 
 
@@ -45,26 +44,16 @@ def retrieve(vendor, online):
     record = dict(edition=edition, url=url, sha256=expected, status="本地资料索引")
     if not online:
         return record
-    deadline = monotonic() + 12
     try:
-        with build_opener(Direct()).open(url, timeout=8) as response:
-            if response.status != 200 or response.geturl() != url:
-                raise OSError
-            fingerprint = sha256()
-            total = 0
-            while chunk := response.read1(65536):
-                if not total and not chunk.startswith(b"%PDF-"):
-                    raise OSError
-                total += len(chunk)
-                if total > 4_000_000 or monotonic() > deadline:
-                    raise OSError
-                fingerprint.update(chunk)
-    except (OSError, HTTPException):
-        record["status"] = "未能在线核对，采用本地资料索引"
+        raw, attempts = fetch_pdf(url, build_opener(Direct()), timeout=20, budget=60, limit=4_000_000)
+    except Unavailable as exc:
+        record["attempts"] = exc.attempts
+        record["status"] = f"未能在线核对（{exc}），采用本地资料索引"
         return record
-    if fingerprint.hexdigest() != expected:
+    if sha256(raw).hexdigest() != expected:
         raise ValueError(edition + " 的在线文件已变更，请先复核资料版本。")
-    record["status"] = "在线 PDF 摘要一致"
+    record["attempts"] = attempts
+    record["status"] = "在线 PDF 摘要一致" + (f"（{attempts[0]}后重试成功）" if len(attempts) > 1 else "")
     return record
 
 
