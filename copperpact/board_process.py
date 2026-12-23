@@ -7,7 +7,7 @@ from math import hypot, pi
 from zipfile import ZipFile
 
 from .board_assembly import inspect_assembly
-from .board_layers import _parse, verify_layers
+from .board_layers import _parse, _track_nets, verify_layers
 from .board_native import _drills, _records
 from .contract import fields, digest, string
 from .pcb_rules import _box_gap, _line_gap
@@ -121,13 +121,16 @@ def _measure(board, data, config):
         hole_shapes.append((center, _flash(name, None, point, ("circle",diameter,diameter,0))))
     for (a,s),(b,t) in combinations(hole_shapes,2):
         sample("via_gap" if a in vias and b in vias else "pth_gap", s.gap(t), s.key, t.key)
+    measured_count = len(pads)+len(vias)
     for side, layer, mask in ((1,"GTL","GTS"), (2,"GBL","GBS")):
         if layer not in raw:
             continue
         flashes, lines = _parse(raw[layer], layer, precise=True)
+        measured_count += lines.total()
+        ensure(measured_count <= 2000, "工艺逐对检查规模超限")
         windows = _parse(raw[mask], mask, precise=True)[0] if mask in raw else {}
         copper, smd, tracks, masks = {}, [], [], []
-        index = {(width,*sorted(((x,y),(u,v)))):net for net,lev,width,x,y,u,v in board["lines"] if lev == side}
+        owners = _track_nets(board, side, lines)
         for point, tool in flashes.items():
             center = tuple(map(round,point))
             pad = pads.get(center)
@@ -142,7 +145,7 @@ def _measure(board, data, config):
             if not a.net or a.net != b.net:
                 sample("smd_gap", a.gap(b), a.key,b.key)
         for count,(width,start,end) in enumerate(lines.elements()):
-            n = index[round(width),*sorted((tuple(map(round,start)),tuple(map(round,end))))]
+            n = owners[width, start, end]
             a,b = tuple(map(float,start)), tuple(map(float,end))
             box = (*map(min,a,b), *map(max,a,b))
             obj = _Shape(f"{layer} {n} #{count}", n, box, float(width)/2, (a,b))

@@ -1,6 +1,6 @@
 """Read-only geometry comparison for metric 4.5, two-layer LCEDA Gerber exports."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 from decimal import Decimal
 from io import BytesIO
 import re
@@ -94,12 +94,77 @@ def _parse(raw, layer, *, precise=False):
     return flashes, tracks
 
 
+def _span(a, b):
+    """Project a nonempty grid segment onto its supporting line."""
+    (x, y), (u, v) = sorted((a, b))
+    _check((x, y) != (u, v), "铜线长度不足")
+    if x == u:
+        return ("v", x), y, v
+    _check(y == v or abs(y-v) == u-x, "铜线方向不符")
+    slope = (v-y)//(u-x)
+    return (slope, y-slope*x), x, u
+
+
+def _track_nets(board, side, tracks):
+    """Attribute every original stroke once, using the checked board as the net authority."""
+    planned, actual = defaultdict(list), defaultdict(list)
+    for net, layer, width, x, y, u, v in board["lines"]:
+        _check(type(layer) is int and layer in (1, 2), "铜线层无效")
+        if layer == side:
+            _check(type(net) is str and net.strip() and
+                   all(type(n) is int for n in (width, x, y, u, v)) and width > 0,
+                   "铜线网络、坐标或线宽无效")
+            line, lo, hi = _span((x, y), (u, v))
+            planned[line].append((lo, hi, width, net))
+    for stroke, count in tracks.items():
+        _check(count == 1, "光绘铜线重复")
+        _, a, b = stroke
+        line, lo, hi = _span(tuple(map(round, a)), tuple(map(round, b)))
+        actual[line].append((lo, hi, stroke))
+    _check(actual.keys() == planned.keys(), f"第 {side} 层走线缺失、多出或偏移")
+    owners = {}
+    for line, spans in planned.items():
+        # Network and width boundaries are hard stops, even along a continuous line.
+        runs = []
+        for lo, hi, width, net in sorted(spans):
+            _check(not runs or lo >= runs[-1][1], "板图铜线重复覆盖或归属冲突")
+            if runs and lo == runs[-1][1]:
+                _check(runs[-1][3] == net, "相接铜线网络归属冲突")
+                if runs[-1][2] == width:
+                    runs[-1][1] = hi
+                    continue
+            runs.append([lo, hi, width, net])
+
+        pieces = iter(sorted(actual[line]))
+        for cursor, end, width, net in runs:
+            previous = None
+            while cursor < end:
+                piece = next(pieces, None)
+                _check(piece and piece[0] == cursor and piece[1] <= end,
+                       f"第 {side} 层 {net} 走线缺失、重叠或越界")
+                _, cursor, stroke = piece
+                size, a, b = stroke
+                _check(round(size) == width, f"第 {side} 层 {net} 走线宽度不符")
+                if previous:
+                    # The internal join has two measured ends. Do not round away
+                    # a gap, overlap, bend or change of aperture at this point.
+                    old, (x, y), joint = previous
+                    _check(old == size and joint == a and
+                           (a[0]-x)*(b[1]-y) == (a[1]-y)*(b[0]-x),
+                           f"第 {side} 层 {net} 分段铜线不连续、不共线或变宽")
+                owners[stroke] = net
+                previous = stroke
+        _check(next(pieces, None) is None, f"第 {side} 层走线多出或重叠")
+    return owners
+
+
 def _compare(board, layer, raw, differences):
-    flashes, tracks = _parse(raw, layer)
+    positions, tracks = _parse(raw, layer, precise=True)
+    flashes = {tuple(map(round, point)): tool for point, tool in positions.items()}
+    _check(len(flashes) == len(positions), "重复闪孔")
     side = 2 if layer.startswith("GB") else 1
     copper = layer in ("GTL", "GBL")
     mask = layer in ("GTS", "GBS")
-    strokes = Counter()
     expect = {}
 
     def add(pos, shape, width, height, owner):
@@ -107,19 +172,17 @@ def _compare(board, layer, raw, differences):
         expect[tuple(pos)] = shape, width, height, owner
 
     if copper:
-        for _, s, width, x, y, u, v in board["lines"]:
-            if s == side:
-                strokes[width, *sorted(((x, y), (u, v)))] += 1
+        _track_nets(board, side, tracks)
         for _, x, y, diameter, _ in board["vias"]:
             add([x, y], "circle", diameter, diameter, None)
+    else:
+        _check(not tracks, f"{layer} 存在额外走线")
     for pad in board["pads"]:
         hole = pad["drill"] > 0
         if (side == 2 and not hole) or (layer == "GTP" and hole):
             continue
         shape = pad.get("shape", "circle" if hole else "rect")
         add(pad["at"], shape, *pad["size"], pad)
-    _check(strokes == tracks, f"{layer} 走线缺失 {next(iter(strokes-tracks), None)}，"
-                              f"多出 {next(iter(tracks-strokes), None)}")
     _check(expect.keys() == flashes.keys(), f"{layer} 闪孔位置或数量不符")
     for center, (shape, width, height, pad) in expect.items():
         actual, w, h, r = flashes[center]
