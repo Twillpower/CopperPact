@@ -248,6 +248,8 @@ class Conversation:
         if action == "reset":
             self.reset()
             return
+        ensure(not self.view.get("board_only") or action in ("board", "export", "process"),
+               "历史核验图仅支持板级操作，请另开对话修改原理图")
         if self.stage == "checkpoint":
             ensure(action=="create" and self.checkpoint and self.allow_eda and self.integrated and
                    body["approval"]==self.view["approval"], "请先核对保存点并确认，或另开对话")

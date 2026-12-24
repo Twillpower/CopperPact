@@ -131,10 +131,13 @@ class ProjectDialog:
                 ensure(any(item["id"] == body["id"] and item["can_resume"] for item in self.artifacts),
                        "请选择当前项目内可接续的图稿")
                 project_files.resume(folder, body["id"], chat)
+                self.store.check(identifier, version)
             self._open(self.project, chat)
             self._record("resume")
             return
 
+        if self.chat.view.get("board_only") and action in ("board", "export", "process"):
+            project_files.check_board_resume(self.store.directory(identifier), self.chat)
         revision = self.chat.revision
         panel = current.get()
         journal = None

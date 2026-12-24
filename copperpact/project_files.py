@@ -8,7 +8,7 @@ import re
 from tempfile import TemporaryDirectory
 
 from .contract import canonical, decode, digest, fields
-from .project_store import check_path
+from .project_store import ProjectStore, _verification, check_path
 from .sheet import ensure
 from .workspace import files_of, run_folder
 
@@ -107,6 +107,17 @@ def _read(folder, identifier):
     return meta
 
 
+def _board_candidate(root):
+    # A directory, dangling link or unreadable selection record is not an absent one.
+    try:
+        (root / "selection.json").lstat()
+    except FileNotFoundError:
+        for name in ("drawing.json", "report.json", "receipt.json", "observed.json", "sheet.png"):
+            check_path(root / name)
+        return True
+    return False
+
+
 def versions(folder, allow_eda):
     root = folder / "drawings"
     if not root.exists():
@@ -118,19 +129,87 @@ def versions(folder, allow_eda):
             continue
         try:
             meta = _read(folder, path.name)
-            ok = False
-            if allow_eda and meta["resumable"] is True:
+            ok = board_only = False
+            if allow_eda:
                 run = run_folder(Path("runs") / meta["run"])
-                ok = (run / "selection.json").is_file()
-            items.append(dict(id=path.name, kind="原理图", name=meta["time"] + " · " + meta["run"],
-                              can_resume=ok))
+                if meta["resumable"] is True:
+                    ok = (run / "selection.json").is_file()
+                elif meta["resumable"] is False:
+                    board_only = _board_candidate(run)
+            name = meta["time"] + " · " + meta["run"] + (" · 仅接续 PCB" if board_only else "")
+            items.append(dict(id=path.name, kind="原理图", name=name, can_resume=ok or board_only))
         except (ValueError, OSError):
             items.append(dict(id=path.name, kind="原理图", name="缺少记录或版本异常", can_resume=False))
     return sorted(items, key=lambda item: item["name"], reverse=True)
 
 
+def _check_copy(archive, files):
+    """Compare every archived file to its closed original without following links."""
+    def visit(path):
+        check_path(path, folder=True)
+        for item in path.iterdir():
+            if item.is_dir():
+                visit(item)
+            else:
+                name = item.relative_to(archive).as_posix()
+                ensure(name in files, "图稿副本含额外文件")
+                raw = files.pop(name)
+                check_path(item, limit=len(raw))
+                ensure(item.read_bytes() == raw, "图稿副本与原工程不符")
+
+    visit(archive)
+    ensure(not files, "图稿副本缺少原工程文件")
+
+
+def _board_evidence(folder, identifier, meta):
+    from .checkpoint import _reference
+    from .revision import _evidence
+    root = run_folder(Path("runs") / meta["run"])
+    ensure(meta["resumable"] is False and _board_candidate(root), "不能绕过选型记录接续 PCB")
+    # Use the same receipt, PNG, independent pin, identity and DRC checks as snapshot().
+    job, obs, _, report = _evidence(root)
+    files = files_of(root)
+    sha = digest({k: sha256(v).hexdigest() for k, v in files.items()})
+    ensure(sha == meta["sha256"] == report.get("project_sha256") and
+           digest(job) == meta["job"] == report.get("input_sha256") and
+           report.get("observation_identity") == "matched" and report.get("release_allowed") is False and
+           report.get("preview_sha256") and report.get("receipt_sha256") and
+           isinstance(report.get("bridge"), str) and report["bridge"] and
+           isinstance(report.get("folder"), str) and Path(report["folder"]) == root,
+           "缺少完整的原工程重开报告或摘要不符")
+    _check_copy(folder / "drawings" / identifier / "Circuit", files)
+    # Both the original independent pin reference and a completed drawing must
+    # belong to this notebook. A copied archive index alone cannot establish that.
+    source = _reference(folder, job)
+    data = ProjectStore(folder.parent)._read(folder)
+    proof = _verification(dict(stage="verified", output=dict(verified=True, folder=report["folder"],
+                                                             sha256=sha)), "create")
+    ensure(any(event["action"] == "原理图" and not event["error"] and proof in event["verification"]
+               for thread in data["threads"] for event in thread["events"]), "本项目缺少原工程核验记录")
+    return job, obs, report, source
+
+
+def check_board_resume(folder, chat):
+    identifier, expected = chat.saved["board_origin"]
+    meta = _read(folder, identifier)
+    _, _, report, _ = _board_evidence(folder, identifier, meta)
+    ensure(digest(report) == expected, "接续后原核验报告发生变化")
+
+
 def resume(folder, identifier, chat):
     meta = _read(folder, identifier)
+    if meta["resumable"] is False:
+        from .assistant import preview_sheet
+        ensure(chat.stage == "start" and not chat.profile and not chat.reports and chat.allow_eda,
+               "接续 PCB 需要启用 EDA 并使用空白会话")
+        job, obs, report, source = _board_evidence(folder, identifier, meta)
+        preview = preview_sheet(job, source, observed=obs)
+        chat.project = job["project_id"]
+        chat.view = dict(board_only=True, preview=preview)
+        chat._verified(report, job)
+        chat.saved["board_origin"] = identifier, digest(report)
+        chat.note("已重新核对项目中的原理图。缺少历史选型原件，仅可接续 PCB。请重新预览并单独确认写板。")
+        return
     ensure(meta["resumable"] is True, "此版本只能查阅，请从可接续的核验版继续")
     root = run_folder(Path("runs") / meta["run"])
     # Revalidate native files, evidence, selection and bindings before replacing the session.
