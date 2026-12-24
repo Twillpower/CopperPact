@@ -216,7 +216,7 @@ def _window_review(board, pth, scale):
         f'fill="none" stroke="{_WINDOW}" stroke-width="3"/>',
         f'<path d="M1033 {mid+20} v-27 h35 v27 Z M1155 {mid+20} v-27 h35 v27 Z" fill="{_PAD}"/>',
         f'<path d="M1090 {mid} h28 m-8 -8 l8 8 -8 8" fill="none" stroke="#fff" stroke-width="2"/>',
-        _label(1044, mid+39, 15, "原圆角", color=_BODY),
+        _label(1044, mid+39, 15, "圆角对照", color=_BODY),
         _label(1166, mid+39, 15, "目标直角", color=_WINDOW),
     ]
     for i, (face, w, h, names) in enumerate(lines):
@@ -224,6 +224,31 @@ def _window_review(board, pth, scale):
         rows.extend([_label(316, y, 16, face, anchor="start", color=_WINDOW, bold=True),
                      _label(380, y, 16, f"{_mm(w)} × {_mm(h)} mm", anchor="start", color=_BODY),
                      _label(586, y, 16, names, anchor="start", color="#fff")])
+    # The rectangular mask list alone does not identify drill and annulus
+    # changes. Show the validated targets even for round pads in the same job.
+    holes = defaultdict(list)
+    for change in pth.get("changes", ()):
+        key = tuple(change[k] for k in ("drill", "land", "mask", "remaining", "minimum"))
+        holes[key].append(change["ref"]+"."+change["pin"])
+    if holes:
+        height += 22
+        rows.append(_label(56, height, 16, "通孔目标  ·  mm     整排插装与实际公差待核实",
+                           anchor="start", bold=True))
+        for values, names in holes.items():
+            d, land, mask, ring, minimum = map(_mm, values)
+            pins = wrap("  ".join(names), width=29, break_on_hyphens=False)
+            top = height+14
+            height = top+10+22*len(pins)
+            y = (top+height)/2
+            rows.extend(['<g data-hole-target="review">',
+                         f'<rect x="56" y="{top}" width="1168" height="{height-top}" rx="5" fill="#dcebe8"/>',
+                         _label(417, y, 16, "孔径 "+d, anchor="start", bold=True),
+                         _label(563, y, 16, "盘宽 "+land, anchor="start"),
+                         _label(700, y, 16, "窗宽 "+mask, anchor="start"),
+                         _label(845, y, 16, "预算余环 "+ring, anchor="start", bold=True),
+                         _label(1036, y, 16, "要求 ≥ "+minimum, anchor="start")])
+            rows.extend(_label(72, top+16+22*i, 16, label, anchor="start") for i, label in enumerate(pins))
+            rows.append("</g>")
     rows.append("</g>")
     return rows, height+14, paths, bounds
 

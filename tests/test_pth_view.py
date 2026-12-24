@@ -204,6 +204,32 @@ class ThroughHolePreview(unittest.TestCase):
                          [(2960, 2260, 2080, 2080), (910, 1985, 580, 830), (910, 3185, 580, 830)])
         self.assertTrue(all("rx" not in r.attrib and "ry" not in r.attrib for r in edges))
 
+    def test_window_review_keeps_through_hole_limits_visible(self):
+        plan = self._window_plan()
+
+        def rows():
+            doc = ElementTree.fromstring(svg(self.board, pth=plan))
+            return ["".join(g.itertext()) for g in doc.findall('.//{*}g[@data-hole-target]')]
+
+        row, = rows()
+        for word in ("S8.L", "S8.R", "孔径 1.000", "盘宽 2.000", "窗宽 2.080",
+                     "预算余环 0.350", "要求 ≥ 0.300"):
+            self.assertIn(word, row)
+        self.board["parts"][0]["ref"] = "K5"
+        for item in [*self.board["pads"], *self.changes, *plan["rect_windows"]]:
+            if item["ref"] == "S8":
+                item["ref"] = "K5"
+        self.board["pads"][1].update(drill=900)
+        self.changes[1].update(drill=900, minimum=310, remaining=400)
+        a, b = rows()
+        self.assertIn("K5.L", a)
+        self.assertIn("K5.R", b)
+        self.assertIn("孔径 0.900", b)
+        self.assertIn("要求 ≥ 0.310", b)
+        self.changes[1]["mask"] += 1
+        with self.assertRaisesRegex(ValueError, "焊盘不符"):
+            rows()
+
     def test_winding_uses_first_four_physical_strokes_and_ignores_index_tip(self):
         plan = self._window_plan()
         revisions = set()
