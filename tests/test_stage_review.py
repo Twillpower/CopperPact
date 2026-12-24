@@ -93,7 +93,7 @@ class NativeReviewTests(TestCase):
         self.fail(f"未到达保存点 {index}: {state}")
 
     def send(self, view, action):
-        body = dict(self.issuer, command=action, task=view["task"], seq=view["seq"])
+        body = dict(self.issuer, page=view["page"], command=action, task=view["task"], seq=view["seq"])
         return self.c.request(body)
 
     def test_step_undo_redo_and_final_review(self):

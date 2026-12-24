@@ -144,7 +144,7 @@ class Checkpoints(TestCase):
                 sleep(.005)
             self.fail(str(engine.state().get("error")))
         def command(v,kind):
-            return control.request(dict(reader,command=kind,task=v["task"],seq=v["seq"]))
+            return control.request(dict(reader,page=v["page"],command=kind,task=v["task"],seq=v["seq"]))
         written=[]
         @contextmanager
         def opened(project,*,visible):

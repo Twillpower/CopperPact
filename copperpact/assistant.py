@@ -205,7 +205,7 @@ class Conversation:
         self.stage = "start"
 
     def revise(self):
-        self.board_request = self.board_archive = None
+        self.board_request = self.board_archive = self.board_checkpoint = None
         if getattr(self, "automatic", False):
             self.profile = None
         self.automatic = False
@@ -261,7 +261,7 @@ class Conversation:
             self._board(body)
             return
         if self.board_request or "board" in self.view:
-            self.board_request = self.board_archive = None
+            self.board_request = self.board_archive = self.board_checkpoint = None
             self.view.pop("board", None)
             self.revision = secrets.token_hex(16)
         if self.stage not in ("failed", "complete"):
@@ -330,9 +330,10 @@ class Conversation:
         else:
             self._send(body["text"], body["model"])
 
-    def _board(self, body):
+    def _board(self, body, *, snapshot=None):
         from .board_flow import execute
         from .board_view import svg
+        from .visual import Takeover
         from .workspace import fingerprint
         ensure(self.hand is None, "请先核对手改或放弃合并，再规划 PCB")
         ensure(self.saved and self.stage == "verified" and self.view.get("output") == self.saved["output"],
@@ -346,12 +347,21 @@ class Conversation:
             profile, native = deepcopy(body["profile"]), body["native"]
             ensure(not native or self.allow_eda, "未授权原生 PCB 写入")
             self.revision = secrets.token_hex(16)
-            self.board_request = self.board_archive = None
+            self.board_request = self.board_archive = self.board_checkpoint = None
             self.view.pop("board", None)
             result = execute(folder, profile, native=native)
             ensure(result["source"]["drawing_sha256"] == self.saved["job_sha256"] and
                    result["source"]["project_sha256"] == self.saved["sha256"], "板级预览与对话工程不一致")
             layout = result.pop("board")
+            approval = result["approval"]
+            if native and self.integrated:
+                from .board_visual import labels as stage_labels
+                result["foreground"] = True
+                result["steps"] = stage_labels(layout)
+            if snapshot:
+                ensure(self.integrated and native, "请在插件中恢复 PCB")
+                result["checkpoint"] = snapshot.verify(folder,result,layout)
+                result["approval"] = digest([approval,snapshot.checksum,self.revision])
             marks = result.get("footprint_silk", {}).get("marks", [])
             pth = result.get("footprint_silk", {}).get("pth")
             indexes = result.get("footprint_silk", {}).get("indexes", [])
@@ -363,7 +373,8 @@ class Conversation:
                                                   for p in layout["parts"]],
                                       nets=len({p["net"] for p in layout["pads"] if p["net"]}),
                                       lines=len(layout["lines"]), vias=len(layout["vias"]))
-            self.board_request = profile, native, result["approval"]
+            self.board_request = profile, native, approval
+            self.board_checkpoint = snapshot
             notice = "已规划双层板。"
             if labels:
                 notice += (f"顶面位号 {labels[0][5]} mil，笔宽 7 mil。虚框为预留范围，"
@@ -423,15 +434,32 @@ class Conversation:
                                        f'最小值在 {weakest["ref"]}.{weakest["pin"]}，'
                                        f'约 {weakest["advantage_um"]} µm，最近邻脚为 '
                                        + ".".join(weakest["nearest_other"]) + "。")
+            if snapshot:
+                notice += "已核对 PCB 保存点。确认后在新副本恢复并等待审核。"
             self.note(notice + "请核对板框、工艺和器件方向，再确认本次导出范围。")
             return
-        ensure(self.board_request and body["approval"] == self.board_request[2], "需要当前板级预览确认")
+        ensure(self.board_request, "需要当前板级预览确认")
         profile, native, approval = self.board_request
+        snapshot = self.board_checkpoint
+        token = digest([approval,snapshot.checksum,self.revision]) if snapshot else approval
+        ensure(body["approval"]==token==self.view["board"]["approval"], "需要当前板级预览确认")
         ensure(not native or self.allow_eda, "未授权原生 PCB 写入")
+        if native and self.integrated:
+            from .live_control import current
+            from .board_checkpoint import Journal
+            panel = current.get()
+            ensure(panel and panel.chat is self, "请在插件确认前台 PCB 绘制")
+            panel.board = self.view["board"]
+            if panel.board_journal is None:
+                panel.board_journal = Journal(None,self.saved,profile,panel.board["board_sha256"],snapshot)
         self.revision = secrets.token_hex(16)
-        self.board_request = None
+        self.board_request = self.board_checkpoint = None
         self.view.pop("board", None)
-        result = execute(folder, profile, approval, native=native)
+        try:
+            result = execute(folder, profile, approval, native=native)
+        except Takeover as exc:
+            self.note(str(exc))
+            return
         if native:
             self.board_archive = result["package"], result["sha256"]
         self.view["board"] = result

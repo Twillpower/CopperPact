@@ -78,7 +78,17 @@ class LiveTests(TestCase):
         t.join(1)
         second,t = self.begin(1)
         self.wait("index",1)
-        self.assertEqual(self.c.request(self.a)["pending"],"run")
+        view = self.c.request(self.a)
+        self.assertTrue(view["renew"])
+        self.assertFalse(self.c.request(self.b)["renew"])
+        self.assertFalse(self.c.request(self.a)["busy"])
+        ack = dict(self.a,task=view["task"],seq=view["seq"])
+        for invalid in (dict(ack,seq=view["seq"]-1),dict(ack,page=""),dict(ack,client=self.b["client"])):
+            with self.assertRaises(ValueError):
+                self.c.request(invalid)
+        self.assertEqual(self.c.request(ack)["pending"],"run")
+        with self.assertRaises(ValueError):
+            self.c.request(ack)
         t.join(1)
         self.assertEqual(second,["run"])
         third,t = self.begin(2)

@@ -137,3 +137,8 @@ class _Link:
         require(sid == self.sid, "EDA 常驻通道会话已变化")
         script = files("copperpact").joinpath("sheet.js").read_text("utf8")
         return self._call("invoke", dict(session=sid, code=script, args=decode(data), timeout=120000), 150)
+
+    def board(self, sid, data):
+        require(sid == self.sid, "EDA 常驻通道会话已变化")
+        script = files("copperpact").joinpath("board_native.js").read_text("utf8")
+        return self._call("invoke", dict(session=sid, code=script, args=decode(data), timeout=120000), 150)

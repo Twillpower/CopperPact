@@ -16,8 +16,8 @@ header b{font-size:15px;letter-spacing:-.4px}small,nav,.hint{font-size:12px;colo
 main{overflow:auto;flex:1;padding:16px 20px 22px;scrollbar-width:thin;overflow-wrap:anywhere}
 #pairing,#welcome{max-width:440px;margin:clamp(20px,10vh,130px) auto 28px}
 #key{border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:8px 12px;min-width:0;flex:1}#pairing .row{margin:21px 0 12px}
-#messages>div{margin:14px 0 22px;white-space:pre-wrap}#messages .user{padding:10px 15px;border-radius:17px;background:var(--soft);max-width:90%;width:fit-content;margin-left:auto}
-#messages small{display:block;margin-bottom:4px}nav{padding:10px 19px 0;justify-content:space-between}nav span{border-bottom:2px solid var(--line);flex:1;padding-bottom:6px;text-align:center}
+.messages>div{margin:14px 0 22px;white-space:pre-wrap}.messages .user{padding:10px 15px;border-radius:17px;background:var(--soft);max-width:90%;width:fit-content;margin-left:auto}
+.messages small{display:block;margin-bottom:4px}nav{padding:10px 19px 0;justify-content:space-between}nav span{border-bottom:2px solid var(--line);flex:1;padding-bottom:6px;text-align:center}
 nav .done{color:var(--accent);border-color:var(--accent)}
 .card{padding:14px;border:1px solid var(--line);border-radius:15px;margin-top:13px}.result{background:var(--card);border:0}
 .pcb-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(122px,1fr));gap:8px 12px;margin-top:10px}
@@ -34,24 +34,38 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:5px 15px;margin:6px 0;font-si
 .card button{margin-top:10px}#notice{color:var(--warn);white-space:pre-wrap;padding:0 18px 6px;font-size:13px;max-height:20vh;overflow:auto}
 footer{padding:6px 15px 12px}.box{border-radius:19px;border:1px solid var(--line);padding:12px;box-shadow:0 3px 12px #00000008}
 textarea{display:block;width:100%;border:none;resize:none;min-height:46px;background:transparent;outline:none;padding:2px 3px 6px}
-.box:focus-within{border-color:var(--muted)}#send{border-radius:50%;font:21px/1 system-ui;width:34px;height:34px;padding:0}
-#profile,#mode{font-size:12px;padding:5px;max-width:40%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-#privacy{text-align:center;margin-top:7px}#busy{color:var(--accent);padding:6px 18px;font-size:13px}
+.box:focus-within{border-color:var(--muted)}#send,#liveSend{border-radius:50%;font:21px/1 system-ui;width:34px;height:34px;padding:0}
+#profile,#mode,#liveModel{font-size:12px;padding:5px;max-width:40%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#privacy,#livePrivacy{text-align:center;margin-top:7px}#busy{color:var(--accent);padding:6px 18px;font-size:13px}
 #busy::before{content:"";display:inline-block;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;width:10px;height:10px;animation:spin 1s linear infinite;vertical-align:middle;margin-right:7px}
 @keyframes spin{to{transform:rotate(360deg)}}[hidden]{display:none!important}
 img,canvas{width:100%;display:block;margin-top:10px;border:1px solid var(--line);border-radius:8px;cursor:zoom-in}
 dialog{max-width:96vw;border-radius:16px;border:1px solid var(--line);background:var(--bg);color:var(--fg);padding:15px}
 dialog::backdrop{background:#0007}dialog img,dialog canvas{width:auto;max-width:none;cursor:zoom-out}
 #close{position:sticky;top:0;left:0;background:var(--fg);color:var(--bg)}
-#live{padding:12px 16px;background:var(--card);border-top:1px solid var(--line)}
-#live b{color:var(--accent)}#live progress{display:block;width:100%;height:6px;margin:10px 0;accent-color:var(--accent)}
-#liveLabel,#completed{font-size:13px;overflow-wrap:anywhere}#completed{color:var(--muted)}
-#liveButtons,#confirmRun{gap:5px;margin-top:9px;font-size:13px;flex-wrap:wrap}
+#live{padding:9px 12px;background:var(--card);border-block:1px solid var(--line);font-size:13px;line-height:1.55;overflow:auto;scrollbar-width:thin;max-height:48dvh;flex:none}
+#live b,#liveKind{color:var(--accent)}#live progress{display:block;width:100%;height:6px;margin:5px 0;accent-color:var(--accent)}
+#liveLabel,#completed{overflow-wrap:anywhere;max-height:3.1em;overflow:auto;scrollbar-width:thin}#completed{color:var(--muted)}
+#liveButtons,#confirmRun{gap:5px;margin-top:7px;flex-wrap:wrap}
 #liveButtons button,#confirmRun button{background:var(--bg);padding:6px 9px;border-radius:7px}
 #live button:enabled:hover{box-shadow:0 0 0 1px var(--accent)}
 #live button.primary:enabled{background:var(--accent);color:var(--bg);font-weight:600}
-#liveError{color:var(--warn);font-size:12px;overflow-wrap:anywhere}#liveTarget{font:11px monospace;color:var(--muted);max-width:38%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#liveError,#liveChatError{color:var(--warn);font-size:12px;overflow-wrap:anywhere}
+#liveHeader{padding:8px 14px;border-bottom:1px solid var(--line);line-height:1.45}
+#liveLayout{display:block;overflow-wrap:anywhere;max-height:3em;overflow:auto}
+#liveTarget{font:11px monospace;color:var(--muted);white-space:nowrap;text-overflow:ellipsis;overflow:hidden;flex:1;text-align:right}
 #liveElapsed,#liveCount{font-variant-numeric:tabular-nums;white-space:nowrap}
+#liveHint{display:block;margin-top:4px}
+#liveComposer .box{padding:7px 9px;border-radius:14px}
+#liveComposer textarea{font-size:14px;min-height:32px}
+#livePrivacy{margin-top:4px;line-height:1.4}
+#liveAnswering{color:var(--accent)}
+#liveMessages:not(:empty){border-top:1px solid var(--line)}
+#liveIntro{font-size:13px;color:var(--muted);margin:8px auto}
+body.drawing>header,body.drawing>nav,body.drawing #legacy,body.drawing #busy,
+body.drawing #feed>section:not(#chat),body.drawing #chat>:is(#checkpoints,#cards,#questions,#welcome,#carry){display:none!important}
+body.drawing #feed{min-height:76px;padding:4px 14px 10px}
+body.drawing .messages>div{margin:10px 0}
 #liveRetry{margin:6px 0;font-size:13px}
 #liveRetry button{background:var(--bg);padding:5px 10px}
 #checkpoints{max-width:510px;margin:12px auto}
@@ -59,14 +73,6 @@ dialog::backdrop{background:#0007}dialog img,dialog canvas{width:auto;max-width:
 .restore small{display:block}.restore button{margin:4px 0}
 .checkpoint progress{width:100%;accent-color:var(--accent)}
 .checkpoint dd{overflow-wrap:anywhere}
-body.compact>header,body.compact>nav,body.compact>footer,body.compact #chat{display:none!important}
-body.compact #pairing{margin:0}body.compact #pairing h1{font-size:15px}
-body.compact #pairing p{display:none}body.compact #pairing .row{margin:12px 0}
-body.compact #live{flex:1;border:0;padding:7px 12px;overflow:auto;font-size:13px;line-height:1.4}
-body.compact #live progress{margin:4px 0}
-body.compact #liveLabel,body.compact #completed{font-size:12px;max-height:2.8em;overflow:auto;scrollbar-width:thin}
-body.compact #live .row+small{display:block;margin-top:3px}
-body.compact #liveButtons,body.compact #confirmRun{margin-top:6px}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 header{gap:4px;padding:9px 12px}header button{padding:6px 8px;font-size:13px;white-space:nowrap}
 header svg{flex:none;margin-right:4px}#status{margin-left:5px}
@@ -116,6 +122,15 @@ header svg{flex:none;margin-right:4px}#status{margin-left:5px}
 #text{max-height:24vh;overflow:auto}
 @media(max-width:480px){main{padding:12px 15px 18px}header{padding:8px}nav{padding:7px 14px 0;gap:4px}
 footer{padding:5px 12px 10px}.card{padding:12px}header button{padding:6px}#liveButtons button{padding:6px 7px}}
+@media(max-width:365px){#liveButtons,#confirmRun{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+#confirmRun span{grid-column:1/-1}#confirmRun .spacer{display:none}
+#liveButtons button,#confirmRun button{padding:5px 3px}header{gap:2px}header button{padding:5px 4px}}
+@media(max-height:560px){#liveHeader{padding:5px 12px}#live{padding-block:6px}#liveComposer textarea{height:34px}
+#liveComposer{padding-bottom:6px}#liveHint{font-size:11px}#liveComposer .box{padding:5px 8px}}
+@media(max-height:470px){#live{font-size:12px;line-height:1.4;padding:5px 9px}
+#liveButtons{display:flex;gap:3px;margin-top:5px}#liveButtons button{padding:5px 4px}
+#liveHeader{padding:4px 10px}#liveComposer{padding:5px 9px}#liveComposer textarea{height:30px;min-height:30px}
+#livePrivacy{font-size:11px}}
 </style>
 <header>
 <svg width="27" height="27" viewBox="0 0 32 32" aria-hidden="true">
@@ -128,6 +143,10 @@ footer{padding:5px 12px 10px}.card{padding:12px}header button{padding:6px}#liveB
 </header>
 <small id="legacy" hidden>单会话模式 · 如需项目文档，请使用配套版本的项目引擎。</small>
 <nav id="progress" hidden><span>需求</span><span>选型</span><span>绘图审核</span><span>重开核验</span></nav>
+<div id="liveHeader" hidden>
+<div class="row"><b id="liveKind"></b><span>前台绘制</span><span id="liveTarget"></span></div>
+<small id="liveLayout"></small>
+</div>
 <main id="feed">
 <section id="pairing">
 <h1>连接本地设计助手</h1>
@@ -173,12 +192,14 @@ footer{padding:5px 12px 10px}.card{padding:12px}header button{padding:6px}#liveB
 <section id="welcome" hidden><h1>从哪里开始？</h1>
 <p>告诉我电路要完成什么功能，以及已经确定的接口、电源或负载条件。</p>
 <p id="welcomeHint" class="hint"></p></section>
-<div id="carry"></div><div id="messages"></div>
+<div id="carry"></div><div id="messages" class="messages"></div>
+<p id="liveIntro" hidden>可询问当前步骤或记录修改建议。消息不会更改本次绘制清单。</p>
+<div id="liveMessages" class="messages" role="log" aria-label="绘制中的对话"></div>
 <section id="cards"></section><section id="questions" hidden></section>
 </section>
 </main>
 <section id="live" hidden aria-label="绘制控制">
-<div class="row"><b id="liveMode" role="status"></b><span id="liveCount"></span><small id="liveElapsed"></small><div class="spacer"></div><span id="liveTarget"></span></div>
+<div class="row"><b id="liveMode" role="status"></b><span id="liveCount"></span><div class="spacer"></div><small id="liveElapsed"></small></div>
 <progress id="liveBar" aria-label="已完成步骤"></progress><div id="completed"></div><div id="liveLabel"></div>
 <div class="row" id="liveButtons">
 <button data-command="step" class="primary">审核通过，下一步</button>
@@ -190,10 +211,10 @@ footer{padding:5px 12px 10px}.card{padding:12px}header button{padding:6px}#liveB
 <div class="row" id="confirmRun" hidden>
 <span>余下步骤不再逐步停下</span><div class="spacer"></div>
 <button id="cancelRun">取消</button><button id="acceptRun" class="primary">确认连续绘制</button>
-</div><small id="liveHint">暂停时请勿手改。需要调整需求可接管保留副本，再新建对话。</small>
+</div><small id="liveHint">暂停时请勿手改。接管将结束绘制并保留副本。</small>
 <div id="liveError" role="alert"></div>
 <div class="row" id="liveRetry" hidden>
-<button id="reconnect" class="primary">重新读取进度</button><button id="repair" hidden>重新配对</button>
+<button id="reconnect" class="primary">重新读取进度</button>
 </div>
 </section>
 <div id="draftGuard" class="row" hidden>
@@ -201,6 +222,16 @@ footer{padding:5px 12px 10px}.card{padding:12px}header button{padding:6px}#liveB
 <button id="keepDraft">返回编辑</button><button class="outline" id="discard">放弃草稿并继续</button>
 </div>
 <div id="busy" role="status" hidden></div><div id="notice" role="alert"></div>
+<footer id="liveComposer" hidden>
+<div id="liveChatError" role="alert"></div>
+<div class="box">
+<textarea id="liveText" rows="2" maxlength="1000" aria-label="询问绘制进度或记录建议" placeholder="询问当前图页或记录建议…"></textarea>
+<div class="row">
+<small id="liveAnswering" role="status"></small><div class="spacer"></div>
+<select aria-label="绘制中的回答方式" id="liveModel"><option value="local">本地规则</option><option value="codex">Codex</option></select>
+<button id="liveSend" aria-label="发送绘制问题" class="strong">↑</button>
+</div></div><div class="hint" id="livePrivacy"></div>
+</footer>
 <footer hidden id="editor"><div class="box">
 <textarea id="text" rows="2" aria-label="设计需求" maxlength="2000" placeholder="描述需求或补充条件…"></textarea>
 <div class="row">
@@ -239,42 +270,73 @@ async function api(path, body = {}) {
   if (!response.ok) throw Error(value.error || "请求未被接受");
   return value;
 }
-// The short, non-maximizable schematic dialog uses the same authenticated
-// controls as the chat. Never persist or copy the companion key across tabs.
-const compact = document.documentElement.hasAttribute("data-control");
-if (compact) {
-  document.body.classList.add("compact");
-  $("pairing").querySelector("h1").textContent = "绘制控制 · 使用本次助手的配对码";
-}
 const liveButtons = [...$("liveButtons").querySelectorAll("button")];
 let watching = 0, generation = 0, latest, confirming, sending = "", client = "";
 let stalled = false, started = 0, clockTimer, writeId = 0;
+let discussing = false, dialogTask = "";
 function elapsed() {
   clearTimeout(clockTimer);
   $("liveElapsed").textContent = started ? (Math.max(0,Date.now()-started)/1000).toFixed(1)+" 秒" : "";
   if (started) clockTimer = setTimeout(elapsed,250);
 }
-function stopWatching() {
+function stopWatching(interrupted = false) {
   watching = 0;
   latest = confirming = null;
   started = 0;
   elapsed();
-  stalled = false;
+  stalled = interrupted;
+  discussing = false;
   sending = client = "";
-  $("live").hidden = true;
+  $("live").hidden = $("liveComposer").hidden = true;
+  if (!interrupted) {
+    document.body.classList.toggle("drawing",false);
+    $("liveIntro").hidden = $("liveHeader").hidden = true;
+    $("liveMessages").replaceChildren();
+    $("liveText").value = $("liveChatError").textContent = dialogTask = "";
+    $("liveModel").value = "local";
+  }
 }
 function lost(err) {
   // An interrupted write may already be committed. Invalidate this owner so
   // reconnecting never confirms another continuous step on its behalf.
-  stopWatching();
-  stalled = true;
+  stopWatching(true);
   $("live").hidden = $("liveRetry").hidden = false;
   $("liveMode").textContent = "进度待核对";
   $("liveHint").hidden = $("liveButtons").hidden = $("confirmRun").hidden = true;
   $("liveLabel").textContent = "指令未重发。请先检查原图页，再重新读取保存进度。";
   $("liveError").textContent = err.message;
-  $("repair").hidden = !compact;
-  if (compact) $("feed").hidden = true;
+}
+function livePrivacy() {
+  $("livePrivacy").textContent = $("liveModel").value === "codex" ?
+    "发送本条问题、进度及相关器件引脚、网络和位置 · 剩余 "+latest.model_calls+" 次" :
+    "仅本地问答与记录 · 不会触发绘制";
+}
+function liveConversation(v) {
+  const ready = !!v.task && !!v.page && !v.error && !v.closing && v.pending !== "take";
+  $("liveComposer").hidden = !ready;
+  if (!v.task) return;
+  const feed = $("feed"), log = $("liveMessages");
+  const changed = dialogTask !== v.task;
+  if (changed) {
+    dialogTask = v.task;
+    $("liveModel").value = "local";
+    $("liveText").value = $("liveChatError").textContent = "";
+    log.replaceChildren();
+  }
+  // Only append newly arrived messages. Preserve reading position, selection,
+  // and a draft typed while a model is answering or a step is being saved.
+  const messages = v.messages || [], count = log.children.length;
+  const atEnd = feed.scrollHeight-feed.scrollTop-feed.clientHeight <= 36;
+  for (const msg of messages.slice(count)) {
+    el(log,"div",msg.text,msg.role === "user" ? "user" : "assistant");
+  }
+  const remote = v.model_calls > 0;
+  $("liveModel").lastElementChild.disabled = !remote;
+  if (!remote) $("liveModel").value = "local";
+  $("liveSend").disabled = !!(discussing || sending || v.answering || !ready);
+  $("liveAnswering").textContent = discussing ? "正在提问…" : v.answering ? "正在回答…" : "";
+  livePrivacy();
+  if (changed || (atEnd && messages.length > count)) feed.scrollTop = feed.scrollHeight;
 }
 function displayLive(v) {
   if (!plugin) return;
@@ -284,6 +346,8 @@ function displayLive(v) {
   $("liveRetry").hidden = true;
   $("liveError").textContent = v.error || "";
   $("liveHint").hidden = !v.task;
+  if (v.kind) $("liveKind").textContent = v.kind === "pcb" ? "PCB" : "原理图";
+  if (v.layout != null) $("liveLayout").textContent = v.layout;
   const n = v.index || 0, count = v.total || 0;
   const continuous = v.mode === "continuous" || v.pending === "run";
   if (!v.task || !(sending || v.busy)) started = 0;
@@ -307,33 +371,31 @@ function displayLive(v) {
     v.label ? prefix+v.label : "请回到设计助手查看绘图计划或核验结果";
   // Approval for continuous drawing expires at the next checkpoint, even if
   // another window advanced the same page while this prompt was open.
-  if (confirming && (v.error || confirming.task !== v.task || confirming.seq !== v.seq || !v.allowed?.includes("run"))) confirming = null;
+  if (confirming && (v.error || confirming.task !== v.task || confirming.seq !== v.seq ||
+      confirming.page !== v.page || !v.allowed?.includes("run"))) confirming = null;
   $("confirmRun").hidden = !confirming;
   $("liveButtons").hidden = !!confirming || !v.task || !!v.error;
   for (const button of liveButtons) {
     const cmd = button.dataset.command;
-    button.disabled = !!sending || !!v.error || !v.allowed?.includes(cmd);
+    button.disabled = !!sending || discussing || !v.page || !!v.error || !v.allowed?.includes(cmd);
     button.hidden = cmd === "step" ? continuous || n === count :
       cmd === "run" ? continuous || n === count : cmd === "finish" ? !count || n !== count :
       cmd === "pause" && !continuous;
     if (cmd === "step") button.textContent = n ? "审核通过，下一步" : "绘制第一步";
   }
+  liveConversation(v);
 }
 async function liveRequest(payload, epoch) {
   let timer, expired = false;
   async function request() {
-    let page = "";
-    if (compact) {
-      const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
-      if (!doc?.tabId || (payload.command && doc.tabId !== latest?.page)) {
-        throw Error("请回到正在绘制的原理图页。");
-      }
-      page = doc.tabId;
-    }
+    // The assistant and the canvas live in distinct EDA windows. Bind changes
+    // to the worker's verified page, never the active tab of this host.
+    const page = payload.task ? latest?.page : "";
+    if (payload.task && !page) throw Error("尚未连接到绘制图页。");
     if (expired || watching !== epoch) throw Error("控制会话已失效。");
-    const v = await api("live", {client,page,...payload});
+    const v = await api(payload.text ? "live/chat" : "live", {client,page,...payload});
     if (!v.error && ((v.task && (!Number.isSafeInteger(v.seq) || !Array.isArray(v.allowed))) ||
-        (payload.command && (v.task !== payload.task || v.seq <= payload.seq)))) {
+        (payload.task && (v.task !== payload.task || v.page !== page || v.seq <= payload.seq)))) {
       throw Error("绘制状态与指令不符。");
     }
     return v;
@@ -354,31 +416,37 @@ async function watch() {
   client = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2,"0")).join("");
   const epoch = watching = ++generation;
   $("notice").textContent = $("liveError").textContent = "";
-  if (compact) $("feed").hidden = true;
   displayLive({label:"正在读取绘制进度…"});
   while (watching === epoch) {
-    if (!sending) {
+    if (!sending && !discussing) {
       const prior = writeId;
       try {
-        const v = await liveRequest({},epoch);
+        // A delayed status poll cannot acknowledge the step it is about to discover.
+        const ack = latest?.renew && latest.task && latest.page && !latest.busy &&
+          latest.pending === "run" ? {task:latest.task,seq:latest.seq} : {};
+        const v = await liveRequest(ack,epoch);
         if (watching !== epoch) return;
         // The local clock advances even when no new drawing event arrived.
         // Avoid re-announcing unchanged labels and redrawing buttons on every poll.
-        const unchanged = v.task && !v.error && latest?.task === v.task && latest.seq === v.seq;
-        if (!sending && prior === writeId && !unchanged) displayLive(v);
+        const unchanged = v.task && !v.error && latest?.task === v.task && latest.seq === v.seq &&
+          latest.page === v.page && latest.layout === v.layout && latest.renew === v.renew &&
+          latest.answering === v.answering &&
+          latest.messages?.length === v.messages?.length && latest.model_calls === v.model_calls;
+        if (prior === writeId && !unchanged) displayLive(v);
       } catch (err) {
         if (watching !== epoch) return;
-        if (!sending && prior === writeId) return lost(err);
+        if (prior === writeId) return lost(err);
       }
     }
     await new Promise(resolve => setTimeout(resolve,latest?.task ? 250 : 850));
   }
 }
 async function issue(command) {
-  if (!plugin || sending || !latest?.task || latest.error || !watching || !latest.allowed?.includes(command)) return;
-  const {task,seq} = latest, epoch = watching;
-  if (command === "run" && (confirming?.task !== task || confirming?.seq !== seq)) {
-    confirming = {task,seq};
+  if (!plugin || sending || discussing || !latest?.task || !latest.page || latest.error ||
+      !watching || !latest.allowed?.includes(command)) return;
+  const {task,seq,page} = latest, epoch = watching;
+  if (command === "run" && (confirming?.task !== task || confirming?.seq !== seq || confirming?.page !== page)) {
+    confirming = {task,seq,page};
     displayLive(latest);
     return;
   }
@@ -395,13 +463,39 @@ async function issue(command) {
     if (epoch === watching) lost(err);
   }
 }
-$("reconnect").onclick = () => watch();
-$("repair").onclick = () => {
-  stopWatching();
-  key = "";
-  $("feed").hidden = false;
-  $("key").focus();
+async function discuss() {
+  const draft = $("liveText").value, text = draft.trim(), model = $("liveModel").value;
+  if (!plugin || !watching || !latest?.task || !latest.page || latest.error || !text ||
+      discussing || sending || latest.answering || latest.closing || latest.pending === "take" ||
+      (model === "codex" && !latest.model_calls)) return;
+  const {task,seq} = latest, epoch = watching;
+  // Only serialize the short receipt with control commands. The answer itself
+  // is asynchronous and must never block pause, progress or heartbeat polls.
+  ++writeId;
+  discussing = true;
+  confirming = null;
+  $("liveChatError").textContent = "";
+  displayLive(latest);
+  try {
+    const v = await liveRequest({task,seq,text,model},epoch);
+    if (epoch !== watching) return;
+    if (v.error) throw Error(v.error);
+    if ($("liveText").value === draft) $("liveText").value = "";
+    discussing = false;
+    displayLive(v);
+  } catch (err) {
+    if (epoch !== watching) return;
+    discussing = false;
+    $("liveChatError").textContent = err.message+" 请核对对话，问题未自动重发。";
+    displayLive(latest);
+  }
+}
+$("liveSend").onclick = discuss;
+$("liveText").onkeydown = e => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {e.preventDefault(); discuss();}
 };
+$("liveModel").onchange = livePrivacy;
+$("reconnect").onclick = () => watch();
 for (const button of liveButtons) button.onclick = () => issue(button.dataset.command);
 $("acceptRun").onclick = () => confirming && issue("run");
 $("cancelRun").onclick = () => {
@@ -661,7 +755,29 @@ function boardReview(parent, s) {
     el(d, "pre", JSON.stringify(b.rules,null,2));
     el(panel, "p", b.native ? "仅在独立副本导入并写入 PCB。保存重开、原生 DRC 和光绘检查通过后生成评审包。" :
        "只生成规划和参考制造文件，不调用 EDA。", "hint");
-    actionButton(panel, b.native ? "确认写入 PCB 副本并导出" : "确认导出离线评审包", "export", b.approval);
+    if (!canExport(s)) {
+      el(panel,"p",b.native ? "请在启用 EDA 的同版插件中重新核对预览和断点。" : "请重新核对板级预览。","hint");
+      return;
+    }
+    if (b.foreground) {
+      const c = b.checkpoint;
+      if (b.steps?.length) {
+        const sequence = details(panel,"PCB 绘制清单 · "+b.steps.length+" 步");
+        const rows = el(sequence,"ol");
+        b.steps.forEach((step,i) => el(rows,"li",(i < (c?.index || 0) ? "已保存 · " : "")+step));
+      }
+      if (c) {
+        el(panel,"h3","核对 PCB 断点 · "+c.index+" / "+c.total);
+        facts(panel,[["来源",c.name],["已保存",c.completed || "尚未绘制"],
+          ["下一步",c.next || "保存核验"],["断点摘要",c.sha256]]);
+      }
+      el(panel,"p",(c ? "恢复副本" : "打开 PCB")+"后先暂停。每步在原生画布上审核，最后点「保存核验」再导出。","steps");
+      el(panel,"small","本次确认 "+b.approval.slice(0,12));
+      actionButton(panel,c ? "确认恢复 PCB 并等待审核" : "在 EDA 分步绘制 PCB","export",b.approval);
+    } else {
+      if (b.native) el(panel,"p","后台模式会一次完成写入、保存和重开核验，无法逐步审核。","steps");
+      actionButton(panel,b.native ? "确认后台写入 PCB 副本并导出" : "确认导出离线评审包","export",b.approval);
+    }
   } else if (b.package) {
     if (b.pcb) facts(panel, [["飞线", b.pcb.ratlines], ["原生 DRC 错误", b.pcb.drc_errors]]);
     if (b.layers && !b.layers.mask_match) {
@@ -672,6 +788,16 @@ function boardReview(parent, s) {
     el(panel, "p", "评审包已生成。工厂工艺和实物仍待核实。", "hint");
     if (b.native && b.mode === "eda" && b.pcb) fabricationReview(panel, b.fabrication);
   }
+}
+function canExport(s) {
+  const b = s?.board;
+  if (!b?.image || !b.approval || (b.native && !(plugin && s.eda))) return false;
+  // Never downgrade a foreground preview or recovery to a background export.
+  if (b.foreground ? !(b.native && s.integrated) : (b.native && (s.integrated || s.foreground))) return false;
+  if (!("checkpoint" in b)) return true;
+  const c = b.checkpoint;
+  return b.foreground && canRecover(s) && c?.name && /^[0-9a-f]{64}$/.test(c.sha256) &&
+    Number.isSafeInteger(c.index) && Number.isSafeInteger(c.total) && c.index>=0 && c.total>0 && c.index<=c.total;
 }
 function canRecover(s) {
   return plugin && s.eda && s.integrated && Array.isArray(s.workspace?.current?.checkpoints);
@@ -941,7 +1067,7 @@ function review(s) {
       if (manual) actionButton(proof,"确认"+target,"create",s.approval);
       else if (s.integrated) {
         el(proof,"p","打开图页后先暂停。每步绘制后请在 EDA 审核，再继续或撤销。全部完成后点「保存核验」。","steps");
-        el(proof,"small","可在这里操作，或在新图页打开「铜契 → 绘制控制」并输入配对码。");
+        el(proof,"small","在此对话中控制进度，可随时提问或记录建议。");
         actionButton(proof,"在 EDA 分步绘制","create",s.approval);
       } else if (s.foreground) {
         el(proof,"p","请使用配套的本机引擎，启用 EDA 和插件分步控制。","steps");
@@ -1060,13 +1186,13 @@ function recovery(project) {
       for (const item of pending) {
         const row = el(rows,"div",null,"entry");
         const text = el(row,"div",null,"spacer");
-        el(text,"b",item.name+" · "+item.index+" / "+item.total);
+        el(text,"b",(item.kind === "pcb" ? "PCB" : "原理图")+" · "+item.name+" · "+item.index+" / "+item.total);
         el(text,"small","下一步 · "+(item.next || "保存核验"));
         el(row,"button","核对断点").onclick = () => changeContext({action:"project_checkpoint",id:item.id});
       }
     }
     el(box,"button","选择本机未完成工程","outline").onclick = () => changeContext({action:"project_recover"});
-    el(box,"small","选择已保存的 Circuit.eprj3，只读核对进度。确认恢复后打开独立副本。");
+    el(box,"small","手动选取仅用于原理图。PCB 请从本项目列表核对断点，确认后打开独立副本。");
   }
 }
 function library(project) {
@@ -1230,7 +1356,8 @@ function render(s,{action,returning=false}={}) {
   const changed = state?.workspace?.current?.id !== project?.id ||
     state?.workspace?.thread !== w?.thread || state?.project !== s.project;
   const keepDocs = !changed && !$("library").hidden &&
-    !(s.stage === "checkpoint" && ["project_checkpoint","project_recover"].includes(action) && !s.error);
+    !((s.stage === "checkpoint" || s.board?.checkpoint) &&
+      ["project_checkpoint","project_recover"].includes(action) && !s.error);
   const position = $("feed").scrollTop;
   const refresh = state && !changed && state.revision === s.revision && !action;
   if (changed) clearContext();
@@ -1282,18 +1409,8 @@ function render(s,{action,returning=false}={}) {
   privacy();
   const steps = {start:1,input:1,blocked:1,plan:2,conflict:3,preview:3,checkpoint:3,failed:3,complete:4,verified:4};
   [...$("progress").children].forEach((node,i) => node.classList.toggle("done",i<(s.manual ? 3 : steps[s.stage])));
-  $("messages").replaceChildren();
   const prompts = w?.questions || [];
-  for (const msg of s.history) {
-    let text = msg.text;
-    if (msg === s.history.at(-1) && msg.role === "assistant" && prompts.length) {
-      text = text.split("\n").filter(line => !prompts.some(q => q.text === line || q.source === line)).join("\n");
-      if (!text.trim()) continue;
-    }
-    const row = el($("messages"), "div", null, msg.role);
-    if (msg.role === "user") el(row, "small", msg.provider ? "Codex · "+msg.provider.model : "本地规则");
-    row.append(document.createTextNode(text));
-  }
+  showHistory(s.history,prompts);
   review(s);
   if (s.manual && project) el($("cards"),"p","已接管。选择「＋ 新对话」，勾选项目知识后可调整需求。","hint");
   questions(prompts);
@@ -1306,17 +1423,46 @@ function render(s,{action,returning=false}={}) {
     if (report) feed.scrollTop = report.offsetTop - feed.offsetTop;
   } else feed.scrollTop = feed.scrollHeight;
 }
+function showHistory(history,prompts=[]) {
+  $("messages").replaceChildren();
+  for (const msg of history) {
+    let text = msg.text;
+    if (msg === history.at(-1) && msg.role === "assistant" && prompts.length) {
+      text = text.split("\n").filter(line => !prompts.some(q => q.text === line || q.source === line)).join("\n");
+      if (!text.trim()) continue;
+    }
+    const row = el($("messages"), "div", null, msg.role);
+    if (msg.role === "user") el(row, "small", msg.live ? "绘制中" : msg.provider ? "Codex · "+msg.provider.model : "本地规则");
+    row.append(document.createTextNode(text));
+  }
+}
+function openDrawing(result) {
+  if ($("zoom").open) $("zoom").close();
+  $("picture").replaceChildren();
+  $("editor").hidden = true;
+  document.body.classList.toggle("drawing",true);
+  $("liveHeader").hidden = $("liveIntro").hidden = $("chat").hidden = false;
+  $("liveKind").textContent = result.busy === "export" ? "PCB" : "原理图";
+  $("liveLayout").textContent = "";
+  showHistory(result.history);
+  $("feed").scrollTop = $("feed").scrollHeight;
+  watch();
+}
 async function run(action) {
   if (locked) return;
   if (!plugin && ["create","project_checkpoint","project_recover"].includes(action?.action)) {
     $("notice").textContent = "请在专业版铜契插件中控制绘制。";
     return;
   }
+  if (action?.action === "export" && (!canExport(state) || action.approval !== state.board.approval)) {
+    $("notice").textContent = "请先在对应客户端核对当前板级预览。";
+    return;
+  }
   locked = true;
   let returning = !$("pairing").hidden;
   $("draftGuard").hidden = true;
   $("notice").textContent = "";
-  const controls = [...document.querySelectorAll("button,input,textarea,select")].filter(b => !b.disabled && !b.closest("#live"));
+  const controls = [...document.querySelectorAll("button,input,textarea,select")].filter(b => !b.disabled && !b.closest("#live,#liveComposer"));
   controls.forEach(b => b.disabled = true);
   const messages = {send:"正在分析需求",configure:"正在检查输入",lookup:"正在核对符号与连接",create:"正在创建副本并重开核验",reset:"正在新建对话"};
   Object.assign(messages,{
@@ -1330,7 +1476,7 @@ async function run(action) {
   messages.export = "正在核对板级确认和制造文件，请勿重复操作";
   messages.process = "正在只读核对本次评审包、原生光绘和装配数据";
   if (state?.spec?.topology || state?.spec?.modular) messages.lookup = "正在查库、核对手册并运行 ngspice 筛查";
-  if (state?.integrated) messages.create = plugin ? "请在此处或图页的「铜契 → 绘制控制」操作" :
+  if (state?.integrated) messages.create = plugin ? "正在准备原生图页和分步控制" :
     "请在专业版铜契插件中控制绘制";
   if (state?.manual_operation) messages.create = "正在核对手工副本";
   try {
@@ -1368,9 +1514,10 @@ async function run(action) {
           $("busy").append(" "+done+" / "+total+" 已结束");
         }
       }
-      if (plugin && result.busy === "create" && result.integrated && !result.manual_operation && !watching && !stalled) {
-        $("editor").hidden = true;
-        watch();
+      if (plugin && result.integrated && !watching && !stalled &&
+          ((result.busy === "create" && !result.manual_operation) ||
+           (result.busy === "export" && result.board?.foreground === true))) {
+        openDrawing(result);
       }
       await new Promise(resolve => setTimeout(resolve,650));
     }
@@ -1431,10 +1578,7 @@ $("connect").onclick = () => {
   if (locked || watching) return;
   key = $("key").value.trim();
   $("key").value = "";
-  if (key) {
-    if (compact) watch();
-    else run();
-  }
+  if (key) run();
 };
 $("key").onkeydown = e => {if (!e.isComposing && e.key==="Enter") $("connect").click();};
 $("send").onclick = () => {

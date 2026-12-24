@@ -25,12 +25,18 @@ _GROUPS = {"Clearance Error", "Clearance Error in the same footprint", "Physical
 
 
 def _invoke(project, key, op, **payload):
+    foreground = op == "focus" or "live" in payload
+    if op == "focus":
+        project.start_drawing_channel()
     project.guard()
     args = json.dumps(dict(key, op=op, **payload), separators=(",", ":"), allow_nan=False)
     require(len(args) + args.count('"') < 27000, "PCB 操作超过 CLI 单次容量")
-    with as_file(files("copperpact").joinpath("board_native.js")) as script:
-        result = project.call("invoke", "--session", project.sid, "--timeout", "120000",
-                              "--code-file", script.resolve().as_posix(), "--args", args)
+    if foreground and project._stdio is not None:
+        result = project._stdio.board(project.sid, args)
+    else:
+        with as_file(files("copperpact").joinpath("board_native.js")) as script:
+            result = project.call("invoke", "--session", project.sid, "--timeout", "120000",
+                                  "--code-file", script.resolve().as_posix(), "--args", args)
     require(type(result) is dict and not result.get("failure"),
             "PCB " + op + " · " + str(result.get("failure") if type(result) is dict else "缺少回执"))
     return result
@@ -382,14 +388,7 @@ def _unconnected_pads(board, source, items, readback, indexed):
             "存在空网铜线或过孔")
 
 
-def _archive(raw, pcb, board, source, items, readback, outline, *, geometry=None, legacy=False,
-             ink=None, mark_ids=None, folio=None):
-    """Check persisted copper independently of API rounding of via diameters."""
-    if folio is None:
-        _pads(raw, board, source, items, geometry=geometry)
-    else:
-        from .folio_board import _embedded_pads
-        _embedded_pads(raw, folio, items)
+def _indexed(raw, pcb, board, source, items, readback, *, folio=None):
     indexed = defaultdict(dict)
     permitted = {"COMPONENT", "CANVAS", "NET", "PAD_NET", "META", "LAYER_PHYS", "ACTIVE_LAYER",
                  "SILK_OPTS", "POLY", "PRIMITIVE", "LAYER", "RULE_TEMPLATE", "RULE", "PREFERENCE",
@@ -445,6 +444,17 @@ def _archive(raw, pcb, board, source, items, readback, outline, *, geometry=None
                 and _matches_angle(actual["angle"], _rotation(part))
                 and actual["attrs"]["Unique ID"] == items[part["ref"]]["uid"] and
                 [_um(actual["x"]), _um(actual["y"])] == part["at"], "原生存档器件变化 " + part["ref"])
+    return indexed, readback
+
+
+def _placed(raw, pcb, board, source, items, readback, outline, *, geometry=None, legacy=False,
+            ink=None, mark_ids=None, folio=None):
+    if folio is None:
+        _pads(raw, board, source, items, geometry=geometry)
+    else:
+        from .folio_board import _embedded_pads
+        _embedded_pads(raw, folio, items)
+    indexed, readback = _indexed(raw, pcb, board, source, items, readback, folio=folio)
     if folio is not None:
         from .folio_board import _mounting
         _mounting(board, indexed["PAD"], readback)
@@ -462,13 +472,17 @@ def _archive(raw, pcb, board, source, items, readback, outline, *, geometry=None
             "板框层或线宽不符")
     _outline(border["path"], board)
     _outline(readback["border"][0][1], board)
+    return indexed, readback
 
+
+def _copper(indexed, readback, planned_lines, planned_vias):
+    """Check persisted copper independently of API rounding of via diameters."""
     lines = []
     for p in indexed["LINE"].values():
         require(p["locked"] is False, "原生线段已锁定")
         lines.append([p["netName"], p["layerId"], *(_um(p[k]) for k in
                       ("width", "startX", "startY", "endX", "endY"))])
-    expected = _coverage(board["lines"])
+    expected = _coverage(planned_lines)
     require(_coverage(lines) == expected and _coverage(
         [[n, layer, *map(_um, coords)] for _, n, layer, *coords in readback["lines"]]) == expected,
         "原生线宽、网络、层或线段覆盖不一致")
@@ -485,7 +499,15 @@ def _archive(raw, pcb, board, source, items, readback, outline, *, geometry=None
                 and len(values) == 4 and all(abs(a-b) <= 0.051 for a, b in zip(values, native)),
                 "原生过孔回读不符")
         vias.append([net, *map(_um, native)])
-    require(sorted(vias) == sorted(board["vias"]), "原生过孔位置、网络或尺寸不符")
+    require(sorted(vias) == sorted(planned_vias), "原生过孔位置、网络或尺寸不符")
+
+
+def _archive(raw, pcb, board, source, items, readback, outline, *, geometry=None, legacy=False,
+             ink=None, mark_ids=None, folio=None):
+    indexed, readback = _placed(raw, pcb, board, source, items, readback, outline,
+                                geometry=geometry, legacy=legacy, ink=ink, mark_ids=mark_ids,
+                                folio=folio)
+    _copper(indexed, readback, board["lines"], board["vias"])
     return digest(indexed["RULE"])
 
 
@@ -637,7 +659,10 @@ def check_gerber(data, board):
 
 def _unchanged(folder, expected, snapshot, target, *, pages=1):
     require(fingerprint(folder, pages=pages) == expected, "原件发生变化")
-    now = files_of(target, pages=pages)
+    return _protected(snapshot, files_of(target, pages=pages))
+
+
+def _protected(snapshot, now):
     require(now.keys() == snapshot.keys() and all(
         now[name] == value for name, value in snapshot.items() if not name.endswith((".epcb2", ".eprj3"))),
         "原理图或其他文件被改动")
@@ -883,14 +908,29 @@ def recheck_recovery(folder, source_sha256, board, checked, exported, gerber_sha
 
 def apply(folder, source_sha256, board, *, resume=None, ink=None):
     """The caller binds approval to the source and complete preview before calling."""
+    from .live_control import current
+
     folder = run_folder(folder)
+    controller = current.get()
+    journal = getattr(controller, "board_journal", None)
+    visual = None
     key, source, snapshot, geometry, revision = _source(
         folder, source_sha256, board, restoring=bool(resume), pth=(ink or {}).get("pth", {}).get("settings"))
     expected = source_sha256
     if ink:
         snapshot, ink = _derived(snapshot, board, source, ink["settings"], ink, revision=revision)
         expected = ink["project_sha256"]
-    if resume:
+    if journal is not None:
+        from .board_visual import Plan
+        require(resume is None, "只读导出恢复不能用于前台绘制")
+        visual = Plan(folder, key, source, snapshot, geometry, board, ink)
+        if journal.resume is not None:
+            visual.validate(journal.resume)
+            expected = journal.resume["sha256"]
+            project = restore(journal.resume["data"], expected)
+        else:
+            project = restore(snapshot, expected)
+    elif resume:
         saved = run_folder("runs/" + resume["folder"])
         require(recovery(folder, source_sha256, board, saved, ink=ink) == resume, "恢复预览失效")
         project = clone(saved, resume["project_sha256"])
@@ -911,13 +951,24 @@ def apply(folder, source_sha256, board, *, resume=None, ink=None):
             outline, ids, mark_ids = resume["outline"], resume["ids"], resume.get("mark_ids", [])
         else:
             require(fingerprint(target) == expected, "写入前工程变化")
-            outline, ids, mark_ids = _write(project, key, source, board, ink)
+            if visual:
+                project, checkpoint = visual.perform(controller, project)
+                target = project.folder
+                receipt = checkpoint[2]
+                outline = receipt["placed"]["outline"]
+                mark_ids = receipt["placed"].get("marks", [])
+                ids = {row["ref"]:row["id"] for row in receipt["imported"]["items"]}
+            else:
+                outline, ids, mark_ids = _write(project, key, source, board, ink)
         raw = _unchanged(folder, source_sha256, snapshot, target)
         if ink:
             _embedded(snapshot, raw, source)
         sha = fingerprint(target)
-        with project.opened():
-            readback = _invoke(project, key, "read", **({"withMarks":True} if mark_ids else {}))
+        if visual:
+            require(sha == checkpoint[1], "重开前 PCB 保存点变化")
+        with (project.opened(visible=True) if visual else project.opened()):
+            live = dict(live=visual.focus(project, len(visual.steps), checkpoint)) if visual else {}
+            readback = _invoke(project, key, "read", **live, **({"withMarks":True} if mark_ids else {}))
             store(target, "native-readback.json", readback)
             _check_rules(readback)
             items = _components(source, readback, board)
@@ -928,9 +979,13 @@ def apply(folder, source_sha256, board, *, resume=None, ink=None):
                              ink=ink, mark_ids=mark_ids)
             if resume:
                 require(resume["rules"] == rules, "恢复后规则发生变化")
-            exported = _invoke(project, key, "gerber")
+            if visual:
+                require(receipt["rules"] == rules, "重开 PCB 规则发生变化")
+            exported = _invoke(project, key, "gerber", **live)
             store(target, "native-export.json", exported)
             data = _gerber(exported, board)
+            if visual:
+                project.handoff = True
         _unchanged(folder, source_sha256, snapshot, target)
         require(fingerprint(target) == sha, "重开或导出时工程发生变化")
         with (target/"Gerber.zip").open("xb") as stream:
@@ -953,4 +1008,5 @@ def apply(folder, source_sha256, board, *, resume=None, ink=None):
         return report
     except (OSError, RuntimeError, ValueError, TypeError, AttributeError, KeyError,
             IndexError, BadZipFile) as exc:
+        target = getattr(visual, "target", target)
         raise EdaError(f"PCB 副本 {target.name} 已保留，禁止重放 · {exc}") from exc

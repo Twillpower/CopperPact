@@ -107,6 +107,18 @@ def _read(folder, identifier):
     return meta
 
 
+def source_version(folder, saved):
+    """Bind a staged board to a drawing in this notebook, never a client-supplied path."""
+    origin = run_folder(saved["folder"]).name
+    for row in versions(folder, True):
+        if row["can_resume"]:
+            meta = _read(folder, row["id"])
+            if (meta["run"],meta["sha256"],meta["job"]) == (origin,saved["sha256"],saved["job_sha256"]):
+                _check_copy(folder/"drawings"/row["id"]/"Circuit", files_of(saved["folder"]))
+                return row["id"]
+    raise ValueError("当前项目缺少可接续的原理图核验版，请先检查工程归档")
+
+
 def _board_candidate(root):
     # A directory, dangling link or unreadable selection record is not an absent one.
     try:

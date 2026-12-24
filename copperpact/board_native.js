@@ -133,18 +133,102 @@ async function prepareMarks() {
   return result;
 }
 
+const editor = eda.dmt_EditorControl;
+let tab;
+async function active() {
+  const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+  check(tab && doc?.uuid === a.pcb && doc.tabId === tab, "PCB 已切换，停止自动操作");
+}
+
+async function stamp() {
+  await active();
+  const raw = await eda.sys_FileManager.getDocumentSource();
+  check(typeof raw === "string" && raw.includes("\n"), "PCB 源码不可用");
+  // An export can include embedded footprint documents before the PCB.
+  // Only the volatile document header fields are excluded from comparisons.
+  let count = 0;
+  const source = raw.split("\n").map(line => {
+    const i = line.indexOf("||");
+    if (i < 0 || !line.includes('"DOCHEAD"') ||
+        JSON.parse(line.slice(0,i).trim()).type !== "DOCHEAD") return line;
+    const header = JSON.parse(line.slice(i+2).trimEnd().replace(/\|$/, ""));
+    if (header.docType === "PCB") {
+      check(header.uuid === a.pcb, "PCB 身份变化");
+      count++;
+    }
+    delete header.client;
+    delete header.updateTime;
+    delete header.version;
+    return JSON.stringify(header);
+  }).join("\n");
+  check(count === 1, "PCB 源码身份不唯一");
+  let code = 2166136261;
+  for (let i=0; i<source.length; i++) code=Math.imul(code^source.charCodeAt(i),16777619);
+  await active();
+  return [a.pcb,tab,source.length,code];
+}
+
+async function unchanged() {
+  check(JSON.stringify(await stamp()) === JSON.stringify(a.live), "PCB 已被编辑，停止自动操作");
+}
+
+async function frame(created, empty=false) {
+  if (a.op === "focus" || a.op === "import" || a.op === "place") {
+    await active();
+    let [l,b,r,t] = a.board.map(mil);
+    if (a.op === "import" || (a.op === "focus" && a.unplaced)) {
+      const items = await C.getAll();
+      check(items.length, "PCB 未导入器件");
+      const xs = items.map(c=>c.getState_X()), ys = items.map(c=>c.getState_Y());
+      l = Math.min(...xs); r = Math.max(...xs);
+      b = Math.min(...ys); t = Math.max(...ys);
+    }
+    const margin = Math.max(200,(r-l)/10,(t-b)/10);
+    check(await editor.zoomToRegion(l-margin,r+margin,t+margin,b-margin,tab), "PCB 视图定位失败");
+  }
+  const baseline = await stamp();
+  if (empty) {
+    check(!(await C.getAll()).length, "existing components");
+    await emptyCopper();
+  }
+  const observed = empty ? null : await readback(false);
+  const current = await stamp();
+  check(JSON.stringify(baseline) === JSON.stringify(current), "PCB 回读期间发生变化");
+  return {created,observed,stamp:current};
+}
+
 async function run() {
+  const visual = a.live !== undefined || a.op === "focus";
+  check(!visual || !folio, "unexpected live folio");
   check(a.designatorMil === undefined || (!folio && a.op === "place" &&
         Number.isSafeInteger(a.designatorMil) && a.designatorMil > 42 && a.designatorMil <= 100),
         "invalid designator size");
   check(a.marks === undefined || a.op === "place", "unexpected marks");
-  check(a.withMarks === undefined || (a.op === "read" && typeof a.withMarks === "boolean"),
+  check(a.withMarks === undefined || ((visual || a.op === "read") && typeof a.withMarks === "boolean"),
         "unexpected mark readback");
   check(await eda.dmt_Project.waitForReady(undefined,40000), "project not ready");
   const boards = await eda.dmt_Board.getAllBoardsInfo();
   check(matchSource(boards), "board identity");
-  const editor = eda.dmt_EditorControl, tab = await editor.openDocument(a.pcb);
-  check(tab && await editor.waitForDocumentReady(tab) && await editor.activateDocument(tab), "open PCB");
+  if (a.live !== undefined) {
+    check(Array.isArray(a.live) && a.live.length === 4 && a.op !== "focus","invalid PCB stamp");
+    tab = a.live[1];
+    await unchanged();
+    if (a.op === "check") return {checked:true};
+  } else {
+    tab = await editor.openDocument(a.pcb);
+    check(tab && await editor.waitForDocumentReady(tab) && await editor.activateDocument(tab), "open PCB");
+    if (a.op === "focus") return await frame(null,a.empty);
+  }
+  const created = await operate();
+  if (!visual) return created;
+  if (a.op === "read" || a.op === "gerber") {
+    await unchanged();
+    return created;
+  }
+  return await frame(created);
+}
+
+async function operate() {
   if (folio && a.op === "persist") {
     check(await D.save(), "candidate save");
     return {saved:true};
@@ -152,9 +236,11 @@ async function run() {
   if (a.op === "import") {
     check(!(await C.getAll()).length, "existing components");
     await emptyCopper();
+    if (a.live) await unchanged();
     check(await D.importChanges(undefined,true), "import");
+    if (a.live) await active();
     check(await D.save(), "import save");
-    return await components();
+    return a.live ? null : await components();
   }
   if (a.op === "place") {
     await emptyCopper();
@@ -183,13 +269,16 @@ async function run() {
     const [l,b,r,t] = a.board.map(mil);
     const path = eda.pcb_MathPolygon.createPolygon([l,b,"L",r,b,r,t,l,t,l,b]);
     check(path, "board polygon");
+    if (a.live) await unchanged();
     const outline = await P.create("",11,path,4,false);
     check(outline,"outline");
     for (const [k,ref,x,y,sx,sy,fontSize,lineWidth,rotation] of a.points) {
+      if (a.live) await active();
       check(await C.modify(k,{x:mil(x),y:mil(y),rotation}), "move " + ref);
       const current = await C.get(k);
       check(current && current.getState_Layer() === 1 &&
             (current.getState_Rotation()+360)%360 === rotation, "rotation " + ref);
+      if (a.live) await active();
       check(await A.modify(id(byOwner.get(k)),{x:mil(sx),y:mil(sy),rotation:0,fontSize,lineWidth}),
             "label " + ref);
     }
@@ -206,6 +295,7 @@ async function run() {
     if (strokes.length) {
       result.marks = [];
       for (const [polygon,width] of strokes) {
+        if (a.live) await active();
         const item = await P.create("",3,polygon,width,false);
         const uid = item && id(item);
         check(typeof uid === "string" && uid.trim() && uid !== result.outline &&
@@ -213,6 +303,7 @@ async function run() {
         result.marks.push(uid);
       }
     }
+    if (a.live) await active();
     check(await D.save(),"placement save");
     return result;
   }
@@ -224,6 +315,7 @@ async function run() {
   if (a.op === "lines" || a.op === "vias") {
     const ids = [];
     for (const [net,...v] of a.rows) {
+      if (a.live) await active();
       let item;
       if (a.op === "lines") {
         const [side,w,x,y,u,z] = v;
@@ -235,10 +327,16 @@ async function run() {
       check(item,a.op+" "+ids.length);
       ids.push(id(item));
     }
+    if (a.live) await active();
     check(await D.save(),"copper save");
     return {ids};
   }
-  if (a.op === "read") {
+  if (a.op === "read") return await readback(true);
+  if (a.op === "gerber") return await gerber();
+  throw Error("unknown board operation");
+}
+
+async function readback(final) {
     const labels = (await A.getAll()).filter(v => v.getState_Key() === "Designator").map(v => ({
       id:id(v), parentId:v.getState_ParentPrimitiveId(), key:v.getState_Key(), value:v.getState_Value(),
       keyVisible:v.getState_KeyVisible(), valueVisible:v.getState_ValueVisible(), layerId:v.getState_Layer(),
@@ -272,12 +370,14 @@ async function run() {
     const viaRows = folio ? await viasByOwner() : null;
     const vias = folio ? viaRows.routed : (await V.getAll()).map(v => [id(v),v.getState_Net(),v.getState_X(),v.getState_Y(),
       v.getState_Diameter(),v.getState_HoleDiameter()]);
+    if (!final) return {...await components(),labels,border,lines,vias,...extra};
     const rats = await D.getRatlines(), ratlines = rats.total;
     const drc = await eda.pcb_Drc.checkDetailed({includeGroups:true});
     if (folio) Object.assign(extra,await drillings(),{rats,embedded:viaRows.embedded,lands:await lands()});
     return {...await components(),labels,border,lines,vias,ratlines,drc,...extra};
-  }
-  if (a.op === "gerber") {
+}
+
+async function gerber() {
     const file = await eda.pcb_ManufactureData.getGerberFile("Gerber");
     check(file && file.size > 0 && file.size <= 5500000, "Gerber size");
     const raw = new Uint8Array(await file.arrayBuffer());
@@ -289,7 +389,5 @@ async function run() {
               + (i+2<raw.length ? table[n&63] : "=");
     }
     return {size:file.size,data};
-  }
-  throw Error("unknown board operation");
 }
 try { return await run(); } catch (e) { return {failure:String(e)}; }

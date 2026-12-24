@@ -21,19 +21,18 @@ class InstalledTests(unittest.TestCase):
             self.assertEqual(first.read_bytes(), other.read_bytes())
             with zipfile.ZipFile(first) as bundle:
                 self.assertCountEqual(bundle.namelist(), [
-                    "extension.json", "dist/index.js", "iframe/index.html", "iframe/control.html",
+                    "extension.json", "dist/index.js", "iframe/index.html",
                     "images/mark.svg", "LICENSE", "NOTICE",
                 ])
                 manifest = json.loads(bundle.read("extension.json"))
                 self.assertEqual(first.name, f"{manifest['name']}_v{manifest['version']}.eext")
                 script = bundle.read(manifest["entry"].removeprefix("./") + ".js").decode()
                 for location in ("home", "sch", "pcb"):
-                    item = manifest["headerMenus"][location][0]["menuItems"][0]
+                    item, = manifest["headerMenus"][location][0]["menuItems"]
+                    self.assertEqual(item["registerFn"], "openAssistant")
                     self.assertIn("function " + item["registerFn"] + "(", script)
                 self.assertIn('"/iframe/index.html"', script)
-                self.assertIn('"/iframe/control.html"', script)
-                self.assertIn(b"data-control>", bundle.read("iframe/control.html"))
-                self.assertEqual(manifest["headerMenus"]["sch"][0]["menuItems"][1]["registerFn"],"openControl")
+                self.assertNotIn("control.html", script)
                 self.assertEqual(bundle.read("iframe/index.html").decode(),
                                  (ROOT / "copperpact/assistant.html").read_text("utf8"))
 
@@ -57,7 +56,8 @@ class InstalledTests(unittest.TestCase):
                     self.assertIn("copperpact/board_native.js", z.namelist())
                     self.assertIn("copperpact/assistant.html", z.namelist())
                     self.assertIn("copperpact/agent_server.py", z.namelist())
-                    for module in ("checkpoint","stage_proof","eda_stdio"):
+                    for module in ("checkpoint","stage_proof","eda_stdio","desktop_layout",
+                                   "board_checkpoint","board_visual","live_dialog"):
                         self.assertIn("copperpact/"+module+".py",z.namelist())
                     self.assertTrue(all(p.startswith("copperpact/") or ".dist-info/" in p
                                         for p in z.namelist()))

@@ -21,7 +21,7 @@ class Controls:
         if self.issued in ("step", "run", "undo"):
             undo = self.issued == "undo"
             if total != self.total or index != self.index + (-1 if undo else 1):
-                raise ValueError("原理图保存点与本步操作不符，已停止绘制")
+                raise ValueError("绘制保存点与本步操作不符，已停止绘制")
             # On undo the restored window points to the operation just removed.
             done = label if undo else self.label
             self.completed = "已撤销 · " + done if undo else done

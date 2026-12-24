@@ -22,7 +22,7 @@ const render = new Script(
   script.slice(script.indexOf("function actionButton("), script.indexOf("function review(")) +
   "\nboardReview"
 ).runInNewContext({
-  document: {createElement: element}, expand() {}, $: () => notice,
+  document: {createElement: element}, plugin:true, expand() {}, $: () => notice,
   run: data => calls.push(JSON.parse(JSON.stringify(data)))
 });
 function show(state) {
@@ -83,12 +83,23 @@ const board = {native: true, image: "<svg/>", cam_check: {parts: 3, placements: 
   silk: [["Q4", 5600, 6700, 3900, 7850, 42, 7]], board_sha256: "a".repeat(64), approval: "synthetic"};
 const preview = show({eda: true, board});
 assert.equal(preview.length, 5);
+assert(preview.at(-1).textContent.includes("后台"));
 const has = text => nodes.some(n => n.textContent?.includes?.(text));
 assert(has("顶面 · 270°"));
 assert(has("锚点 3900, 7850 µm"));
 assert(has("字号 42 mil · 线宽 7 mil"));
 preview.at(-1).click();
 assert.deepEqual(calls.pop(), {action: "export", approval: "synthetic"});
+assert.equal(show({eda:true,integrated:true,board}).length,4);
+assert.equal(show({eda:false,board}).length,2);
+const staged = show({eda:true,integrated:true,board:{...board,foreground:true,steps:["导入网络","绘制轮廓"]}});
+assert(has("PCB 绘制清单 · 2 步"));
+assert(has("导入网络"));
+assert.equal(staged.length,5);
+assert(staged.at(-1).textContent.includes("分步绘制 PCB"));
+assert(has("锚点 3900, 7850 µm"));
+staged.at(-1).click();
+assert.deepEqual(calls.pop(),{action:"export",approval:"synthetic"});
 const saved = {...board, image: null, package: "test.zip", mode: "offline", native: false, sha256: "b".repeat(64)};
 const done = show({eda: true, board: saved});
 assert.equal(done.length, 4);

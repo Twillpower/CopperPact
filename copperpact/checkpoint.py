@@ -16,6 +16,7 @@ from .sheet import design_check, ensure
 from .workspace import files_of, run_folder
 
 _SCHEMA = "copperpact.checkpoint.v1"
+_PCB_SCHEMA = "copperpact.pcb-checkpoint.v1"
 _HEADER_LIMIT = 8_000_000
 _ID = re.compile("[a-f0-9]{32}")
 
@@ -65,25 +66,27 @@ def _description(actions,index):
                 next=actions[index][0] if index<len(actions) else "保存重开核验")
 
 
-def _path(project, key):
+def _path(project, key, *, pcb=False):
     ensure(isinstance(key,str) and _ID.fullmatch(key), "断点编号无效")
     check_path(project,folder=True)
     root = project/"checkpoints"
     check_path(root,folder=True)
-    return root / (key+".cps")
+    return root / (key+(".cpb" if pcb else ".cps"))
 
 
-def _read(project, key, *, summary=False):
-    path = _path(project,key)
+def _read(project, key, *, summary=False, pcb=False):
+    path = _path(project,key,pcb=pcb)
     check_path(path,limit=_HEADER_LIMIT+32_000_004)
     with path.open("rb") as src:
         size = int.from_bytes(src.read(4),"big")
         ensure(0<size<=_HEADER_LIMIT, "断点索引大小异常")
         meta = decode(src.read(size).decode("utf8"))
         checksum = meta.pop("checksum")
-        ensure(meta["schema"]==_SCHEMA and digest(meta)==checksum and meta["id"]==key and
+        ensure(meta["schema"]==(_PCB_SCHEMA if pcb else _SCHEMA) and digest(meta)==checksum and meta["id"]==key and
                meta["project"]==project.name, "断点已变化或不属于当前项目")
         if summary:
+            if pcb:
+                return dict(_summary(meta),id=key,kind="pcb")
             return dict(_summary(meta),id=key)
         data = {}
         for name,length in meta["files"]:
@@ -97,6 +100,8 @@ def _read(project, key, *, summary=False):
                len({k.casefold() for k in data})==len(data) and "Circuit.eprj3" in data and
                sum(k.endswith(".esch2") for k in data)==1 and digest(_hashes(data))==meta["sha256"],
                "保存点文件关联或摘要不符")
+    if pcb:
+        return meta, data, checksum
     job = meta["job"]
     actions, _ = plan(job)
     ensure(meta["actions"]==digest(actions) and meta["job_sha256"]==digest(job) and
@@ -111,9 +116,10 @@ def listing(project):
         return []
     check_path(root,folder=True)
     items = []
-    for path in root.glob("*.cps"):
+    for path in (*root.glob("*.cps"), *root.glob("*.cpb")):
         try:
-            items.append((path.stat().st_mtime_ns,_read(project,path.stem,summary=True)))
+            item = _read(project,path.stem,summary=True,pcb=path.suffix==".cpb")
+            items.append((path.stat().st_mtime_ns,item))
         except (KeyError, OSError, TypeError, ValueError, RecursionError):
             # Corrupt copies must not prevent reviewing other interrupted drawings.
             continue
@@ -127,32 +133,30 @@ def load(project,key):
         raise ValueError("无法读取断点，请检查本机项目备份") from exc
 
 
-class Journal:
+class Storage:
     """One atomic pointer plus native file bytes per live drawing. Never amend the input."""
-    def __init__(self,project,context,*,legacy=False):
-        self.project=project
-        self.key=token_hex(16)
-        self.context=context
-        self.legacy=legacy
-        self.written=False
+    def __init__(self, project, *, pcb=False):
+        self.project, self.pcb = project, pcb
+        self.key = token_hex(16)
+        self.written = False
 
-    def save(self, folder, job, actions, index, checkpoint):
-        data,sha,receipt=checkpoint
+    def write(self, folder, actions, index, checkpoint, **metadata):
+        data,sha,receipt = checkpoint
         ensure(digest(_hashes(data))==sha, "保存点内容不一致")
-        _validate_receipt(job,index,receipt)
+        ensure(sum(map(len,data.values()))<=32_000_000, "保存点文件超出容量")
         check_path(self.project,folder=True)
         (self.project/"checkpoints").mkdir(exist_ok=True)
-        path=_path(self.project,self.key)
+        path=_path(self.project,self.key,pcb=self.pcb)
         if self.written:
             check_path(path)
         else:
             ensure(not path.exists() and not path.is_symlink(),"断点编号冲突")
         for name in data:
             _filename(name)
-        meta = dict(schema=_SCHEMA,project=self.project.name,id=self.key,job=job,job_sha256=digest(job),
+        meta = dict(schema=_PCB_SCHEMA if self.pcb else _SCHEMA,project=self.project.name,id=self.key,
                     name=folder.name,actions=digest(actions),receipt=receipt,sha256=sha,
-                    files=[[k,len(v)] for k,v in data.items()],legacy=self.legacy,context=self.context,
-                    **_description(actions,index))
+                    files=[[k,len(v)] for k,v in data.items()],**metadata,
+                    **_description([(s,) for s in actions] if self.pcb else actions,index))
         # Retain insertion order: it defines component placement order. The independent
         # action digest catches a reordering even if canonical object hashes still match.
         head=json.dumps(dict(meta,checksum=digest(meta)),separators=(",",":"),ensure_ascii=False,
@@ -163,9 +167,21 @@ class Journal:
 
     def finish(self):
         if self.written:
-            path=_path(self.project,self.key)
+            path=_path(self.project,self.key,pcb=self.pcb)
             check_path(path)
             path.rename(path.with_suffix(".done"))
+
+
+class Journal(Storage):
+    def __init__(self,project,context,*,legacy=False):
+        super().__init__(project)
+        self.context=context
+        self.legacy=legacy
+
+    def save(self, folder, job, actions, index, checkpoint):
+        _validate_receipt(job,index,checkpoint[2])
+        self.write(folder, actions, index, checkpoint, job=job, job_sha256=digest(job),
+                   legacy=self.legacy, context=self.context)
 
 def context(chat):
     """Whitelist selection evidence. Never persist user messages or pending operations."""

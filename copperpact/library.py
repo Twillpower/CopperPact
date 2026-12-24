@@ -128,6 +128,13 @@ class Project:
         require(type(visible) is bool and self.sid is None and not self.handoff, "不可复用已交接或活动会话")
         self.visible = visible
         previous = self.sessions()
+        layout = None
+        if visible:
+            from .live_control import current
+            control = current.get()
+            if control:
+                layout = control.layout
+                windows = layout.before() if layout else None
         result = self.call("open", "--path", self.path.as_posix(), "--headless", "false" if visible else "true")
         sid = str(result["sessionId"])
         require(sid not in previous, "拒绝复用会话")
@@ -161,6 +168,8 @@ class Project:
                 time.sleep(1)
             else:
                 raise EdaError("工程加载超时")
+            if visible and control:
+                control.arranged(layout(self, previous, windows) if layout else None)
             yield
         except BaseException:
             # Preserve a visible working window on interruption or conflicting edits.

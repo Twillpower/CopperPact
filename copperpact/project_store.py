@@ -467,8 +467,9 @@ class ProjectStore:
             _require(history[:len(previous)] == previous, "对话历史不匹配，请刷新项目")
             messages = history[len(previous):]
             known = {row["text"] for row in data["entries"]}
-            for role, text in messages:
-                if role == "用户":
+            rows = [row for row in state.get("history", []) if row.get("role") in ("user", "assistant")]
+            for (role, text), row in zip(messages, rows[len(previous):], strict=True):
+                if role == "用户" and (not row.get("live") or any(_PREFIX.match(s) for s in text.splitlines())):
                     for kind, quote in _classify(text):
                         if quote and quote not in known:
                             data["entries"].append(dict(id=_id(), kind=kind, text=quote, at=now,

@@ -79,6 +79,9 @@ def _reopen(project, job, receipt, version, *, expected=None, capture=False, sou
         observed = invoke(project, "read", titles=bool(page.get("titles")),
                           rightAligned=list(right_edges(job)),
                           orientation=page.get("style") == "functional.v3")
+        if getattr(project,"verify_visible",False):
+            # Detach the bridge, leaving the reopened drawing in the native editor.
+            project.handoff = True
     observed = dict(observed, reopened=True)
     folder = project.folder
     preview = save_preview(folder, observed.pop("preview", None))

@@ -9,7 +9,6 @@ FILES = {
     "extension.json": "extension/extension.json",
     "dist/index.js": "extension/index.js",
     "iframe/index.html": "copperpact/assistant.html",
-    "iframe/control.html": "copperpact/assistant.html",
     "images/mark.svg": "docs/assets/mark.svg",
     "LICENSE": "LICENSE",
     "NOTICE": "NOTICE",
@@ -25,8 +24,6 @@ def build(output):
             entry = zipfile.ZipInfo(name)
             entry.create_system = 0
             text = (ROOT / src).read_text("utf8")
-            if name == "iframe/control.html":
-                text = text.replace('<html lang="zh-CN">', '<html lang="zh-CN" data-control>', 1)
             bundle.writestr(entry, text.encode("utf8"), zipfile.ZIP_DEFLATED)
     return path
 

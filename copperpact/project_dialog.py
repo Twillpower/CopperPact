@@ -2,7 +2,7 @@
 
 from secrets import token_hex
 
-from . import checkpoint, project_files
+from . import board_checkpoint, checkpoint, project_files
 from .assistant import Conversation
 from .contract import fields
 from .live_control import current
@@ -59,7 +59,7 @@ class ProjectDialog:
         state = self.chat.state()
         state["questions"] = questions(state)
         panel = current.get()
-        if action == "create" and panel:
+        if action in ("create","export") and panel:
             state["drawing_steps"] = panel.history()
         self.project = self.store.record(self.project["id"], self.thread, state, action, error,
                                          expected_version=self.project["version"])
@@ -98,6 +98,11 @@ class ProjectDialog:
             self.chat.revision = token_hex(16)
             if self.chat.stage=="checkpoint":
                 self.chat.view["approval"]=self.chat.checkpoint.approval(self.chat.revision)
+            if self.chat.board_checkpoint:
+                # A new note changes the context of a pending recovery. Require a fresh preview.
+                self.chat.board_request = self.chat.board_checkpoint = None
+                self.chat.view.pop("board",None)
+                self.chat.note("项目记录已更新，请重新选择 PCB 保存点。")
             return
         self.store.check(identifier, version)
         if action in ("project_checkpoint","project_recover"):
@@ -109,8 +114,10 @@ class ProjectDialog:
                     return
                 saved = checkpoint.inspect_legacy(folder,path)
             else:
-                ensure(any(row["id"]==body["id"] for row in self.checkpoints),"请选择当前项目中的断点")
-                saved = checkpoint.load(folder,body["id"])
+                matches = [row for row in self.checkpoints if row["id"]==body["id"]]
+                ensure(len(matches)==1,"请选择当前项目中的断点")
+                reader = board_checkpoint if matches[0].get("kind")=="pcb" else checkpoint
+                saved = reader.load(folder,body["id"])
             chat = self._new()
             saved.preview(chat)
             self.store.check(identifier,version)
@@ -148,6 +155,12 @@ class ProjectDialog:
             journal = checkpoint.Journal(self.store.directory(identifier),ctx,
                                          legacy=bool(resume and resume.meta["legacy"]))
             panel.journal = journal
+        if (action=="export" and panel and self.chat.board_request and self.chat.board_request[1] and
+                self.chat.view["board"].get("approval")==body.get("approval")):
+            journal = board_checkpoint.Journal(self.store.directory(identifier), self.chat.saved,
+                                               self.chat.board_request[0],self.chat.view["board"]["board_sha256"],
+                                               self.chat.board_checkpoint)
+            panel.board_journal = journal
         try:
             self.chat.advance(body)
         except Exception as exc:
@@ -161,6 +174,9 @@ class ProjectDialog:
                 self.checkpoints = checkpoint.listing(journal.project)
         try:
             self._record(action)
+            if action=="export" and self.chat.board_archive and journal and journal.written:
+                journal.finish()
+                self.checkpoints = checkpoint.listing(journal.project)
             if (action == "create" and self.chat.stage == "verified" and self.chat.saved and
                     self.chat.hand is None and self.chat.view.get("output", {}).get("verified") is True):
                 folder = self.store.directory(identifier)

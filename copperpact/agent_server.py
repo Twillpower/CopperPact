@@ -72,6 +72,7 @@ class Engine:
         self.changed = Condition(self.lock)
         self.snapshot = deepcopy(conversation.state())
         self.busy = None
+        self.drawing = False
         self.progress = None
 
     def _progress(self,label,done,total):
@@ -79,7 +80,11 @@ class Engine:
             self.progress = dict(label=label,done=done,total=total)
             self.changed.notify_all()
 
-    def submit(self, body):
+    def _foreground(self, action):
+        return getattr(self.chat,"integrated",False) and (
+            action == "create" or action == "export" and self.snapshot.get("board",{}).get("native") is True)
+
+    def submit(self, body, *, from_plugin=False):
         with self.lock:
             if self.busy or body.get("revision") != self.snapshot["revision"]:
                 raise ValueError("任务执行中或确认已过期，请刷新")
@@ -91,16 +96,23 @@ class Engine:
             workspace = self.snapshot.get("workspace")
             if workspace and not workspace["current"] and action not in ProjectDialog.actions:
                 raise ValueError("请先选择或新建项目。如未看到项目入口，请升级铜契扩展。")
+            self.drawing = self._foreground(action)
+            layout = None
+            if self.drawing and from_plugin:
+                from .desktop_layout import capture_host
+                layout = capture_host()
             self.busy = action
             self.started = monotonic()
-            Thread(target=self._work, args=(body,), daemon=False).start()
+            Thread(target=self._work, args=(body,layout), daemon=False).start()
 
-    def _work(self, body):
+    def _work(self, body, layout=None):
         error = None
+        drawing = self._foreground(body["action"])
         token = listener.set(self._progress)
         try:
-            if body["action"] == "create" and getattr(self.chat,"integrated",False):
-                with self.control.bind():
+            if drawing:
+                conversation = self.chat.chat if isinstance(self.chat,ProjectDialog) else self.chat
+                with self.control.bind(conversation,layout):
                     self.chat.advance(body)
             else:
                 self.chat.advance(body)
@@ -110,7 +122,7 @@ class Engine:
             error = "任务未完成，请检查约束和本机环境。未自动重试。"
         finally:
             listener.reset(token)
-            if error and body["action"] == "create":
+            if error and drawing:
                 self.control.stopped("绘制已停止，请核对保存点，勿重复写入。"+error)
             with self.lock:
                 self.progress = None
@@ -118,13 +130,14 @@ class Engine:
                 if error:
                     self.snapshot["error"] = error
                 self.busy = None
+                self.drawing = False
                 self.changed.notify_all()
 
     def state(self, wait=0):
         with self.changed:
             # Coalesce duplicate polls while EDA is working. Completing a job
             # wakes every reader immediately. Only the read path can wait.
-            if wait and self.busy in ("send", "lookup", "board", "export", "process"):
+            if wait and not self.drawing and self.busy in ("send", "lookup", "board", "export", "process"):
                 last = self.progress
                 self.changed.wait_for(lambda: self.busy is None or last is not self.progress, timeout=wait)
             if self.progress:
@@ -227,20 +240,22 @@ class Handler(BaseHTTPRequestHandler):
             engine = self.server.engine
             # Paired browser clients can read the notebook, but cannot drive a foreground
             # editor, including by renewing the heartbeat of a continuous run.
-            if (self.path == "/live" or (self.path == "/action" and isinstance(body,dict) and
-                    (body.get("action") in ("project_checkpoint","project_recover") or
-                     (body.get("action")=="create" and getattr(engine.chat,"integrated",False))))):
+            action = body.get("action") if self.path == "/action" else None
+            if (self.path in ("/live","/live/chat") or action in ("project_checkpoint","project_recover")
+                    or engine._foreground(action)):
                 reason = self._control_error(getattr(engine.chat,"integrated",False))
                 if reason:
                     return self._respond(403, dict(error=reason))
             if self.path == "/live":
                 return self._respond(200, engine.control.request(body))
+            if self.path == "/live/chat":
+                return self._respond(200, engine.control.discuss(body))
             if self.path == "/state" and not body:
                 return self._respond(200, engine.state(wait=2))
             if self.path == "/image" and set(body) == {"revision"}:
                 return self._respond(200, engine.image(body["revision"]))
             if self.path == "/action":
-                engine.submit(body)
+                engine.submit(body,from_plugin=self.headers.get_all("X-CopperPact-Client")==["eda"])
                 return self._respond(202, dict(accepted=True))
             self._respond(404, dict(error="未知请求"))
         except (ValueError, OSError, RecursionError) as exc:
