@@ -707,6 +707,9 @@ def check_ink(board, data, plan):
         differences = verify_layers(board, data)["mask_differences"]
         require(not any((r["ref"], r["pin"]) in changed for r in differences),
                 "修订焊盘的实际阻焊开窗尺寸或形状不符")
+        if "rect_windows" in plan["pth"]:
+            from .board_windows import exact_centres
+            exact_centres(board, data, plan["pth"]["rect_windows"])
     silk = inspect_silk(board, data)
     require(silk["complete"] and silk["status"] != "blocked" and
             (silk["min_width_um"] or 0) >= limits["silk_line"] and

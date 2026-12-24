@@ -6,11 +6,13 @@ from textwrap import wrap
 from unicodedata import east_asian_width
 
 from .board_cam import _mm, _validate
+from .contract import digest
 
 
 _INK, _PAPER, _BOARD = "#122f37", "#f4f7f6", "#103537"
 _TRACK = {1: "#ff7959", 2: "#50b6ff"}
 _PAD, _VIA, _BODY = "#ffcf67", "#79ead4", "#d3e9df"
+_WINDOW = "#56f5f1"
 
 
 def _text(value):
@@ -166,7 +168,80 @@ def _pth_bands(board, pth):
     return rows, extra
 
 
-def _silk_indexes(board, indexes, bands, y_note):
+def _window_review(board, pth, scale):
+    """Group by actual board dimensions. A two-sided window has one coincident top-view edge."""
+    windows = pth["rect_windows"]
+    if type(windows) is not list or not windows:
+        raise ValueError("矩形开窗清单无效")
+    by_pin = {(p["ref"], p["pin"]): p for p in board["pads"]}
+    top = {p["ref"] for p in board["parts"] if p.get("side", "Top") == "Top"}
+    expansion = board["rules"]["mask"]
+    groups, bounds = defaultdict(list), defaultdict(list)
+    paths = [f'<g data-window="edges" fill="none" stroke="{_WINDOW}" stroke-width="{1.6/scale:.8g}">']
+    for item in windows:
+        if (type(item) is not dict or set(item) != {"ref", "pin", "faces"}
+                or not all(type(item[k]) is str for k in ("ref", "pin"))):
+            raise ValueError("矩形开窗明细无效")
+        key = item["ref"], item["pin"]
+        pad = by_pin.pop(key, None)
+        if (not pad or key[0] not in top or pad.get("shape", "circle" if pad["drill"] else "rect") != "rect"
+                or item["faces"] != (["GTS", "GBS"] if pad["drill"] else ["GTS"])):
+            raise ValueError("矩形开窗重复或与图中焊盘、板面不符")
+        x, y = pad["at"]
+        w, h = (n+2*expansion for n in pad["size"])
+        face = "双面" if pad["drill"] else "顶面"
+        name = ".".join(key)
+        groups[face, w, h].append(name)
+        bounds[key[0]].append((x-w/2, y-h/2, x+w/2, y+h/2))
+        paths.append(f'<rect x="{x-w/2}" y="{y-h/2}" width="{w}" height="{h}">'
+                     f'<title>{_text(name)} · {face}直角开窗 · {w} × {h} µm</title></rect>')
+    paths.append("</g>")
+
+    lines = [(face, w, h, line) for (face, w, h), names in groups.items()
+             for line in wrap("  ".join(names), width=24, break_on_hyphens=False)]
+    height = max(124, 48+24*len(lines))
+    mid = height/2
+    rows = [
+        '<g data-window="review" transform="translate(0 110)">',
+        f'<rect x="56" width="1168" height="{height}" rx="10" fill="{_BOARD}"/>',
+        f'<path d="M294 14 V{height-14} M986 14 V{height-14}" stroke="#486666"/>',
+        _label(76, mid-38, 19, "直角阻焊开窗", anchor="start", bold=True, color="#fff"),
+        _label(76, mid-10, 16, f"青线 · 单边外扩 {expansion} µm", anchor="start", color=_WINDOW),
+        _label(76, mid+14, 15, "顶视图 · 双面窗轮廓重合", anchor="start", color=_BODY),
+        _label(76, mid+39, 15, "导出待验证 · 不得制造", anchor="start", color=_PAD, bold=True),
+        _label(316, 23, 17, "用原生负扩展关闭自动开窗，改用阻焊层实心矩形填充", anchor="start",
+               color="#fff", bold=True),
+        _label(1105, mid-39, 16, "角部放大示意", color=_BODY),
+        f'<path d="M1020 {mid+20} v-14 q0 -26 26 -26 h22 M1142 {mid+20} v-40 h48" '
+        f'fill="none" stroke="{_WINDOW}" stroke-width="3"/>',
+        f'<path d="M1033 {mid+20} v-27 h35 v27 Z M1155 {mid+20} v-27 h35 v27 Z" fill="{_PAD}"/>',
+        f'<path d="M1090 {mid} h28 m-8 -8 l8 8 -8 8" fill="none" stroke="#fff" stroke-width="2"/>',
+        _label(1044, mid+39, 15, "原圆角", color=_BODY),
+        _label(1166, mid+39, 15, "目标直角", color=_WINDOW),
+    ]
+    for i, (face, w, h, names) in enumerate(lines):
+        y = mid+15+24*(i-(len(lines)-1)/2)
+        rows.extend([_label(316, y, 16, face, anchor="start", color=_WINDOW, bold=True),
+                     _label(380, y, 16, f"{_mm(w)} × {_mm(h)} mm", anchor="start", color=_BODY),
+                     _label(586, y, 16, names, anchor="start", color="#fff")])
+    rows.append("</g>")
+    return rows, height+14, paths, bounds
+
+
+def _frame_direction(strokes):
+    # The first four projected strokes form the frame. Use physical +Y up, before SVG inversion.
+    edges = [(tuple(row[1:3]), tuple(row[3:5])) for row in strokes[:4]]
+    if (len({a for a, _ in edges}) != 4 or
+            any(b != c or (a[0] != b[0] and a[1] != b[1])
+                for (a, b), (c, _) in zip(edges, edges[1:]+edges[:1]))):
+        raise ValueError("丝印外框四段未按行笔方向闭合")
+    area = sum(x*v-y*u for (x, y), (u, v) in edges)
+    if not area:
+        raise ValueError("丝印外框方向不明")
+    return "顺时针" if area < 0 else "逆时针"
+
+
+def _silk_indexes(board, indexes, bands, y_note, *, winding=False):
     """Use the approved outline and index strokes directly, including sub-micrometre values."""
     _, _, w, h = board["board"]
     targets = {(p["ref"], p["pin"]) for p in board["pads"]
@@ -178,7 +253,6 @@ def _silk_indexes(board, indexes, bands, y_note):
             raise ValueError("丝印标记与图中方盘脚号不符或重复")
         targets.remove((item["ref"], item["pin"]))
         name = item["ref"]+"."+item["pin"]
-        names.append(name)
         strokes = item.get("strokes")
         if type(strokes) not in (list, tuple) or not strokes:
             raise ValueError("丝印标记缺少实际线段")
@@ -197,7 +271,9 @@ def _silk_indexes(board, indexes, bands, y_note):
             bounds[item["ref"]].append((min(x, u)-q, min(y, v)-q, max(x, u)+q, max(y, v)+q))
             paths.append(f'<path d="M{x} {y} L{u} {v}" stroke-width="{width}"/>')
         paths.append("</g>")
-    note = "顶层丝印   ·   方盘 " + "、".join(names) + " 的分隔线改为外侧三角标识"
+        names.append(name+" 外框"+_frame_direction(strokes) if winding else name)
+    note = ("顶层丝印   ·   " + "、".join(names) + "行笔，保留外侧三角标识" if winding else
+            "顶层丝印   ·   方盘 " + "、".join(names) + " 的分隔线改为外侧三角标识")
     labels = wrap(note, width=66, break_on_hyphens=False)
     bands.extend(_label(56, y_note+22*i, 16, line, anchor="start", bold=True, color="#146357")
                  for i, line in enumerate(labels))
@@ -212,12 +288,23 @@ def svg(board, *, marks=(), pth=None, indexes=()):
     reverse = {p["ref"] for p in parts if p.get("side") == "Bottom"}
     scale = min(1072/w, 1260/h)
     left = (1280 - w*scale) / 2
-    bands, extra = _pth_bands(board, pth) if pth is not None else ([], 0)
+    windows = pth is not None and "rect_windows" in pth
+    if pth and "rect_windows" in pth.get("settings", {}) and (
+            not windows or pth["settings"]["rect_windows"] != pth["rect_windows"]):
+        raise ValueError("矩形开窗与修订约束不符")
+    window_paths, window_bounds = [], {}
+    if windows:
+        if "changes" in pth:
+            _pth_bands(board, pth)  # Preserve the hole and mask checks without repeating the old cards.
+        bands, extra, window_paths, window_bounds = _window_review(board, pth, scale)
+    else:
+        bands, extra = _pth_bands(board, pth) if pth is not None else ([], 0)
     index_paths, index_bounds = [], {}
     if indexes:
-        index_paths, index_bounds, note_height = _silk_indexes(board, indexes, bands, 120+extra)
+        index_paths, index_bounds, note_height = _silk_indexes(board, indexes, bands, 120+extra, winding=windows)
         extra += note_height
     index_boxes = [box for boxes in index_bounds.values() for box in boxes]
+    index_boxes.extend(box for boxes in window_bounds.values() for box in boxes)
     top = 128 + extra
     bottom = top + h*scale
     height = round(bottom + 132)
@@ -235,7 +322,8 @@ def svg(board, *, marks=(), pth=None, indexes=()):
         _label(56, 75, 16, "顶视图    ·    左下角为原点    ·    底层未镜像" +
                ("    ·    蓝色虚框及蓝色盘为底贴" if reverse else "") +
                ("    ·    位号仅供定位" if indexes else ""), anchor="start", color="#486666"),
-        _label(1224, 75, 16, "离线预览    ·    待复核", anchor="end", color="#486666"),
+        _label(1224, 75, 16, ("修订摘要 " + digest([board, marks, pth, indexes])[:12] if windows
+                             else "离线预览    ·    待复核"), anchor="end", color="#486666"),
     ]
     # The dimensions, track widths, pad sizes and holes are all drawn in whole
     # micrometres. The sole Y inversion maps the board origin to the lower left.
@@ -325,7 +413,7 @@ def svg(board, *, marks=(), pth=None, indexes=()):
         length = sum(1.1 if east_asian_width(c) in "WF" else .78 for c in ref)
         x, y, font, rotate, inside = _position(
             part["box"], length, occupied[ref]+index_boxes, scale, board["board"], obstacles,
-            index_bounds.get(ref, ()))
+            [*index_bounds.get(ref, ()), *window_bounds.get(ref, ())])
         px, py = left+x*scale, bottom-y*scale
         if inside:
             size = font * length
@@ -334,8 +422,8 @@ def svg(board, *, marks=(), pth=None, indexes=()):
                         f' fill="{_BOARD}" opacity=".85"/>')
         rows.append(_label(px, py, font, ref, angle=-90 if rotate else 0, color="#fff", bold=True))
     # Draw these last so neither a part outline nor a designator background can hide a stroke.
-    if index_paths:
-        rows.extend([physical, *index_paths, "</g>"])
+    if index_paths or window_paths:
+        rows.extend([physical, *window_paths, *index_paths, "</g>"])
     edge = bottom+24
     right = 1280-left
     rows.extend([

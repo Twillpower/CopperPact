@@ -177,3 +177,60 @@ class ThroughHolePreview(unittest.TestCase):
         for indexes in bad:
             with self.subTest(indexes=indexes), self.assertRaisesRegex(ValueError, "丝印标记"):
                 svg(self.board, indexes=indexes)
+
+    def _window_plan(self):
+        self.board["pads"][0]["shape"] = self.changes[0]["shape"] = "rect"
+        masks = self._top_masks()
+        windows = [dict(ref="S8", pin="L", faces=["GTS", "GBS"]),
+                   dict(ref="D4", pin="8", faces=["GTS"]),
+                   dict(ref="D4", pin="9", faces=["GTS"])]
+        return dict(changes=self.changes, masks=masks, rect_windows=windows,
+                    settings=dict(rect_windows=windows))
+
+    def test_square_window_review_uses_absolute_board_sizes_without_hole_cards(self):
+        plan = self._window_plan()
+        doc = ElementTree.fromstring(svg(self.board, pth=plan))
+        self.assertIsNone(doc.find('{*}g[@data-pth]'))
+        self.assertIsNone(doc.find('{*}g[@data-mask]'))
+        self.assertNotIn("圆角待实测", "".join(doc.itertext()))
+        labels = "".join(doc.find('{*}g[@data-window="review"]').itertext())
+        for text in ("双面", "顶面", "D4.8  D4.9", "S8.L", "2.080 × 2.080 mm", "0.580 × 0.830 mm",
+                     "负扩展关闭自动开窗", "阻焊层实心矩形填充", "角部放大示意", "导出待验证"):
+            self.assertIn(text, labels)
+        edges = doc.find('.//{*}g[@data-window="edges"]')
+        self.assertEqual(edges.get("fill"), "none")
+        self.assertEqual([tuple(float(rect.get(k)) for k in ("x", "y", "width", "height"))
+                          for rect in edges.findall('{*}rect')],
+                         [(2960, 2260, 2080, 2080), (910, 1985, 580, 830), (910, 3185, 580, 830)])
+        self.assertTrue(all("rx" not in r.attrib and "ry" not in r.attrib for r in edges))
+
+    def test_winding_uses_first_four_physical_strokes_and_ignores_index_tip(self):
+        plan = self._window_plan()
+        revisions = set()
+        points = [(2600, 1600), (9400, 1600), (9400, 5000), (2600, 5000)]
+        for corners, expected in ((points, "逆时针"), (points[::-1], "顺时针")):
+            strokes = [[146.2, *a, *b] for a, b in zip(corners, corners[1:]+corners[:1])]
+            strokes += [[146.2, 3600, 1600, 4000, 1200], [146.2, 4000, 1200, 4400, 1600]]
+            indexes = [dict(ref="S8", pin="L", strokes=strokes)]
+            doc = ElementTree.fromstring(svg(self.board, pth=plan, indexes=indexes))
+            self.assertIn(f"S8.L 外框{expected}行笔", "".join(doc.itertext()))
+            revisions.add(next(t for t in doc.itertext() if t.startswith("修订摘要 ")))
+            self.assertEqual(len(doc.findall('.//{*}g[@data-index]/{*}path')), 6)
+            strokes[2][1] += 1
+            with self.assertRaisesRegex(ValueError, "四段"):
+                svg(self.board, pth=plan, indexes=indexes)
+        self.assertEqual(len(revisions), 2)
+
+    def test_rect_windows_check_side_shape_uniqueness_and_request(self):
+        plan = self._window_plan()
+        both, top, other = plan["rect_windows"]
+        for windows in ([], None, [both, both], [dict(top, faces=["GBS"])], [dict(both, faces=["GTS"])],
+                        [dict(both, pin="R")], [dict(top, ref="missing")], [dict(top, faces=both["faces"])],
+                        [dict(top, pin=8)], [{}]):
+            with self.subTest(windows=windows), self.assertRaisesRegex(ValueError, "矩形开窗"):
+                svg(self.board, pth=dict(rect_windows=windows))
+        with self.assertRaisesRegex(ValueError, "约束"):
+            svg(self.board, pth=dict(plan, rect_windows=[both, other]))
+        self.board["parts"][-1]["side"] = "Bottom"
+        with self.assertRaisesRegex(ValueError, "板面"):
+            svg(self.board, pth=dict(rect_windows=[top]))

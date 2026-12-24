@@ -363,7 +363,7 @@ class Conversation:
                                       lines=len(layout["lines"]), vias=len(layout["vias"]))
             self.board_request = profile, native, result["approval"]
             notice = "已规划双层板。"
-            if indexes:
+            if indexes and not (pth or {}).get("rect_windows"):
                 notice += "外框扩展并将原分隔线改为外侧三角标识，需核对方向和安装空间。" + "、".join(
                     f'{i["ref"]}.{i["pin"]}' for i in indexes) + "。"
             if pth:
@@ -371,9 +371,17 @@ class Conversation:
                 least = min(c["remaining"] for c in pth["changes"])
                 notice += (f"通孔修订预览 · {pins}，详见大图。按输入公差预算，最小剩余单边孔环 {least} µm。"
                            "引脚最大外形、实际套准和铜损待核实，未验证量产装配。")
-                if pth.get("masks"):
+                if pth.get("rect_windows"):
+                    windows = pth["rect_windows"]
+                    count = sum(len(w["faces"]) for w in windows)
+                    notice += (f'显式直角阻焊开窗 {count} 处，详见青色轮廓。负外扩抑制对应自动窗，'
+                               '在封装阻焊层补入等尺寸实心矩形。尚未实导，空窗、重叠或不支持的格式会停止验收。')
+                    if any(i.get("winding") == "cw" for i in profile["silk"].get("indexes", [])):
+                        notice += "指定外框按顺时针行笔，导出后仍逐笔核对方向。"
+                elif pth.get("masks"):
                     notice += (f'另有 {len(pth["masks"])} 个顶贴焊盘只修改阻焊外扩，铜盘和锡膏不动。')
-                if pth.get("masks") or any(c.get("shape") == "rect" for c in pth["changes"]):
+                if not pth.get("rect_windows") and (pth.get("masks") or
+                        any(c.get("shape") == "rect" for c in pth["changes"])):
                     notice += "矩形窗导出可能出现圆角，仍须与原参考严格比对，差异将阻止验收。"
             review = result.get("routing_review", {})
             for pair in review.get("pairs", []):

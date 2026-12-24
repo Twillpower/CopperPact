@@ -11,7 +11,9 @@ def requests(board, rows):
     ensure(type(rows) is list and 1 <= len(rows) <= 64, "需要首脚丝印修订明细")
     result = {}
     for row in rows:
-        fields(row, ("ref", "pin", "outline", "divider", "side", "rise"))
+        ensure(type(row) is dict, "首脚丝印修订需要对象")
+        fields(row, {"ref", "pin", "outline", "divider", "side", "rise"} | (row.keys() & {"winding"}))
+        ensure("winding" not in row or row["winding"] == "cw", "外框行笔方向无效")
         for k in ("ref", "pin", "outline", "divider"):
             string(row[k])
         ref, pin = row["ref"], row["pin"]
@@ -75,7 +77,10 @@ def revise(rows, pads, request, settings):
     side, sign = (b, -1) if request["side"] == "-y" else (t, 1)
     x, delta = round(anchor/25.4, 6), round(rise/25.4, 6)
     ensure(l < x-delta < x+delta < r, "三角标记超过外框")
-    paths = {frame: [l,b,"L",r,b,r,t,l,t,l,b],
+    # Winding is part of the proposed source, never a reverse-match exception.
+    border_path = ([l,b,"L",l,t,r,t,r,b,l,b] if request.get("winding") == "cw" else
+                   [l,b,"L",r,b,r,t,l,t,l,b])
+    paths = {frame: border_path,
              separator: [x-delta,side,"L",x,side+sign*delta,x+delta,side]}
     return [(kind, key, dict(body, path=paths[key])) for kind,key,body in rows]
 

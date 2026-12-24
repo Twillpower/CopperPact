@@ -8,6 +8,7 @@ from math import isqrt
 import re
 
 from .board_source import _pad, _um
+from . import board_windows
 from .contract import decode, digest, fields, string
 from .footprint_patch import _documents, _replace
 from .sheet import ensure
@@ -52,7 +53,8 @@ def _source_limits(source, lead, pins, lower):
 def _targets(settings, source_sha, rules):
     from .board_process import profile
     ensure(type(settings) is dict, "通孔修订需要对象")
-    fields(settings, {"project_sha256", "process", "tolerance", "groups"} | (settings.keys() & {"masks"}))
+    fields(settings, {"project_sha256", "process", "tolerance", "groups"} |
+           (settings.keys() & {"masks", "rect_windows"}))
     ensure(settings["project_sha256"] == source_sha and type(source_sha) is str and
            re.fullmatch("[0-9a-f]{64}", source_sha),
            "通孔修订与原工程摘要不符")
@@ -181,6 +183,7 @@ def derive(raw, observed, settings, source_sha, rules):
     """Return a separate candidate sheet, expected SDK geometry and bound proposal."""
     targets = _targets(settings, source_sha, rules)
     masks = _mask_targets(settings, targets)
+    selected = board_windows.requests(settings, targets, masks)
     footprints = {key: value["footprint"] for key, value in targets.items()} | masks
     rows = deepcopy(observed)
     owners = Counter(p["local_footprint"] for p in rows)
@@ -237,8 +240,13 @@ def derive(raw, observed, settings, source_sha, rules):
         centers[ref, pin] = old["at"]
     _pitch(settings, centers)
     revised = "\n".join(lines).encode("utf8")
+    if selected:
+        refs = {ref: p["local_footprint"] for ref, p in parts.items()}
+        revised = board_windows.windows(revised, refs, selected, rules["mask"])
     plan = dict(settings=deepcopy(settings), changes=list(targets.values()),
                 before_sha256=sha256(raw).hexdigest(), after_sha256=sha256(revised).hexdigest())
+    if selected:
+        plan["rect_windows"] = deepcopy(settings["rect_windows"])
     if masks:
         plan["masks"] = _mask_rows(masks, rules)
     return revised, rows, plan
@@ -261,13 +269,17 @@ def check_archive(settings, source_sha, board, ink, sheet):
     plan = ink["pth"]
     targets = _targets(settings, source_sha, board["rules"])
     masks = _mask_targets(settings, targets)
+    selected = board_windows.requests(settings, targets, masks)
     ensure(digest(plan["settings"]) == digest(settings) and
+           ("rect_windows" in plan) == bool(selected) and
+           digest(plan.get("rect_windows")) == digest(settings.get("rect_windows")) and
            ("masks" in plan) == bool(masks) and
            digest(plan.get("masks", [])) == digest(_mask_rows(masks, board["rules"])) and
            digest(plan["changes"]) == digest(list(targets.values())) and
            plan["after_sha256"] == ink["before_sha256"], "通孔修订记录或派生次序不符")
     original(board, plan)
     refs = {p["ref"]: p["footprint"] for p in ink["bindings"]}
+    board_windows.windows(sheet, refs, selected, board["rules"]["mask"], check=True)
     footprints = {key: value["footprint"] for key, value in targets.items()} | masks
     _, docs = _documents(sheet, {refs[ref] for ref, _ in footprints})
     centers, indexed = {}, {}
@@ -278,8 +290,10 @@ def check_archive(settings, source_sha, board, ink, sheet):
             indexed[ref] = _unlocked(docs[refs[ref]], footprint)
         _, body = indexed[ref][pin]
         if key in masks:
+            expansion = (board_windows.suppress(body)["topSolderExpansion"] if key in selected else
+                         round(board["rules"]["mask"]/25.4, 6))
             ensure(body["layerId"] == 1 and body["hole"] is None and body["defaultPad"]["padType"] == "RECT"
-                   and body["topSolderExpansion"] == round(board["rules"]["mask"]/25.4, 6)
+                   and body["topSolderExpansion"] == expansion
                    and body["bottomSolderExpansion"] is body["topPasteExpansion"] is
                    body["bottomPasteExpansion"] is None, "归档贴片开窗不符")
             continue
@@ -287,6 +301,9 @@ def check_archive(settings, source_sha, board, ink, sheet):
         if change.get("shape") == "rect":
             _square(body)
         _check_expansions(body, change, paste_only=True)
-        ensure(all(body[k] == v for k, v in _edits(change).items()), "归档孔、铜盘或开窗尺寸不符")
+        expected = _edits(change)
+        if key in selected:
+            expected.update(board_windows.suppress(body))
+        ensure(all(body[k] == v for k, v in expected.items()), "归档孔、铜盘或开窗尺寸不符")
         centers[key] = [_um(body["centerX"]), _um(body["centerY"])]
     _pitch(settings, centers)
