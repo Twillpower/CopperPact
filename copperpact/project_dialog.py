@@ -2,7 +2,7 @@
 
 from secrets import token_hex
 
-from . import project_files
+from . import checkpoint, project_files
 from .assistant import Conversation
 from .contract import fields
 from .live_control import current
@@ -16,7 +16,7 @@ class ProjectDialog:
 
     actions = {"project_create": ("name",), "project_open": ("id",), "project_import": (),
                "project_leave": (), "project_note": ("kind", "text"), "project_resume": ("id",),
-               "project_attach": ()}
+               "project_attach": (), "project_checkpoint": ("id",), "project_recover": ()}
 
     def __init__(self, chat, root):
         self.store = ProjectStore(root)
@@ -26,10 +26,13 @@ class ProjectDialog:
         self.projects = self.store.list()
         self.thread = ""
         self.artifacts = []
+        self.checkpoints = []
 
     def state(self):
         state = self.chat.state()
         project = dict(self.project, artifacts=self.artifacts) if self.project else None
+        if project and self.integrated and self.chat.allow_eda:
+            project["checkpoints"] = self.checkpoints
         state["workspace"] = dict(current=project, projects=self.projects, thread=self.thread,
                                   questions=questions(state), carried=[], needs_review=False)
         return state
@@ -45,6 +48,8 @@ class ProjectDialog:
     def _open(self, project, chat=None):
         drawings = (project_files.versions(self.store.directory(project["id"]), self.chat.allow_eda)
                     if project else [])
+        self.checkpoints = (checkpoint.listing(self.store.directory(project["id"]))
+                            if project and self.integrated and self.chat.allow_eda else [])
         self.projects = self.store.list()
         self.project, self.artifacts = project, drawings
         self.chat = chat or self._new()
@@ -91,8 +96,26 @@ class ProjectDialog:
             self.project = self.store.note(identifier, body["kind"], body["text"],
                                            expected_version=version, replaces=body.get("replaces"))
             self.chat.revision = token_hex(16)
+            if self.chat.stage=="checkpoint":
+                self.chat.view["approval"]=self.chat.checkpoint.approval(self.chat.revision)
             return
         self.store.check(identifier, version)
+        if action in ("project_checkpoint","project_recover"):
+            ensure(self.integrated and self.chat.allow_eda, "请在专业版启用前台绘制")
+            folder = self.store.directory(identifier)
+            if action=="project_recover":
+                path = project_files.pick_index("选择本项目未完成的 Circuit.eprj3，仅核对保存进度")
+                if not path:
+                    return
+                saved = checkpoint.inspect_legacy(folder,path)
+            else:
+                ensure(any(row["id"]==body["id"] for row in self.checkpoints),"请选择当前项目中的断点")
+                saved = checkpoint.load(folder,body["id"])
+            chat = self._new()
+            saved.preview(chat)
+            self.store.check(identifier,version)
+            self._open(self.project,chat)
+            return
         if action in ("project_resume", "project_attach"):
             chat = self._new()
             folder = self.store.directory(identifier)
@@ -113,6 +136,15 @@ class ProjectDialog:
             return
 
         revision = self.chat.revision
+        panel = current.get()
+        journal = None
+        if (action=="create" and panel and not self.chat.pending and self.chat.job and
+                self.chat.stage in ("preview","checkpoint")):
+            resume = self.chat.checkpoint
+            ctx = resume.meta["context"] if resume else checkpoint.context(self.chat)
+            journal = checkpoint.Journal(self.store.directory(identifier),ctx,
+                                         legacy=bool(resume and resume.meta["legacy"]))
+            panel.journal = journal
         try:
             self.chat.advance(body)
         except Exception as exc:
@@ -121,6 +153,9 @@ class ProjectDialog:
             if self.chat.revision != revision:
                 self._record(action, str(exc)[:400] if isinstance(exc, ValueError) else "任务未完成")
             raise
+        finally:
+            if journal and journal.written:
+                self.checkpoints = checkpoint.listing(journal.project)
         try:
             self._record(action)
             if (action == "create" and self.chat.stage == "verified" and self.chat.saved and
@@ -128,5 +163,8 @@ class ProjectDialog:
                 folder = self.store.directory(identifier)
                 project_files.archive(folder, self.chat)
                 self.artifacts = project_files.versions(folder, self.chat.allow_eda)
+                if journal:
+                    journal.finish()
+                    self.checkpoints = checkpoint.listing(folder)
         except (ValueError, OSError) as exc:
             raise ValueError(f"操作已执行，项目归档未完成。请保留现场并核对记录，勿重复执行。{exc}") from exc

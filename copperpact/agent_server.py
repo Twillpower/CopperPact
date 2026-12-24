@@ -110,6 +110,8 @@ class Engine:
             error = "任务未完成，请检查约束和本机环境。未自动重试。"
         finally:
             listener.reset(token)
+            if error and body["action"] == "create":
+                self.control.stopped("绘制已停止，请核对保存点，勿重复写入。"+error)
             with self.lock:
                 self.progress = None
                 self.snapshot = deepcopy(self.chat.state())
@@ -122,7 +124,7 @@ class Engine:
         with self.changed:
             # Coalesce duplicate polls while EDA is working. Completing a job
             # wakes every reader immediately. Only the read path can wait.
-            if wait and self.busy in ("send", "lookup", "create", "board", "export", "process"):
+            if wait and self.busy in ("send", "lookup", "board", "export", "process"):
                 last = self.progress
                 self.changed.wait_for(lambda: self.busy is None or last is not self.progress, timeout=wait)
             if self.progress:
@@ -153,7 +155,8 @@ class Handler(BaseHTTPRequestHandler):
         address = f"{HOST}:{self.server.server_port}"
         origin = self.headers.get("Origin")
         allowed = ("null", "https://pro.lceda.cn", "https://pro.easyeda.com", "http://" + address)
-        if self.headers.get_all("Host") != [address] or (origin and origin not in allowed):
+        if (self.headers.get_all("Host") != [address] or
+                (origin is not None and (origin not in allowed or self.headers.get_all("Origin") != [origin]))):
             self.send_error(403)
             return False
         return True
@@ -166,7 +169,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
             self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Methods", "POST")
-            self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+            allowed = "Authorization, Content-Type"
+            if self.headers["Origin"] in ("https://pro.lceda.cn", "https://pro.easyeda.com"):
+                allowed += ", X-CopperPact-Client"
+            self.send_header("Access-Control-Allow-Headers", allowed)
         self.send_header("Content-Type", mime+"; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -190,6 +196,22 @@ class Handler(BaseHTTPRequestHandler):
         if self._check():
             self._respond(200, {})
 
+    def _control_error(self, integrated):
+        """Report the failed boundary without echoing request headers or credentials."""
+        origin = self.headers.get("Origin")
+        chunked = self.headers.get("Transfer-Encoding","").strip().lower() == "chunked"
+        if (origin or integrated) and self.headers.get_all("X-CopperPact-Client") != ["eda"]:
+            client = "标识不符" if "X-CopperPact-Client" in self.headers else "缺少标识"
+            source = "无来源头" if not origin else "空来源" if origin == "null" else "已知来源"
+            framing = "分块" if chunked else "定长"
+            return f"请在立创 EDA 插件中操作绘制控制（{client}，{source}，{framing}）"
+        # Desktop sys_ClientUrl sets Origin to the destination, just like our
+        # web page. It sends chunked JSON. Browser fetch uses a fixed body and
+        # cannot set Transfer-Encoding. read_body already checked every frame.
+        if origin == f"http://{HOST}:{self.server.server_port}":
+            if not chunked or any(h.lower().startswith("sec-fetch-") for h in self.headers):
+                return "本机网页不支持绘制控制，请在立创 EDA 插件中操作"
+
     def do_POST(self):
         if not self._check():
             return
@@ -203,6 +225,14 @@ class Handler(BaseHTTPRequestHandler):
             # Reject overflowed numbers and lone surrogate escapes before storing any chat state.
             canonical(body).encode("utf8")
             engine = self.server.engine
+            # Paired browser clients can read the notebook, but cannot drive a foreground
+            # editor, including by renewing the heartbeat of a continuous run.
+            if (self.path == "/live" or (self.path == "/action" and isinstance(body,dict) and
+                    (body.get("action") in ("project_checkpoint","project_recover") or
+                     (body.get("action")=="create" and getattr(engine.chat,"integrated",False))))):
+                reason = self._control_error(getattr(engine.chat,"integrated",False))
+                if reason:
+                    return self._respond(403, dict(error=reason))
             if self.path == "/live":
                 return self._respond(200, engine.control.request(body))
             if self.path == "/state" and not body:
@@ -240,9 +270,7 @@ def main():
     parser.add_argument("--manual-copy", help="配合 --resume 指定本机手工标注副本，仍需在对话中核对并确认")
     parser.add_argument("--symbols", action="append", default=[], help="已有的查库报告，可重复")
     parser.add_argument("--eda", action="store_true", help="允许用户在界面分别确认查库和新建工程")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--headless", action="store_true", help="明确改用无控制条的后台批处理")
-    mode.add_argument("--desktop-panel", action="store_true", help="为旧版插件使用独立 Tk 控制条")
+    parser.add_argument("--headless", action="store_true", help="明确改用无控制条的后台批处理")
     parser.add_argument("--datasheets", action="store_true", help="允许检索并核对公开器件手册")
     parser.add_argument("--ngspice", help="本机可信 ngspice 控制台程序路径，默认从 PATH 查找")
     parser.add_argument("--pspice-cmd",help="可选，本机获许可的 Cadence pspice.exe 或 psp_cmd.exe 绝对路径")
@@ -259,7 +287,7 @@ def main():
                         reports=[read_request(name)[0] for name in args.symbols],
                         allow_eda=args.eda, model_calls=args.codex_calls, online=args.datasheets,
                         ngspice=args.ngspice, ti_assets=args.ti_assets, foreground=args.eda and not args.headless,
-                        integrated=not args.desktop_panel,pspice_cmd=args.pspice_cmd)
+                        integrated=True,pspice_cmd=args.pspice_cmd)
     if args.field_reference or args.source_corners:
         if not (args.resume and args.field_reference and args.source_corners):
             parser.error("偏压复核需要 --resume、--field-reference 和 --source-corners")

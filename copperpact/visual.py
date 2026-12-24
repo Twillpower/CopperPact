@@ -1,10 +1,6 @@
 """Execute approved operations in an owned, visible LCEDA window."""
-from contextlib import contextmanager
 from hashlib import sha256
-from importlib.resources import as_file, files
 import json
-import subprocess
-import sys
 from time import monotonic
 
 from .contract import digest
@@ -19,30 +15,8 @@ class Takeover(Exception):
     """Automation stopped without marking a partial drawing as verified."""
 
 
-@contextmanager
 def panel():
-    # Tk must own its main thread. Use private pipes, never a network endpoint.
-    with as_file(files("copperpact").joinpath("front_panel.py")) as script:
-        with subprocess.Popen([sys.executable, "-I", "-B", "-S", "-X", "utf8", str(script)],
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf8",
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as client:
-            def ask(index, total, label):
-                try:
-                    client.stdin.write(json.dumps([index,total,label])+"\n")
-                    client.stdin.flush()
-                    command = client.stdout.readline().strip()
-                except (BrokenPipeError, OSError):
-                    command = ""
-                if not command:
-                    raise EdaError("控制条失联，已停止。请检查 Python 的 Tk 支持")
-                return command
-            try:
-                yield ask
-            finally:
-                try:
-                    client.stdin.close()
-                except OSError:
-                    pass
+    raise EdaError("请在专业版铜契插件中启动前台绘制")
 
 
 def region(job):
@@ -95,15 +69,20 @@ def _checkpoint(project, receipt):
     return data, sha, receipt
 
 
-def perform(project, job, actions, receipt=None):
+def perform(project, job, actions, receipt=None, *, start=0, expected=None):
     """Never replay a destructive inverse. Fork the last saved state on undo."""
     require(bool(actions), "没有可执行的步骤")
     total = len(actions)
     board = None if receipt else (job["page"].get("titles") or {}).get("board")
     history, events = [], []
-    start = monotonic()
+    started = monotonic()
     controller = current.get()
+    require(type(start) is int and 0 <= start <= total and
+            (not start or receipt and expected and controller), "缺少当前断点身份")
+    journal = controller.journal if controller else None
     with (controller.panel() if controller else panel()) as ask:
+        if start:
+            controller.resume_at(start, actions[start-1][0])
         while True:
             with project.opened(visible=True):
                 state = invoke(project, "focus", board=board, region=region(job))
@@ -114,18 +93,25 @@ def perform(project, job, actions, receipt=None):
                 if controller:
                     controller.attach(project.folder.name,state["stamp"][1])
                 stamp = state["stamp"]
-                history.append(_checkpoint(project,receipt))
+                saved = _checkpoint(project,receipt)
+                if expected:
+                    require(saved[1]==expected,"打开后断点文件已变化，停止恢复")
+                    expected=None
+                history.append(saved)
                 while True:
-                    index = len(history)-1
+                    index = start + len(history)-1
+                    if journal and (index or journal.written):
+                        journal.save(project.folder, job, actions, index, history[-1])
                     label = actions[index][0] if index < total else "已保存全部步骤，可撤销或重开核验"
                     command = ask(index, total, label)
-                    events.append(dict(index=index,command=command,seconds=round(monotonic()-start,2)))
+                    events.append(dict(index=index,command=command,seconds=round(monotonic()-started,2)))
                     if command == "take":
                         store(project.folder,"visual.json",events)
                         raise Takeover(f"已交给你编辑 · {project.folder.name}。自动操作已停止，当前版本未核验。")
                     require(files_of(project.folder) == history[-1][0], "保存文件已变化，停止自动操作")
                     if command in ("undo","finish"):
-                        require(index > 0 and (command=="undo" or index==total), "控制步骤无效")
+                        require((command=="undo" and index>start) or (command=="finish" and index==total),
+                                "控制步骤无效")
                         invoke(project,"check",live=stamp)
                         store(project.folder,"visual.json",events)
                         break

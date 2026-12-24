@@ -193,6 +193,7 @@ class Conversation:
         self.profile = constraints(profile) if profile is not None else None
 
     def reset(self):
+        self.checkpoint = None
         self.filter_sources = None
         self.project = secrets.token_hex(6)
         self.saved = self.pending = self.hand = None
@@ -246,6 +247,11 @@ class Conversation:
         ensure(body["revision"] == self.revision, "对话已变化，请重新连接查看最新进度")
         if action == "reset":
             self.reset()
+            return
+        if self.stage == "checkpoint":
+            ensure(action=="create" and self.checkpoint and self.allow_eda and self.integrated and
+                   body["approval"]==self.view["approval"], "请先核对保存点并确认，或另开对话")
+            self._create()
             return
         if self.view.get("board", {}).get("repacked"):
             ensure(action == "process", "已恢复的归档仅供工艺复核，请另开对话进行设计")
@@ -648,9 +654,13 @@ class Conversation:
 
     def _execute(self):
         from .drawing import draw
-        from .revision import revise, snapshot
+        from .revision import revise
         # Consume approval before any I/O, including a timed-out or interrupted call.
         approval = self.view["approval"]
+        if self.checkpoint is not None:
+            report = self.checkpoint.execute(self, approval)
+            self._after_drawing(report)
+            return
         self.revise_preview()
         self.stage = "failed"
         options = {"foreground": True} if self.foreground else {}
@@ -676,6 +686,10 @@ class Conversation:
             report = revise(folder, folder, self.pending, approval, **options)
         else:
             report = draw(self.job, approval, **options)
+        self._after_drawing(report)
+
+    def _after_drawing(self, report):
+        from .revision import snapshot
         ok = report["consistent"] and report["observation_identity"] == "matched"
         if ok:
             job, _, _, sha = snapshot(report["folder"])

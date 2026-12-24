@@ -10,11 +10,12 @@ const $ = id => ids.get(id);
 function element(tag) {
   return {
     tag, children: [], value:"", style:{}, dataset:{}, textContent:"", maxLength:2000,
-    classList:{toggle(){}},
+    classList:{toggle(){},add(){}},
     append(child) { this.children.push(child); },
     replaceChildren(...nodes) { this.children = nodes; },
     get firstElementChild() { return this.children[0]; },
     get lastElementChild() { return this.children.at(-1); },
+    querySelector(tag) { return this.children.find(n => n.tag === tag); },
     querySelectorAll(t) { return this.children.filter(n => n.tag === t); },
     setAttribute(k,v) { this[k] = v; },
     closest() { return null; },
@@ -27,12 +28,14 @@ for (const [,tag,attrs,id] of html.matchAll(/<(\w+)([^<>]*?\bid="([^"]+)"[^<>]*)
   ids.set(id,Object.assign(element(tag),{id,hidden:attrs.includes("hidden")}));
 }
 $("mode").append(element("option"));
+$("pairing").append(element("h1"));
 for (const [,command] of html.matchAll(/<button data-command="([^"]+)"/g)) {
   const b = element("button");
   b.dataset.command = command;
   $("liveButtons").append(b);
 }
 const document = {
+  body:element("body"),
   documentElement:{hasAttribute:() => false},
   getElementById:$, createElement:element, createTextNode:textContent => ({textContent}),
   querySelectorAll:() => [...ids.values()].filter(n => ["button","input","textarea","select"].includes(n.tag))
@@ -47,9 +50,15 @@ async function fetch(url,options) {
   const endpoint = url.split("/").at(-1), body = JSON.parse(options.body);
   assert(["action","state","live"].includes(endpoint));
   if (endpoint !== "state") calls.push(body);
-  return {ok:true,json:async () => endpoint === "state" ? snapshot : endpoint === "live" ? live : {}};
+  return {ok:true,json:async () => endpoint === "state" ? snapshot :
+    endpoint === "live" ? {...live,seq:body.seq+1} : {}};
 }
-const context = {document, fetch};
+const sdk = {sys_ClientUrl:{request(url,method,body,{headers}) {
+  assert.equal(headers["X-CopperPact-Client"],"eda");
+  assert.equal(method,"POST");
+  return fetch(url,{body});
+}}};
+const context = {document,eda:sdk,clearTimeout,setTimeout};
 const ui = new Script(source+"\n({render,run,displayLive,bind:()=>watching=1})",
                       {filename:"assistant.html"}).runInNewContext(context);
 const base = {stage:"start",history:[],project:"plot-1",revision:"r1",model_calls:2};
@@ -198,10 +207,50 @@ last({action:"create",approval:plan.approval,revision:"r1"});
 ui.render({...plan,manual_operation:"manual_read"});
 assert(button("cards","确认重开核对手改"));
 assert(!button("cards","在 EDA 分步绘制"));
-ui.render({...plan,integrated:false});
+ui.render({...plan,integrated:false,foreground:true});
+assert(!button("cards","在 EDA 分步绘制"));
+assert(!button("cards","确认后台新建独立 EDA 工程"));
+ui.render({...plan,integrated:false,foreground:false});
 assert(button("cards","确认后台新建独立 EDA 工程"));
 ui.render({...plan,eda:false});
 assert(!button("cards","在 EDA 分步绘制"));
+
+// Opening a saved checkpoint or reading an older project does not start drawing.
+const pending = {name:"本机草图",id:"cp1",index:3,total:8,next:"放置 I/O"};
+const ready = {...selected,integrated:true,eda:true,
+  workspace:{...selected.workspace,current:{...project,checkpoints:[pending]}}};
+const inspection = {...ready,stage:"checkpoint",revision:"r8",approval:"alpha-1-2-3-4-5-6",
+  preview:plan.preview,checkpoint:{...pending,completed:"已画输入级",legacy:false,sha256:"z".repeat(64)}};
+ui.render(ready);
+assert(!$("checkpoints").hidden && $("checkpoints").open);
+assert(find($("checkpoints"),n=>n.textContent.includes("3 / 8")).length);
+snapshot = inspection;
+await button("checkpoints","核对断点").click();
+last({action:"project_checkpoint",id:"cp1",revision:"r2"});
+assert($("editor").hidden);
+assert(find($("cards"),n=>n.textContent.includes("已画输入级")).length);
+assert(find($("cards"),n=>n.textContent.includes("放置 I/O")).length);
+assert(!button("cards","在 EDA 分步绘制"));
+await button("cards","确认恢复并等待审核").click();
+last({action:"create",approval:inspection.approval,revision:"r8"});
+ui.render(ready);
+$("docs").click();
+snapshot = {...inspection,checkpoint:{...inspection.checkpoint,legacy:true}};
+await button("savedDrawings","选择本机未完成工程").click();
+last({action:"project_recover",revision:"r2"});
+assert($("library").hidden && !$("chat").hidden);
+assert(find($("cards"),n=>n.textContent.includes("历史进度")).length);
+ui.render({...inspection,eda:false});
+assert($("savedDrawings").hidden && !button("cards","确认恢复并等待审核"));
+ui.render({...inspection,workspace:selected.workspace});
+assert(!button("cards","确认恢复并等待审核"));
+ui.render({...inspection,checkpoint:null});
+assert(!button("cards","确认恢复并等待审核"));
+ui.render({...ready,preview:plan.preview,stage:"verified",output:{
+  folder:"saved",verified:true,checks:{readback_reference:0,binding:0,drc:0}
+}});
+assert(button("cards","查看原生图"));
+assert.equal(calls.length,0);
 
 // Clicks are bound to task and checkpoint. Polls cannot confirm continuous mode.
 ui.bind();
@@ -237,4 +286,162 @@ assert(!command("pause").hidden && command("step").hidden);
 ui.displayLive({...live,index:3,allowed:["finish"]});
 assert(!command("finish").hidden && command("step").hidden);
 assert.equal(calls.length,0);
-console.log("Project selection, editable knowledge, clarification, schematic review and stage controls passed.");
+// The localhost browser can examine previews but cannot start or drive a drawing.
+const browser = new Script(source+"\n({render,run,watch})").runInNewContext({document,fetch,clearTimeout,setTimeout});
+browser.render(plan);
+assert(!button("cards","在 EDA 分步绘制"));
+browser.render({...plan,integrated:false,foreground:false});
+assert(!button("cards","确认后台新建独立 EDA 工程"));
+browser.render(ready);
+assert($("checkpoints").hidden && $("savedDrawings").hidden);
+browser.render(inspection);
+assert(!button("cards","确认恢复并等待审核"));
+await browser.run({action:"create",approval:inspection.approval});
+await browser.watch();
+assert.equal(calls.length,0);
+
+// Compact mode runs in the schematic tab. Drive the real event handlers,
+// resolving responses out of order and interrupting a command after submission.
+const timers = new Map(), sent = [];
+const flush = async delay => {
+  for (const [fn,ms] of [...timers]) if (ms === delay && timers.delete(fn)) fn();
+  await settle();
+};
+let tabId = "tab-a", owner = 0, reply;
+const compact = new Script(source+"\n({watch,stopWatching})").runInNewContext({
+  document:{...document,documentElement:{hasAttribute:() => true}},
+  setTimeout(fn,ms) { timers.set(fn,ms); return fn; },
+  clearTimeout(fn) { timers.delete(fn); },
+  crypto:{getRandomValues(bytes){return bytes.fill(++owner);}},
+  eda:{
+    dmt_SelectControl:{getCurrentDocumentInfo: async () => ({tabId})},
+    sys_ClientUrl:{request(url,method,data,{headers}) {
+      assert.equal(headers["X-CopperPact-Client"],"eda");
+      assert(url.endsWith("/live"));
+      sent.push(JSON.parse(data));
+      return reply();
+    }}
+  }
+});
+const ok = value => ({ok:true,json:async () => value});
+const start = {...live,page:tabId,seq:7,completed:"已完成的步骤",elapsed_ms:2073};
+reply = () => ok(start);
+$("key").value = "test";
+$("connect").click();
+await settle();
+assert.equal(sent.length,1);
+assert.equal(sent[0].page,tabId);
+assert.equal(sent[0].command,undefined);
+assert.equal($("liveElapsed").textContent,"上步 2.1 秒");
+let oldPoll,write;
+reply = () => new Promise((resolve,reject) => { oldPoll = reject; });
+await flush(250);
+reply = () => new Promise(resolve => { write = resolve; });
+const issued = command("step").click();
+assert(command("step").disabled);
+assert.equal($("liveMode").textContent,"正在发送指令");
+await command("step").onclick();
+await settle();
+assert.equal(sent.filter(r=>r.command).length,1);
+write(ok({...start,seq:8,busy:true,allowed:["take"],elapsed_ms:31}));
+await issued;
+oldPoll(Error("expired read"));
+await settle();
+assert.equal($("liveMode").textContent,"本步后暂停");
+assert($("liveRetry").hidden);
+const next = {...start,index:2,seq:9,completed:"已更新",label:"最后一步"};
+reply = () => ok(next);
+await flush(250);
+assert.equal($("liveCount").textContent,"2 / 3");
+await command("run").click();
+assert.equal(sent.filter(r=>r.command).length,1);
+reply = () => ok({...next,mode:"continuous",seq:10,busy:true,allowed:["pause"]});
+await $("acceptRun").click();
+assert(!command("pause").hidden);
+reply = () => ok({...next,seq:11,busy:true,allowed:["take"]});
+await command("pause").click();
+assert.deepEqual(sent.filter(r=>r.command).map(r=>r.command),["step","run","pause"]);
+reply = () => ok({...next,seq:12});
+await flush(250);
+reply = () => ({ok:true,json:async () => { throw SyntaxError("empty body"); }});
+await command("step").click();
+assert(!$("liveRetry").hidden && $("liveButtons").hidden);
+assert($("liveError").textContent.includes("响应不完整"));
+const count = sent.length;
+await flush(250);
+assert.equal(sent.length,count);
+reply = () => ok({...next,seq:13});
+$("reconnect").click();
+await settle();
+assert.equal(sent.length,count+1);
+assert(!sent.at(-1).command);
+assert.notEqual(sent.at(-1).client,sent.at(-2).client);
+tabId = "different";
+await command("step").click();
+assert.equal(sent.length,count+1);
+assert(!$("liveRetry").hidden);
+tabId = start.page;
+reply = () => ok({...next,seq:14});
+$("reconnect").click();
+await settle();
+let finish;
+reply = () => new Promise(resolve=>{finish=resolve;});
+const timeOut = command("step").click();
+await settle();
+await flush(6000);
+await timeOut;
+assert(!$("liveRetry").hidden && $("liveButtons").hidden);
+assert($("liveError").textContent.includes("超时"));
+finish(ok({...next,seq:15}));
+await settle();
+assert($("liveButtons").hidden);
+assert.equal(sent.length,count+3);
+reply = () => ok({error:"图纸发生变化"});
+$("reconnect").click();
+await settle();
+assert.equal($("liveMode").textContent,"绘制已停止");
+assert.equal($("liveError").textContent,"图纸发生变化");
+assert($("liveButtons").hidden);
+await command("step").onclick();
+assert.equal(sent.length,count+4);
+compact.stopWatching();
+
+// The chat uses the same live task without a second concurrent /state poll.
+timers.clear();
+const requests = [];
+let result = {...inspection,busy:"create"}, drawing = start;
+const assistant = new Script(source+"\n({render,run})").runInNewContext({
+  document, crypto:{getRandomValues(bytes){return bytes.fill(5);}},
+  setTimeout(fn,ms) { timers.set(fn,ms); return fn; },
+  clearTimeout(fn) { timers.delete(fn); },
+  eda:{sys_ClientUrl:{request(url,method,data,{headers}) {
+    const name = url.split("/").at(-1);
+    requests.push(name);
+    assert.equal(headers["X-CopperPact-Client"],"eda");
+    if (name === "action") {
+      assert.equal(JSON.parse(data).action,"create");
+      return ok({accepted:true});
+    }
+    if (name === "state") return ok(result);
+    assert.equal(name,"live");
+    assert(!JSON.parse(data).command);
+    return ok(drawing);
+  }}}
+});
+assistant.render(inspection);
+const busy = button("cards","确认恢复并等待审核").click();
+await settle();
+assert.deepEqual(requests,["action","state","live"]);
+await flush(650);
+await flush(250);
+assert.equal(requests.filter(n=>n==="state").length,1);
+drawing = {error:"已保留保存点"};
+result = {...ready,stage:"failed",error:drawing.error};
+await flush(250);
+await flush(250);
+await busy;
+assert.equal(requests.filter(n=>n==="action").length,1);
+assert.equal(requests.at(-1),"state");
+assert.equal($("notice").textContent,drawing.error);
+assert($("live").hidden && !$("checkpoints").hidden);
+console.log("Project selection, knowledge, clarification, stage control, recovery and disconnection checks passed.");

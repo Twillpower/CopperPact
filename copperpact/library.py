@@ -58,6 +58,7 @@ class Project:
     handoff = False
     verify_visible = False
     catalog_retries = 0
+    _stdio = None
 
     def __init__(self, *, drawing=False):
         self.exe = shutil.which("lceda-pro.exe")
@@ -97,7 +98,7 @@ class Project:
         return version
 
     def sessions(self):
-        rows = self.call("session", "list")
+        rows = self._stdio.sessions() if self._stdio is not None else self.call("session", "list")
         require(type(rows) is list and all(type(s) is dict and type(s.get("sessionId")) in (int, str)
                 and str(s["sessionId"]).strip() for s in rows), "会话列表格式异常")
         sessions = {str(s["sessionId"]): s for s in rows}
@@ -106,8 +107,21 @@ class Project:
 
     def guard(self):
         row = self.sessions().get(self.sid, {})
+        path = row.get("path")
         require(row.get("origin") == "cli" and row.get("headless") is (not self.visible)
-                and Path(row.get("path") or "").resolve() == self.path, "会话归属不符")
+                and type(path) is str and Path(path).is_absolute()
+                and Path(path).resolve() == self.path, "会话归属不符")
+        if self._stdio is not None:
+            require(self.visible and not self.handoff and self._stdio.sid == self.sid
+                    and row.get("status") == "alive",
+                    "前台绘制会话已变化")
+
+    def start_drawing_channel(self):
+        """Only a visible, owned drawing may hold a client between steps."""
+        from .eda_stdio import connect
+        require(self.visible and self.sid and not self.handoff, "缺少独占前台会话")
+        if self._stdio is None:
+            self._stdio = connect(self.exe, self.folder, self.sid)
 
     @contextmanager
     def opened(self, *, visible=False, settle=False):
@@ -153,6 +167,10 @@ class Project:
             self.handoff = visible
             raise
         finally:
+            # Cleanup always uses a fresh CLI check, including after pipe loss.
+            link, self._stdio = self._stdio, None
+            if link is not None:
+                link.close()
             self.guard()
             result = self.call("session", "close", "--session", self.sid, "--destroy",
                                "false" if self.handoff else "true")

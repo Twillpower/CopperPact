@@ -13,12 +13,17 @@ from .placement import attributes, text_width
 
 
 def invoke(project, action, **args):
+    if action == "focus" and project.visible:
+        project.start_drawing_channel()
     project.guard()
     data = json.dumps(dict(action=action, **args), separators=(",", ":"))
     require(len(data) + data.count('"') < 28000, "操作数据超过 CLI 单次容量")
-    with as_file(files("copperpact").joinpath("sheet.js")) as script:
-        result = project.call("invoke", "--session", project.sid, "--timeout", "120000",
-                              "--code-file", script.resolve().as_posix(), "--args", data)
+    if project._stdio is not None:
+        result = project._stdio.sheet(project.sid, data)
+    else:
+        with as_file(files("copperpact").joinpath("sheet.js")) as script:
+            result = project.call("invoke", "--session", project.sid, "--timeout", "120000",
+                                  "--code-file", script.resolve().as_posix(), "--args", data)
     require(isinstance(result, dict), "缺少 EDA 回执")
     require(not result.get("failure"), action + " · " + str(result.get("failure")))
     return result

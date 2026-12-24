@@ -15,7 +15,7 @@ var edaEsbuildExportName = (() => {
     if (frame.isIFrameAlreadyExist && await frame.isIFrameAlreadyExist(panel)) {
       return frame.showIFrame(panel);
     }
-    return frame.openIFrame("/iframe/control.html", 448, 172, panel, {
+    return frame.openIFrame("/iframe/control.html", 448, 208, panel, {
       title: "铜契 · 绘制控制", minimizeButton: true, maximizeButton: false, grayscaleMask: false,
     });
   }

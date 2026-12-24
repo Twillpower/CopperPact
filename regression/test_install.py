@@ -57,6 +57,8 @@ class InstalledTests(unittest.TestCase):
                     self.assertIn("copperpact/board_native.js", z.namelist())
                     self.assertIn("copperpact/assistant.html", z.namelist())
                     self.assertIn("copperpact/agent_server.py", z.namelist())
+                    for module in ("checkpoint","stage_proof","eda_stdio"):
+                        self.assertIn("copperpact/"+module+".py",z.namelist())
                     self.assertTrue(all(p.startswith("copperpact/") or ".dist-info/" in p
                                         for p in z.namelist()))
                 options.append(str(wheel))
@@ -79,6 +81,10 @@ class InstalledTests(unittest.TestCase):
 import sys
 sys.path.insert(0, sys.argv[1])
 from copperpact.agent_server import Conversation, files
+from copperpact.checkpoint import listing
+from copperpact.stage_proof import prove
+from copperpact.eda_stdio import connect
+assert all(callable(f) for f in (listing,prove,connect))
 from copperpact.board_flow import execute
 from copperpact.board_native import apply
 assert callable(execute) and callable(apply)

@@ -50,7 +50,15 @@ dialog::backdrop{background:#0007}dialog img,dialog canvas{width:auto;max-width:
 #liveButtons button,#confirmRun button{background:var(--bg);padding:6px 9px;border-radius:7px}
 #live button:enabled:hover{box-shadow:0 0 0 1px var(--accent)}
 #live button.primary:enabled{background:var(--accent);color:var(--bg);font-weight:600}
-#liveError{color:var(--warn);font-size:12px}#liveTarget{font:11px monospace;color:var(--muted);max-width:48%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#liveError{color:var(--warn);font-size:12px;overflow-wrap:anywhere}#liveTarget{font:11px monospace;color:var(--muted);max-width:38%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#liveElapsed,#liveCount{font-variant-numeric:tabular-nums;white-space:nowrap}
+#liveRetry{margin:6px 0;font-size:13px}
+#liveRetry button{background:var(--bg);padding:5px 10px}
+#checkpoints{max-width:510px;margin:12px auto}
+.restore .entry{align-items:center}
+.restore small{display:block}.restore button{margin:4px 0}
+.checkpoint progress{width:100%;accent-color:var(--accent)}
+.checkpoint dd{overflow-wrap:anywhere}
 body.compact>header,body.compact>nav,body.compact>footer,body.compact #chat{display:none!important}
 body.compact #pairing{margin:0}body.compact #pairing h1{font-size:15px}
 body.compact #pairing p{display:none}body.compact #pairing .row{margin:12px 0}
@@ -153,6 +161,7 @@ footer{padding:5px 12px 10px}.card{padding:12px}header button{padding:6px}#liveB
 <div class="row"><button id="saveNote" class="strong">记入项目</button><small id="noteStatus" role="status"></small></div>
 <div id="records" class="entries"></div>
 </details>
+<section id="savedDrawings" class="restore" hidden></section>
 <section id="artifacts"></section>
 <div id="priorDrawing" hidden><button id="attach" class="outline">导入本机核验版</button>
 <small>选择原核验目录中的 Circuit.eprj3。核对通过后，副本将归入本项目，并开启新对话。</small></div>
@@ -160,6 +169,7 @@ footer{padding:5px 12px 10px}.card{padding:12px}header button{padding:6px}#liveB
 <code id="docPath"></code><article id="docBody"></article>
 </section>
 <section id="chat" hidden>
+<details id="checkpoints" class="card restore" hidden></details>
 <section id="welcome" hidden><h1>从哪里开始？</h1>
 <p>告诉我电路要完成什么功能，以及已经确定的接口、电源或负载条件。</p>
 <p id="welcomeHint" class="hint"></p></section>
@@ -168,7 +178,7 @@ footer{padding:5px 12px 10px}.card{padding:12px}header button{padding:6px}#liveB
 </section>
 </main>
 <section id="live" hidden aria-label="绘制控制">
-<div class="row"><b id="liveMode" role="status"></b><span id="liveCount"></span><div class="spacer"></div><span id="liveTarget"></span></div>
+<div class="row"><b id="liveMode" role="status"></b><span id="liveCount"></span><small id="liveElapsed"></small><div class="spacer"></div><span id="liveTarget"></span></div>
 <progress id="liveBar" aria-label="已完成步骤"></progress><div id="completed"></div><div id="liveLabel"></div>
 <div class="row" id="liveButtons">
 <button data-command="step" class="primary">审核通过，下一步</button>
@@ -180,8 +190,11 @@ footer{padding:5px 12px 10px}.card{padding:12px}header button{padding:6px}#liveB
 <div class="row" id="confirmRun" hidden>
 <span>余下步骤不再逐步停下</span><div class="spacer"></div>
 <button id="cancelRun">取消</button><button id="acceptRun" class="primary">确认连续绘制</button>
-</div><small>暂停时请勿手改。需要调整需求可接管保留副本，再新建对话。</small>
+</div><small id="liveHint">暂停时请勿手改。需要调整需求可接管保留副本，再新建对话。</small>
 <div id="liveError" role="alert"></div>
+<div class="row" id="liveRetry" hidden>
+<button id="reconnect" class="primary">重新读取进度</button><button id="repair" hidden>重新配对</button>
+</div>
 </section>
 <div id="draftGuard" class="row" hidden>
 <p>有尚未保存的草稿。继续会清空输入框、问题回答和未保存的笔记。</p>
@@ -202,19 +215,27 @@ footer{padding:5px 12px 10px}.card{padding:12px}header button{padding:6px}#liveB
 const $ = id => document.getElementById(id);
 let key = "", state, locked = false;
 const local = "http://127.0.0.1:47631";
+const plugin = typeof eda !== "undefined" && !!eda.sys_ClientUrl;
 async function api(path, body = {}) {
   const url = local + "/" + path;
   const headers = {"Content-Type":"application/json", Authorization:"Bearer " + key};
+  if (plugin) headers["X-CopperPact-Client"] = "eda";
   const data = JSON.stringify(body);
   let response;
   try {
-    response = typeof eda !== "undefined" && eda.sys_ClientUrl
+    response = plugin
       ? await eda.sys_ClientUrl.request(url, "POST", data, {headers})
       : await fetch(url, {method:"POST", headers, body:data, credentials:"omit", redirect:"error"});
   } catch {
     throw Error("未连接到本机引擎，请检查运行状态及扩展权限。已发送的任务请刷新查看，勿重复写入。");
   }
-  const value = await response.json();
+  let value;
+  try {
+    value = await response.json();
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw Error();
+  } catch {
+    throw Error("本机引擎的响应不完整。请重新读取状态，勿重复写入。");
+  }
   if (!response.ok) throw Error(value.error || "请求未被接受");
   return value;
 }
@@ -226,18 +247,51 @@ if (compact) {
   $("pairing").querySelector("h1").textContent = "绘制控制 · 使用本次助手的配对码";
 }
 const liveButtons = [...$("liveButtons").querySelectorAll("button")];
-let watching = 0, generation = 0, latest, confirming, sending = false, client = "";
+let watching = 0, generation = 0, latest, confirming, sending = "", client = "";
+let stalled = false, started = 0, clockTimer, writeId = 0;
+function elapsed() {
+  clearTimeout(clockTimer);
+  $("liveElapsed").textContent = started ? (Math.max(0,Date.now()-started)/1000).toFixed(1)+" 秒" : "";
+  if (started) clockTimer = setTimeout(elapsed,250);
+}
 function stopWatching() {
   watching = 0;
   latest = confirming = null;
+  started = 0;
+  elapsed();
+  stalled = false;
+  sending = client = "";
   $("live").hidden = true;
 }
+function lost(err) {
+  // An interrupted write may already be committed. Invalidate this owner so
+  // reconnecting never confirms another continuous step on its behalf.
+  stopWatching();
+  stalled = true;
+  $("live").hidden = $("liveRetry").hidden = false;
+  $("liveMode").textContent = "进度待核对";
+  $("liveHint").hidden = $("liveButtons").hidden = $("confirmRun").hidden = true;
+  $("liveLabel").textContent = "指令未重发。请先检查原图页，再重新读取保存进度。";
+  $("liveError").textContent = err.message;
+  $("repair").hidden = !compact;
+  if (compact) $("feed").hidden = true;
+}
 function displayLive(v) {
+  if (!plugin) return;
+  const prior = latest;
   latest = v;
   $("live").hidden = false;
+  $("liveRetry").hidden = true;
+  $("liveError").textContent = v.error || "";
+  $("liveHint").hidden = !v.task;
   const n = v.index || 0, count = v.total || 0;
   const continuous = v.mode === "continuous" || v.pending === "run";
-  $("liveMode").textContent = !v.task ? "等待绘制任务" :
+  if (!v.task || !(sending || v.busy)) started = 0;
+  else if (v.busy && Number.isFinite(v.elapsed_ms)) started = Date.now()-v.elapsed_ms;
+  else if (!started || prior?.task !== v.task || prior?.index !== n) started = Date.now();
+  elapsed();
+  if (!started && n && v.elapsed_ms > 0) $("liveElapsed").textContent = "上步 "+(v.elapsed_ms/1000).toFixed(1)+" 秒";
+  $("liveMode").textContent = v.error ? "绘制已停止" : sending ? "正在发送指令" : !v.task ? "等待绘制任务" :
     v.closing ? "正在结束绘制" : v.pending === "take" ? "本步后接管" :
     v.undoing ? "恢复保存点" : v.pending === "undo" ? "本步后撤销" :
     !count ? "打开图页" : continuous ? "连续绘制" :
@@ -249,58 +303,79 @@ function displayLive(v) {
   $("completed").hidden = !v.completed;
   $("completed").title = $("completed").textContent = (v.completed?.startsWith("已撤销") ? "" : "已完成 · ") + (v.completed || "");
   const prefix = !count || v.undoing || v.closing || n === count ? "" : v.busy ? "正在绘制 · " : "下一步 · ";
-  $("liveLabel").title = $("liveLabel").textContent = v.label ? prefix+v.label : "请回到设计助手查看绘图计划或核验结果";
+  $("liveLabel").title = $("liveLabel").textContent = v.error ? "请在设计助手的项目文档中核对绘制断点。" :
+    v.label ? prefix+v.label : "请回到设计助手查看绘图计划或核验结果";
   // Approval for continuous drawing expires at the next checkpoint, even if
   // another window advanced the same page while this prompt was open.
-  if (confirming && (confirming.task !== v.task || confirming.seq !== v.seq || !v.allowed?.includes("run"))) confirming = null;
+  if (confirming && (v.error || confirming.task !== v.task || confirming.seq !== v.seq || !v.allowed?.includes("run"))) confirming = null;
   $("confirmRun").hidden = !confirming;
-  $("liveButtons").hidden = !!confirming || !v.task;
+  $("liveButtons").hidden = !!confirming || !v.task || !!v.error;
   for (const button of liveButtons) {
     const cmd = button.dataset.command;
-    button.disabled = sending || !v.allowed?.includes(cmd);
+    button.disabled = !!sending || !!v.error || !v.allowed?.includes(cmd);
     button.hidden = cmd === "step" ? continuous || n === count :
       cmd === "run" ? continuous || n === count : cmd === "finish" ? !count || n !== count :
       cmd === "pause" && !continuous;
     if (cmd === "step") button.textContent = n ? "审核通过，下一步" : "绘制第一步";
   }
 }
-async function liveRequest(payload) {
-  let page = "";
-  if (compact) {
-    const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
-    if (!doc?.tabId) throw Error("请在本次原理图页打开绘制控制");
-    page = doc.tabId;
+async function liveRequest(payload, epoch) {
+  let timer, expired = false;
+  async function request() {
+    let page = "";
+    if (compact) {
+      const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+      if (!doc?.tabId || (payload.command && doc.tabId !== latest?.page)) {
+        throw Error("请回到正在绘制的原理图页。");
+      }
+      page = doc.tabId;
+    }
+    if (expired || watching !== epoch) throw Error("控制会话已失效。");
+    const v = await api("live", {client,page,...payload});
+    if (!v.error && ((v.task && (!Number.isSafeInteger(v.seq) || !Array.isArray(v.allowed))) ||
+        (payload.command && (v.task !== payload.task || v.seq <= payload.seq)))) {
+      throw Error("绘制状态与指令不符。");
+    }
+    return v;
   }
-  return api("live", {client, page, ...payload});
+  try {
+    return await Promise.race([request(), new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        expired = true;
+        reject(Error("绘制控制响应超时。"));
+      },6000);
+    })]);
+  } finally { clearTimeout(timer); }
 }
 async function watch() {
-  if (watching) return;
+  if (watching || !plugin) return;
+  stalled = false;
+  $("liveRetry").hidden = true;
   client = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2,"0")).join("");
   const epoch = watching = ++generation;
   $("notice").textContent = $("liveError").textContent = "";
+  if (compact) $("feed").hidden = true;
+  displayLive({label:"正在读取绘制进度…"});
   while (watching === epoch) {
     if (!sending) {
-      const prior = latest;
+      const prior = writeId;
       try {
-        const v = await liveRequest({});
+        const v = await liveRequest({},epoch);
         if (watching !== epoch) return;
-        if (!sending && latest === prior) {
-          if (compact) $("feed").hidden = true;
-          displayLive(v);
-        }
+        // The local clock advances even when no new drawing event arrived.
+        // Avoid re-announcing unchanged labels and redrawing buttons on every poll.
+        const unchanged = v.task && !v.error && latest?.task === v.task && latest.seq === v.seq;
+        if (!sending && prior === writeId && !unchanged) displayLive(v);
       } catch (err) {
         if (watching !== epoch) return;
-        stopWatching();
-        if (compact) $("feed").hidden = false;
-        $("notice").textContent = err.message;
-        return;
+        if (!sending && prior === writeId) return lost(err);
       }
     }
-    await new Promise(resolve => setTimeout(resolve,480));
+    await new Promise(resolve => setTimeout(resolve,latest?.task ? 250 : 850));
   }
 }
 async function issue(command) {
-  if (sending || !latest?.task || !watching || !latest.allowed?.includes(command)) return;
+  if (!plugin || sending || !latest?.task || latest.error || !watching || !latest.allowed?.includes(command)) return;
   const {task,seq} = latest, epoch = watching;
   if (command === "run" && (confirming?.task !== task || confirming?.seq !== seq)) {
     confirming = {task,seq};
@@ -308,19 +383,25 @@ async function issue(command) {
     return;
   }
   confirming = null;
-  sending = true;
+  ++writeId;
+  sending = command;
   displayLive(latest);
-  $("liveError").textContent = "";
   try {
-    const v = await liveRequest({task,seq,command});
-    if (epoch === watching) latest = v;
+    const v = await liveRequest({task,seq,command},epoch);
+    if (epoch !== watching) return;
+    sending = "";
+    displayLive(v);
   } catch (err) {
-    $("liveError").textContent = err.message;
-  } finally {
-    sending = false;
-    if (epoch === watching) displayLive(latest);
+    if (epoch === watching) lost(err);
   }
 }
+$("reconnect").onclick = () => watch();
+$("repair").onclick = () => {
+  stopWatching();
+  key = "";
+  $("feed").hidden = false;
+  $("key").focus();
+};
 for (const button of liveButtons) button.onclick = () => issue(button.dataset.command);
 $("acceptRun").onclick = () => confirming && issue("run");
 $("cancelRun").onclick = () => {
@@ -592,10 +673,34 @@ function boardReview(parent, s) {
     if (b.native && b.mode === "eda" && b.pcb) fabricationReview(panel, b.fabrication);
   }
 }
-function review(s) {
-  const parent = $("cards");
-  parent.replaceChildren();
-  if (!s.spec) return;
+function canRecover(s) {
+  return plugin && s.eda && s.integrated && Array.isArray(s.workspace?.current?.checkpoints);
+}
+function checkpointPlan(parent,s) {
+  const c = s.checkpoint;
+  const card = el(parent,"section",null,"card checkpoint");
+  if (!c || !s.preview || !s.approval) {
+    el(card,"p","恢复资料不完整。请回到项目文档重新核对断点。");
+    return;
+  }
+  el(card,"h2","核对绘制断点 · "+c.index+" / "+c.total);
+  const bar = el(card,"progress");
+  bar.max = c.total;
+  bar.value = c.index;
+  bar.setAttribute("aria-label","已保存步骤");
+  facts(card,[["来源",c.name],["已保存",c.completed || "尚未绘制"],
+    ["下一步",c.next || "保存核验"],["原图摘要",c.sha256]]);
+  if (c.legacy) el(card,"p","根据原生文件和绘制计划核对的历史进度，请复查已画内容。","hint");
+  const proof = schematicPlan(parent,s.preview);
+  if (!canRecover(s)) {
+    el(proof,"p","请在启用 EDA 的铜契插件中恢复。","hint");
+    return;
+  }
+  el(proof,"p","从已保存的位置打开独立副本，保留原件。图页打开后先暂停，等你审核。","steps");
+  el(proof,"small","本次确认 "+s.approval.slice(0,12));
+  actionButton(proof,"确认恢复并等待审核","create",s.approval);
+}
+function reviewSelection(parent,s) {
   const spec = s.spec;
   const card = el(parent, "div", null, "card");
   el(card, "h2", spec.source.toUpperCase() + " → " + spec.target.toUpperCase());
@@ -805,6 +910,13 @@ function review(s) {
     if (s.cached || s.eda) actionButton(card, s.cached ? "用已有报告预览" : "允许临时工程查库并预览", "lookup", s.approval);
     else el(card,"p","未启用 EDA。请重启引擎并指定查库报告或启用 EDA。");
   }
+}
+function review(s) {
+  const parent = $("cards");
+  parent.replaceChildren();
+  if (s.stage === "checkpoint") return checkpointPlan(parent,s);
+  // A recovered sheet can have a complete readback without an original study.
+  if (s.spec) reviewSelection(parent,s);
   const p = s.preview;
   if (!p) return;
   const proof = schematicPlan(parent,p);
@@ -820,18 +932,19 @@ function review(s) {
   if (s.stage === "preview") {
     if (s.edit) el(proof,"p",s.edit);
     if (!s.eda) el(proof,"p","仅供核对 · 未启用工程写入");
+    else if (!plugin) el(proof,"p","请在专业版「铜契 → 打开设计助手」中确认绘制。","steps");
     else {
-      const live = s.foreground || s.integrated;
       const manual = s.manual_operation;
       const target = manual === "manual_open" ? "打开手工副本" : manual === "manual_read" ? "重开核对手改" :
         s.edit ? "修改独立副本" : "新建独立 EDA 工程";
       el(proof,"small",target+" · 本次确认 "+s.approval.slice(0,12));
       if (manual) actionButton(proof,"确认"+target,"create",s.approval);
-      else if (live) {
+      else if (s.integrated) {
         el(proof,"p","打开图页后先暂停。每步绘制后请在 EDA 审核，再继续或撤销。全部完成后点「保存核验」。","steps");
-        el(proof,"small",s.integrated ? "可在这里操作，或在新图页打开「铜契 → 绘制控制」并输入配对码。" :
-          "请使用立创前台的置顶控制条。");
+        el(proof,"small","可在这里操作，或在新图页打开「铜契 → 绘制控制」并输入配对码。");
         actionButton(proof,"在 EDA 分步绘制","create",s.approval);
+      } else if (s.foreground) {
+        el(proof,"p","请使用配套的本机引擎，启用 EDA 和插件分步控制。","steps");
       } else {
         el(proof,"p","后台模式会一次完成写入、保存和重开核验，无法逐步审核。","steps");
         actionButton(proof,"确认后台"+target,"create",s.approval);
@@ -889,7 +1002,7 @@ function pane(library) {
   $("docs").textContent = library ? "返回对话" : "项目文档";
   $("library").hidden = !library;
   $("chat").hidden = $("progress").hidden = library;
-  $("editor").hidden = library || ["failed","complete"].includes(state.stage);
+  $("editor").hidden = library || ["failed","complete","checkpoint"].includes(state.stage);
 }
 function editNote(entry) {
   if (entry && $("note").value.trim()) {
@@ -929,7 +1042,35 @@ function documentBody(file,files) {
     el(body,tag,text.replace(/\\(_|[^\w\s])/g,"$1"));
   }
 }
+function recovery(project) {
+  const list = $("savedDrawings"), shortcut = $("checkpoints");
+  list.replaceChildren();
+  shortcut.replaceChildren();
+  list.hidden = shortcut.hidden = !canRecover(state);
+  if (list.hidden) return;
+  const pending = project.checkpoints;
+  shortcut.hidden = !["start","failed"].includes(state.stage) && !state.manual;
+  for (const box of [list,shortcut]) {
+    if (box.hidden) continue;
+    const title = pending.length ? "继续未完成的绘制 · "+pending.length : "恢复未完成的绘制";
+    el(box,box === shortcut ? "summary" : "h2",title);
+    if (box === shortcut) box.open = pending.length > 0;
+    if (pending.length) {
+      const rows = el(box,"div",null,"entries");
+      for (const item of pending) {
+        const row = el(rows,"div",null,"entry");
+        const text = el(row,"div",null,"spacer");
+        el(text,"b",item.name+" · "+item.index+" / "+item.total);
+        el(text,"small","下一步 · "+(item.next || "保存核验"));
+        el(row,"button","核对断点").onclick = () => changeContext({action:"project_checkpoint",id:item.id});
+      }
+    }
+    el(box,"button","选择本机未完成工程","outline").onclick = () => changeContext({action:"project_recover"});
+    el(box,"small","选择已保存的 Circuit.eprj3，只读核对进度。确认恢复后打开独立副本。");
+  }
+}
 function library(project) {
+  recovery(project);
   $("priorDrawing").hidden = !state.eda;
   $("folder").textContent = project.folder;
   const list = $("fileList"), records = $("records"), files = project.documents;
@@ -1076,7 +1217,7 @@ function clearContext() {
   $("leave").title = "切换项目";
   $("fileList").onchange = $("discard").onclick = null;
   $("docPath").textContent = $("folder").textContent = "";
-  for (const id of ["messages","carry","cards","questions","fileList","docBody","records","artifacts","recent","picture"]) {
+  for (const id of ["messages","carry","cards","questions","fileList","docBody","records","artifacts","recent","picture","savedDrawings","checkpoints"]) {
     $(id).replaceChildren();
   }
   chatScroll = docScroll = 0;
@@ -1088,7 +1229,8 @@ function render(s,{action,returning=false}={}) {
   const w = s.workspace, project = w?.current;
   const changed = state?.workspace?.current?.id !== project?.id ||
     state?.workspace?.thread !== w?.thread || state?.project !== s.project;
-  const keepDocs = !changed && !$("library").hidden;
+  const keepDocs = !changed && !$("library").hidden &&
+    !(s.stage === "checkpoint" && ["project_checkpoint","project_recover"].includes(action) && !s.error);
   const position = $("feed").scrollTop;
   const refresh = state && !changed && state.revision === s.revision && !action;
   if (changed) clearContext();
@@ -1138,7 +1280,7 @@ function render(s,{action,returning=false}={}) {
   $("mode").lastElementChild.disabled = !s.model_calls;
   if (!s.model_calls) $("mode").value = "local";
   privacy();
-  const steps = {start:1,input:1,blocked:1,plan:2,conflict:3,preview:3,failed:3,complete:4,verified:4};
+  const steps = {start:1,input:1,blocked:1,plan:2,conflict:3,preview:3,checkpoint:3,failed:3,complete:4,verified:4};
   [...$("progress").children].forEach((node,i) => node.classList.toggle("done",i<(s.manual ? 3 : steps[s.stage])));
   $("messages").replaceChildren();
   const prompts = w?.questions || [];
@@ -1157,7 +1299,7 @@ function render(s,{action,returning=false}={}) {
   questions(prompts);
   const feed = $("feed");
   if (keepDocs || refresh) feed.scrollTop = position;
-  else if (start) feed.scrollTop = 0;
+  else if (start || s.stage === "checkpoint") feed.scrollTop = 0;
   else if (prompts.length) feed.scrollTop = $("questions").offsetTop - feed.offsetTop;
   else if (s.stage === "verified" && s.output && !s.board) {
     const report = $("cards").querySelector(".result");
@@ -1166,6 +1308,10 @@ function render(s,{action,returning=false}={}) {
 }
 async function run(action) {
   if (locked) return;
+  if (!plugin && ["create","project_checkpoint","project_recover"].includes(action?.action)) {
+    $("notice").textContent = "请在专业版铜契插件中控制绘制。";
+    return;
+  }
   locked = true;
   let returning = !$("pairing").hidden;
   $("draftGuard").hidden = true;
@@ -1176,14 +1322,16 @@ async function run(action) {
   Object.assign(messages,{
     project_create:"正在建立项目目录",project_open:"正在打开项目",project_import:"请在本机窗口中选择工程文件",
     project_leave:"正在返回项目列表",project_note:"正在保存笔记",project_resume:"正在核对图稿与原始记录",
-    project_attach:"请在本机窗口中选择已核验工程，正在等候核对"
+    project_attach:"请在本机窗口中选择已核验工程，正在等候核对",
+    project_checkpoint:"正在只读核对绘制断点和图页",
+    project_recover:"请选择未完成的 Circuit.eprj3，正在等候只读核对"
   });
   messages.board = "正在核对焊盘、自动布局布线并检查连通";
   messages.export = "正在核对板级确认和制造文件，请勿重复操作";
   messages.process = "正在只读核对本次评审包、原生光绘和装配数据";
   if (state?.spec?.topology || state?.spec?.modular) messages.lookup = "正在查库、核对手册并运行 ngspice 筛查";
-  if (state?.foreground) messages.create = "请查看立创画布和铜契控制条，完成后选择保存核验或人工接管";
-  if (state?.integrated) messages.create = "请在此处或图页的「铜契 → 绘制控制」操作";
+  if (state?.integrated) messages.create = plugin ? "请在此处或图页的「铜契 → 绘制控制」操作" :
+    "请在专业版铜契插件中控制绘制";
   if (state?.manual_operation) messages.create = "正在核对手工副本";
   try {
     if (action) {
@@ -1192,6 +1340,12 @@ async function run(action) {
       await api("action", {...action,revision:state.revision});
     }
     while (true) {
+      // A live task has its own inexpensive progress channel. Avoid blocking
+      // the SDK behind a second long poll that also transfers all chat history.
+      if (watching && latest?.task) {
+        await new Promise(resolve => setTimeout(resolve,250));
+        continue;
+      }
       const result = await api("state");
       if (!result.busy) {
         stopWatching();
@@ -1214,7 +1368,7 @@ async function run(action) {
           $("busy").append(" "+done+" / "+total+" 已结束");
         }
       }
-      if (result.busy === "create" && result.integrated && !result.manual_operation && !watching) {
+      if (plugin && result.busy === "create" && result.integrated && !result.manual_operation && !watching && !stalled) {
         $("editor").hidden = true;
         watch();
       }
@@ -1274,6 +1428,7 @@ $("file").onchange = async () => {
   } catch (err) { $("notice").textContent = "请检查工程约束文件。"+err.message; }
 };
 $("connect").onclick = () => {
+  if (locked || watching) return;
   key = $("key").value.trim();
   $("key").value = "";
   if (key) {
