@@ -2,9 +2,10 @@
 from collections import defaultdict
 from html import escape
 from math import floor, log10
+from textwrap import wrap
 from unicodedata import east_asian_width
 
-from .board_cam import _validate
+from .board_cam import _mm, _validate
 
 
 _INK, _PAPER, _BOARD = "#122f37", "#f4f7f6", "#103537"
@@ -53,7 +54,64 @@ def _label(x, y, size, text, *, anchor="middle", angle=0, color=_INK, bold=False
             f' font-weight="{600 if bold else 400}">{_text(text)}</text>')
 
 
-def svg(board, *, marks=()):
+def _pth_bands(board, pth):
+    """Compare concentric nominal diameters at the same magnification within each row."""
+    keys = ("old_drill", "old_land", "drill", "land", "mask", "ring", "remaining",
+            "minimum", "lower", "upper", "offset", "loss")
+    by_pin = {(p["ref"], p["pin"]): p for p in board["pads"]}
+    groups = defaultdict(list)
+    for change in pth["changes"]:
+        key = change["ref"], change["pin"]
+        pad = by_pin.pop(key, None)
+        if (not pad or not pad["drill"] or pad.get("shape", "circle") != "circle"
+                or pad["drill"] != change["drill"] or pad["size"] != [change["land"]]*2
+                or change["mask"] != change["land"] + 2*board["rules"]["mask"]):
+            raise ValueError("通孔修订与图中焊盘不符")
+        groups[tuple(change[k] for k in keys)].append(".".join(key))
+    if not groups:
+        raise ValueError("通孔修订清单为空")
+
+    rows, extra = [], 0
+    for values, pins in groups.items():
+        sizes = dict(zip(keys, values))
+        dims = {k: _mm(v) for k, v in sizes.items()}
+        names = "  ".join(pins)
+        labels = wrap(names, width=12, break_on_hyphens=False)
+        height = 90 + 20*(len(labels)-1)
+        mid = height/2
+        rows.extend([
+            f'<g data-pth="review" transform="translate(0 {110+extra})"><title>{_text(names)}</title>',
+            f'<rect x="56" width="1168" height="{height}" rx="10" fill="{_BOARD}"/>',
+            f'<path d="M278 14 V{height-14} M742 14 V{height-14} M972 14 V{height-14}" stroke="#486666"/>',
+            _label(76, 21, 18, "通孔修订  ·  mm", anchor="start", color="#fff", bold=True),
+            _label(76, height-20, 15, "装配待核实", anchor="start", color=_PAD),
+        ])
+        rows.extend(_label(76, 46+i*20, 16, name, anchor="start", color=_BODY)
+                    for i, name in enumerate(labels))
+        scale = 30/max(sizes["old_land"], sizes["land"])
+        for x, prefix, title, color in ((329, "old_", "原孔", _BODY), (561, "", "新孔", _PAD)):
+            drill, land = prefix+"drill", prefix+"land"
+            rows.extend([
+                f'<circle cx="{x}" cy="{mid}" r="{sizes[land]*scale:.3f}" fill="{color}"/>',
+                f'<circle cx="{x}" cy="{mid}" r="{sizes[drill]*scale:.3f}" fill="{_BOARD}"/>',
+                _label(x+44, mid-13, 17, title+" Ø"+dims[drill], anchor="start", color=color, bold=True),
+                _label(x+44, mid+13, 16, "铜盘 Ø"+dims[land], anchor="start", color=color),
+            ])
+        rows.extend([
+            f'<path d="M488 {mid} h22 m-8 -8 l8 8 -8 8" fill="none" stroke="{_VIA}" stroke-width="2"/>',
+            _label(763, mid-24, 16, "双面开窗 Ø"+dims["mask"], anchor="start", color=_BODY),
+            _label(763, mid, 16, f'成品孔 {dims["lower"]}–{dims["upper"]}', anchor="start", color="#fff"),
+            _label(763, mid+24, 16, "标称孔环 "+dims["ring"], anchor="start", color=_BODY),
+            _label(993, mid-24, 17, "剩余孔环 "+dims["remaining"], anchor="start", color=_VIA, bold=True),
+            _label(993, mid, 16, "单边要求 ≥ "+dims["minimum"], anchor="start", color="#fff"),
+            _label(993, mid+24, 14, f'偏心 {dims["offset"]}  ·  铜损 {dims["loss"]}', anchor="start", color=_BODY),
+            '</g>',
+        ])
+        extra += height+14
+    return rows, extra
+
+
+def svg(board, *, marks=(), pth=None):
     """Use one physical coordinate system for both layers; text stays upright in screen space."""
     outlines = _validate(board)
     _, _, w, h = board["board"]
@@ -61,7 +119,8 @@ def svg(board, *, marks=()):
     reverse = {p["ref"] for p in parts if p.get("side") == "Bottom"}
     scale = min(1072/w, 1260/h)
     left = (1280 - w*scale) / 2
-    top = 128
+    bands, extra = _pth_bands(board, pth) if pth is not None else ([], 0)
+    top = 128 + extra
     bottom = top + h*scale
     height = round(bottom + 132)
     rows = [
@@ -193,5 +252,6 @@ def svg(board, *, marks=()):
             rows.append(f'<rect x="{x+9}" y="{y-6}" width="20" height="12" stroke="{color}"'
                         f' fill="{color if i == 2 else "none"}" stroke-width="2"/>')
         rows.append(_label(x+50, y, 18, name, anchor="start", bold=True))
+    rows.extend(bands)
     rows.append("</svg>")
     return "\n".join(rows)

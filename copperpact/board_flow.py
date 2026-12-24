@@ -35,6 +35,8 @@ def _mechanical(profile):
 
 def _check_silk(native, profile, board, project, gerber):
     plan = native.get("footprint_silk")
+    ensure(("pth" in profile) == ("pth" in (plan or {})) and
+           ("pth" not in profile or "silk" in profile), "通孔修订与板级约束不符")
     if "silk" not in profile:
         ensure("footprint_silk" not in native and "measured_silk" not in native, "缺少封装丝印约束")
         return
@@ -42,6 +44,10 @@ def _check_silk(native, profile, board, project, gerber):
     from .board_marks import plan_marks, verify_objects
     from .footprint_patch import check_embedded
     sheet = _document(project, ".esch2")
+    if "pth" in profile:
+        from .board_pth import check_archive
+        ensure(digest(profile["rules"]) == digest(board["rules"]), "通孔修订工艺规则不符")
+        check_archive(profile["pth"], native["source_sha256"], board, plan, sheet)
     ensure(plan and plan["settings"] == profile["silk"] and
            sha256(sheet).hexdigest() == plan["after_sha256"] and
            digest(native["measured_silk"]) == digest(check_ink(board, gerber, plan)), "原生丝印记录不符")
@@ -61,8 +67,9 @@ def _check_silk(native, profile, board, project, gerber):
 
 def _bundle(folder, board, profile, identity, cam, audit, native):
     payload = {"cam/"+name: raw for name, raw in cam.items()}
-    marks = native.get("footprint_silk", {}).get("marks", []) if native else []
-    payload.update({"board.json": _json(board), "board.svg": svg(board, marks=marks).encode("utf8"),
+    ink = (native or {}).get("footprint_silk", {})
+    image = svg(board, marks=ink.get("marks", []), pth=ink.get("pth"))
+    payload.update({"board.json": _json(board), "board.svg": image.encode("utf8"),
                     "constraints.json": _json(profile), "cam-check.json": _json(audit)})
     if native:
         root = run_folder(native["folder"])
@@ -178,6 +185,7 @@ def audit_package(filename, expected, *, process=None, assembly=None, legend_out
                         k[4:]:v for k,v in payload.items() if k.startswith("cam/")},
                         process, assembly, expected, result["fabrication"])
         else:
+            ensure("pth" not in profile, "离线包不支持原生通孔修订")
             ensure(process is None, "工艺复核需要原生光绘及重开记录")
             ensure(project == manifest["source"]["project_sha256"] and
                    not any(name.startswith("native/") for name in payload), "离线包与原理图不符")
@@ -188,6 +196,8 @@ def audit_package(filename, expected, *, process=None, assembly=None, legend_out
 
 def _prepare(folder, profile, native, recover=None):
     ensure(type(native) is bool, "未指定导出模式")
+    if isinstance(profile, dict) and "pth" in profile:
+        ensure(native and "silk" in profile, "通孔修订需要原生副本模式并联检丝印")
     root = run_folder(folder)
     identity, spec = source(root, _mechanical(profile))
     if native:
@@ -204,7 +214,8 @@ def _prepare(folder, profile, native, recover=None):
                all(type(s.get(k)) is int and s[k] >= 150 for k in ("width", "gap"))
                and s["mask"] >= profile["rules"].get("mask", 0),
                "封装丝印要求原生模式、笔宽与间距至少 150 µm，并覆盖开窗预算")
-        ink = preflight(root, identity["project_sha256"], board, s, keepouts=profile["keepouts"])
+        ink = preflight(root, identity["project_sha256"], board, s, keepouts=profile["keepouts"],
+                        pth=profile.get("pth"))
     if recover is not None:
         ensure(native, "恢复 PCB 导出需要原生模式")
         from .board_native import recovery

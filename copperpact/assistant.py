@@ -353,13 +353,19 @@ class Conversation:
                    result["source"]["project_sha256"] == self.saved["sha256"], "板级预览与对话工程不一致")
             layout = result.pop("board")
             marks = result.get("footprint_silk", {}).get("marks", [])
-            self.view["board"] = dict(result, image=svg(layout, marks=marks), rules=profile["rules"],
+            pth = result.get("footprint_silk", {}).get("pth")
+            self.view["board"] = dict(result, image=svg(layout, marks=marks, pth=pth), rules=profile["rules"],
                                       placements=[[p["ref"], *p["at"], p.get("side","Top"), p["rotation"]]
                                                   for p in layout["parts"]],
                                       nets=len({p["net"] for p in layout["pads"] if p["net"]}),
                                       lines=len(layout["lines"]), vias=len(layout["vias"]))
             self.board_request = profile, native, result["approval"]
             notice = "已规划双层板。"
+            if pth:
+                pins = "、".join(f'{c["ref"]}.{c["pin"]}' for c in pth["changes"])
+                least = min(c["remaining"] for c in pth["changes"])
+                notice += (f"通孔修订预览 · {pins}，详见大图。按输入公差预算，最小剩余单边孔环 {least} µm。"
+                           "引脚最大外形、实际套准和铜损待核实，未验证量产装配。")
             review = result.get("routing_review", {})
             for pair in review.get("pairs", []):
                 notice += (" / ".join(pair["nets"]) + f' 顶层平行段 {pair["parallel"]} µm，'
@@ -382,6 +388,8 @@ class Conversation:
                 notice += (f"仅在新副本导入前调整 {refs or '无'} 的 {len(rows)} 个封装顶丝印图元，"
                            f"不改原库。图页摘要 {ink['after_sha256'][:12]}。")
                 self.view["board"]["rules"] = dict(profile["rules"], silk=ink["settings"])
+                if pth:
+                    self.view["board"]["rules"]["pth"] = pth
                 if marks:
                     notice += "板级顶丝印另加引脚标识，须核对方向和装配遮挡。" + "、".join(
                         f'{m["ref"]}.{m["pin"]}（{m["net"] or "NC"}）印 {m["text"]}' for m in marks) + "。"

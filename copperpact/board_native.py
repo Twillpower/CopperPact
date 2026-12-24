@@ -72,7 +72,7 @@ def _matches_angle(angle, expected):
     return type(angle) in (int, float) and -360 < angle < 360 and angle % 360 == expected
 
 
-def _source(folder, expected, board, *, restoring=False):
+def _source(folder, expected, board, *, restoring=False, pth=None):
     """Bind to a verified, unopened PCB and the same schematic pin ledger."""
     require(not any(p.get("shape") == "polygon" for p in board["pads"]),
             "多边形焊盘仅支持离线评审，原生光绘宏与开窗尚未核验")
@@ -115,10 +115,19 @@ def _source(folder, expected, board, *, restoring=False):
     planned = dict(source_sha256=expected, components=components)
     require(compare_pads(source, planned)["consistent"] and
             len(board["pads"]) == sum(len(c["pads"]) for c in components), "PCB 与原理图端点不一致")
+    revision = None
+    if pth is not None:
+        from .board_pth import derive, original
+        name, = [k for k in snapshot if k.endswith(".esch2")]
+        raw = snapshot[name]
+        revised, rows, revision = derive(raw, obs["parts"], pth, expected, board["rules"])
+        _pads(raw, original(board, revision), source, geometry=geometry)
+        snapshot = {**snapshot, name: revised}
+        geometry = {(row["ref"], pad[0]): pad for row in rows for pad in row["geometry"]}
     _pads(_document(snapshot, ".esch2"), board, source, geometry=geometry)
     if not restoring:
         _placement(board, parts)
-    return dict(page=page, pcb=pcb), source, snapshot, geometry
+    return dict(page=page, pcb=pcb), source, snapshot, geometry, revision
 
 
 def _pads(raw, board, source, items=None, *, geometry=None):
@@ -648,7 +657,7 @@ def _write(project, key, source, board, ink=None):
     return placed["outline"], {ref: c["id"] for ref, c in items.items()}, mark_ids
 
 
-def _derived(snapshot, board, source, settings, approved=None, *, keepouts=()):
+def _derived(snapshot, board, source, settings, approved=None, *, keepouts=(), revision=None):
     """Derive a closed blank project before import, without editing a PCB instance."""
     from .footprint_patch import prepare
     from .ink_output import check_layout
@@ -657,6 +666,9 @@ def _derived(snapshot, board, source, settings, approved=None, *, keepouts=()):
         raise ValueError("引脚辨识距离须同时指定标识")
     footprint = {k:v for k,v in settings.items() if k not in ("marks", "clarity")}
     data, plan = prepare(snapshot[name], board, source, footprint)
+    if revision is not None:
+        require(revision["after_sha256"] == plan["before_sha256"], "通孔修订与丝印源不符")
+        plan["pth"] = revision
     check_layout(board, plan)
     if "marks" in settings:
         plan["settings"] = settings
@@ -665,7 +677,8 @@ def _derived(snapshot, board, source, settings, approved=None, *, keepouts=()):
     derived = {**snapshot, name: data}
     plan["bindings"] = [{k: p[k] for k in ("ref", "footprint")} for p in source["parts"]]
     plan["project_sha256"] = digest({k: sha256(v).hexdigest() for k, v in derived.items()})
-    require(approved is None or digest(plan) == digest(approved), "封装丝印预览已变化")
+    require(approved is None or digest(plan) == digest(approved), "封装通孔或丝印预览已变化"
+            if revision is not None else "封装丝印预览已变化")
     return derived, plan
 
 
@@ -680,6 +693,12 @@ def check_ink(board, data, plan):
     from .ink_drill import check
     from .ink_output import check_changes
     limits = profile("jlc-green-1oz")["minimum"]
+    if "pth" in plan:
+        from .board_layers import verify_layers
+        changed = {(p["ref"], p["pin"]) for p in plan["pth"]["changes"]}
+        differences = verify_layers(board, data)["mask_differences"]
+        require(not any((r["ref"], r["pin"]) in changed for r in differences),
+                "修订通孔的实际双面阻焊开窗不符")
     silk = inspect_silk(board, data)
     require(silk["complete"] and silk["status"] != "blocked" and
             (silk["min_width_um"] or 0) >= limits["silk_line"] and
@@ -691,12 +710,13 @@ def check_ink(board, data, plan):
                 edge_um=silk["min_edge_gap_um"], drill=check(data, board))
 
 
-def preflight(folder, source_sha256, board, settings=None, *, keepouts=()):
+def preflight(folder, source_sha256, board, settings=None, *, keepouts=(), pth=None):
     """Read a closed blank board and reject incompatible sources before confirmation."""
     try:
-        _, source, snapshot, _ = _source(folder, source_sha256, board)
+        require(pth is None or settings is not None, "通孔修订须联检丝印")
+        _, source, snapshot, _, revision = _source(folder, source_sha256, board, pth=pth)
         if settings is not None:
-            return _derived(snapshot, board, source, settings, keepouts=keepouts)[1]
+            return _derived(snapshot, board, source, settings, keepouts=keepouts, revision=revision)[1]
     except (AttributeError, KeyError, TypeError, IndexError, StopIteration) as exc:
         raise ValueError("未找到可核实的空白 PCB、图页或焊盘") from exc
 
@@ -711,11 +731,12 @@ def _evidence(saved, name):
 def recovery(folder, source_sha256, board, saved, *, ink=None):
     """Bind a read-only retry to already persisted copper and its first readback."""
     saved = run_folder(saved)
-    key, source, snapshot, geometry = _source(folder, source_sha256, board, restoring=True)
+    key, source, snapshot, geometry, revision = _source(
+        folder, source_sha256, board, restoring=True, pth=(ink or {}).get("pth", {}).get("settings"))
 
     expected = fingerprint(saved)
     if ink:
-        snapshot, ink = _derived(snapshot, board, source, ink["settings"], ink)
+        snapshot, ink = _derived(snapshot, board, source, ink["settings"], ink, revision=revision)
         require(digest(_evidence(saved, "silk")) == digest(ink), "原生丝印修正记录不符")
     else:
         require(not (saved/"native-silk.json").exists(), "恢复需原封装丝印约束")
@@ -816,10 +837,11 @@ def recheck_recovery(folder, source_sha256, board, checked, exported, gerber_sha
 def apply(folder, source_sha256, board, *, resume=None, ink=None):
     """The caller binds approval to the source and complete preview before calling."""
     folder = run_folder(folder)
-    key, source, snapshot, geometry = _source(folder, source_sha256, board, restoring=bool(resume))
+    key, source, snapshot, geometry, revision = _source(
+        folder, source_sha256, board, restoring=bool(resume), pth=(ink or {}).get("pth", {}).get("settings"))
     expected = source_sha256
     if ink:
-        snapshot, ink = _derived(snapshot, board, source, ink["settings"], ink)
+        snapshot, ink = _derived(snapshot, board, source, ink["settings"], ink, revision=revision)
         expected = ink["project_sha256"]
     if resume:
         saved = run_folder("runs/" + resume["folder"])

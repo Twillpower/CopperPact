@@ -87,7 +87,8 @@ from copperpact.eda_stdio import connect
 assert all(callable(f) for f in (listing,prove,connect))
 from copperpact.board_flow import execute
 from copperpact.board_native import apply
-assert callable(execute) and callable(apply)
+from copperpact.board_pth import derive
+assert callable(execute) and callable(apply) and callable(derive)
 assert files("copperpact").joinpath("board_native.js").is_file()
 chat = Conversation()
 chat.advance(dict(action='send', revision=chat.revision, model='local', text='UART 转 RS485'))

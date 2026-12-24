@@ -175,7 +175,8 @@ def _parts(job, observed, raw, constraints):
 
 def source(folder, profile):
     """No nets, pin maps, device assignments or manufacturing answers in the profile."""
-    fields(profile, ("schema", "unit", "board", "rules", "keepouts", "placement"))
+    required = {"schema", "unit", "board", "rules", "keepouts", "placement"}
+    fields(profile, required | ({"pth"} if isinstance(profile, dict) and "pth" in profile else set()))
     ensure(profile["schema"] == "copperpact.board.v1" and type(profile["placement"]) is dict,
            "需要 board.v1 板级约束")
     try:
@@ -185,6 +186,10 @@ def source(folder, profile):
         files = files_of(folder)
         raw = next(v for k, v in files.items() if k.endswith(".esch2"))
         parts = _parts(job, obs, raw, profile["placement"])
+        if "pth" in profile:
+            from .board_pth import derive
+            revised, rows, _ = derive(raw, obs["parts"], profile["pth"], sha, profile["rules"])
+            parts = _parts(job, dict(obs, parts=rows), revised, profile["placement"])
         ensure(fingerprint(folder) == sha, "读取封装期间原工程变化")
         spec = {k: deepcopy(profile[k]) for k in ("unit", "board", "rules", "keepouts")}
         return dict(project_id=job["project_id"], project_sha256=sha, drawing_sha256=digest(job),

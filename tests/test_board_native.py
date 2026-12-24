@@ -173,7 +173,7 @@ class BoardNative(unittest.TestCase):
             return {"read":observed, "gerber":archive()}[op]
 
         with patch.object(native, "run_folder"), patch.object(native, "_source", return_value=(
-             {"pcb":"pcb"}, source, {}, None)), patch.object(native, "clone", return_value=project), \
+             {"pcb":"pcb"}, source, {}, None, None)), patch.object(native, "clone", return_value=project), \
              patch.object(native, "_invoke", side_effect=invoke), patch.object(native, "_unchanged",
              return_value=raw), patch.object(native, "fingerprint", return_value="a"*64), \
              patch.object(native, "recovery", return_value=resume), patch.object(native, "_write") as write:
@@ -252,7 +252,7 @@ class BoardNative(unittest.TestCase):
                     "lines": dict(ids=["x", "y"]), "read": observed}[op]
 
         with patch.object(native, "run_folder"), patch.object(native, "_source", return_value=(
-             {"pcb": "pcb"}, source, {}, None)), patch.object(native, "clone", return_value=project), \
+             {"pcb": "pcb"}, source, {}, None, None)), patch.object(native, "clone", return_value=project), \
              patch.object(native, "_invoke", side_effect=invoke), patch.object(native, "_unchanged",
              return_value=raw), patch.object(native, "fingerprint", return_value="a"*64):
             with self.assertRaisesRegex(EdaError, "DRC"):
