@@ -134,6 +134,9 @@ async function prepareMarks() {
 }
 
 async function run() {
+  check(a.designatorMil === undefined || (!folio && a.op === "place" &&
+        Number.isSafeInteger(a.designatorMil) && a.designatorMil > 42 && a.designatorMil <= 100),
+        "invalid designator size");
   check(a.marks === undefined || a.op === "place", "unexpected marks");
   check(a.withMarks === undefined || (a.op === "read" && typeof a.withMarks === "boolean"),
         "unexpected mark readback");
@@ -170,7 +173,7 @@ async function run() {
     for (const [k,ref,x,y,sx,sy,fontSize,lineWidth,rotation] of a.points) {
       const c = byId.get(k), v = byOwner.get(k);
       check([x,y,sx,sy].every(Number.isSafeInteger) && [0,90,180,270].includes(rotation) &&
-            fontSize === 42 && lineWidth === 7 &&
+            fontSize === (a.designatorMil ?? 42) && lineWidth === 7 &&
             c && c.getState_Designator() === ref && !c.getState_PrimitiveLock() &&
             c.getState_Layer() === 1 && c.getState_Rotation() === 0 && v &&
             !v.getState_PrimitiveLock() && v.getState_Value() === ref && v.getState_ValueVisible(),

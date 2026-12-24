@@ -190,6 +190,18 @@ const eda = {dmt_Project:{waitForReady:yes}, dmt_Board:{getAllBoardsInfo:()=>[
   args.points[0][8] = 45;
   assert.match((await bridge(eda,{args})).failure,/changed/);
   assert.equal(calls.length,2);
+  args.points[0][8] = 270;
+  args.points[0][6] = 74;
+  assert.match((await bridge(eda,{args})).failure,/changed/);
+  args.designatorMil = 73;
+  assert.match((await bridge(eda,{args})).failure,/changed/);
+  args.designatorMil = 101;
+  assert.match((await bridge(eda,{args})).failure,/size/);
+  assert.equal(calls.length,2);
+  args.designatorMil = 74;
+  assert.deepEqual(await bridge(eda,{args}),{outline:"edge"});
+  assert.equal(calls.at(-1)[1].fontSize,74);
+  delete args.designatorMil;
   args.op = "read";
   const result = await bridge(eda,{args});
   assert.deepEqual(result.labels,[{id:"tag",parentId:"dev",key:"Designator",value:"Q7",

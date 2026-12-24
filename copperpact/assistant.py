@@ -355,7 +355,9 @@ class Conversation:
             marks = result.get("footprint_silk", {}).get("marks", [])
             pth = result.get("footprint_silk", {}).get("pth")
             indexes = result.get("footprint_silk", {}).get("indexes", [])
-            self.view["board"] = dict(result, image=svg(layout, marks=marks, pth=pth, indexes=indexes),
+            labels = result.get("footprint_silk", {}).get("designators")
+            self.view["board"] = dict(result, image=svg(layout, marks=marks, pth=pth, indexes=indexes,
+                                                      designators=labels),
                                       rules=profile["rules"],
                                       placements=[[p["ref"], *p["at"], p.get("side","Top"), p["rotation"]]
                                                   for p in layout["parts"]],
@@ -363,6 +365,9 @@ class Conversation:
                                       lines=len(layout["lines"]), vias=len(layout["vias"]))
             self.board_request = profile, native, result["approval"]
             notice = "已规划双层板。"
+            if labels:
+                notice += (f"顶面位号 {labels[0][5]} mil，笔宽 7 mil。虚框为预留范围，"
+                           "需在原生导出后核对各位号实绘高度至少 1 mm，并人工检查可读性。")
             if indexes and not (pth or {}).get("rect_windows"):
                 notice += "外框扩展并将原分隔线改为外侧三角标识，需核对方向和安装空间。" + "、".join(
                     f'{i["ref"]}.{i["pin"]}' for i in indexes) + "。"

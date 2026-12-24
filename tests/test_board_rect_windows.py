@@ -111,6 +111,30 @@ class RectangularMasks(unittest.TestCase):
         smd = [(849, -548), (849, 548), (1691, -548), (1691, 548)]
         self.assertCountEqual(shapes, [("local", 5, smd), ("plated", 5, square), ("plated", 6, square)])
 
+    def test_label_size_is_bound_independently_of_copper(self):
+        from copperpact.board_view import svg
+        old = execute(self.root, self.config, native=True)
+        for invalid in (42, 101, True, "76", 78.0, None):
+            self.config["silk"]["designator_mil"] = invalid
+            with self.assertRaisesRegex(ValueError, "字号"):
+                execute(self.root, self.config, native=True)
+        self.config["silk"]["designator_mil"] = 76
+        new = execute(self.root, self.config, native=True)
+        self.assertEqual(new["board"], old["board"])
+        self.assertEqual([v[5:7] for v in new["silk"]], [[76, 7], [76, 7]])
+        ink = new["footprint_silk"]
+        self.assertEqual(ink["after_sha256"], old["footprint_silk"]["after_sha256"])
+        self.assertEqual(ink["designators"], new["silk"])
+        image = svg(new["board"], pth=ink["pth"], designators=ink["designators"])
+        self.assertIn("76 mil", image)
+        self.assertEqual(image.count('data-designator="target"'), 2)
+        bad = deepcopy(new["silk"])
+        bad[0][1] += 1
+        with self.assertRaisesRegex(ValueError, "位号"):
+            svg(new["board"], pth=ink["pth"], designators=bad)
+        with self.assertRaisesRegex(ValueError, "范围已变化"):
+            execute(self.root, self.config, old["approval"], native=True)
+
     def test_reject_duplicate_missing_or_wrong_faces_and_targets(self):
         for items in ([], [self.top, self.top], [dict(self.top, pin="1")], [dict(self.both, pin="2")],
                       [dict(self.both, faces=["GTS"])], [dict(self.top, faces=["GTS", "GBS"])],

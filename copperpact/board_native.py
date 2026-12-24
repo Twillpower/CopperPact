@@ -225,6 +225,15 @@ def _um(v):
 
 
 def _placement(board, items, ink=None):
+    from .board_labels import _gap2
+    from .board_text import dimensions
+
+    settings = (ink or {}).get("settings", {})
+    enlarged = "designator_mil" in settings
+    font = settings.get("designator_mil", 42)
+    if enlarged and (type(font) is not int or not 42 < font <= 100):
+        raise ValueError("位号字号须为大于 42 且不超过 100 的整数 mil")
+
     def envelope(p):
         body = p["box"]
         drawing = ink["boxes"].get(p["ref"], body) if ink else body
@@ -245,17 +254,30 @@ def _placement(board, items, ink=None):
         l, b, r, t = boxes[ref]
         # Reserve one em per glyph plus stroke and margin. The actual
         # font still has to be checked in the host artwork.
-        dx, dy = 1100*len(ref)+180, 1300
+        dx, dy = dimensions(ref, font) if enlarged else (1100*len(ref)+180, 1300)
         x, y = (l+r-dx)//2, (b+t-dy)//2
-        for sx, sy in ((x,t+300), (x,b-dy-300), (r+300,y), (l-dx-300,y)):
+        candidates = [(x,t+300), (x,b-dy-300), (r+300,y), (l-dx-300,y)]
+        if enlarged:
+            # Slide along the same face without reducing either clearance.
+            for step in range(50, min(10000, max(r-l, t-b)//2)+1, 50):
+                for shift in (-step, step):
+                    if l <= x+shift+dx//2 <= r:
+                        candidates.extend(((x+shift,t+300), (x+shift,b-dy-300)))
+                    if b <= y+shift+dy//2 <= t:
+                        candidates.extend(((r+300,y+shift), (l-dx-300,y+shift)))
+        for sx, sy in candidates:
+            box = (sx, sy, sx+dx, sy+dy)
             if (min(sx,sy,w-sx-dx,h-sy-dy) >= 200 and
                     all(sx+dx+200 <= a or sy+dy+200 <= c or sx >= u+200 or sy >= v+200
                         for a,c,u,v in reserved)):
-                reserved.append((sx,sy,sx+dx,sy+dy))
+                if enlarged and any(_gap2(box, other) <= _gap2(box, boxes[ref])
+                                    for name, other in boxes.items() if name != ref):
+                    continue
+                reserved.append(box)
                 break
         else:
             raise ValueError("位号空间不足 " + ref)
-        points.append([items[ref].get("id"), ref, *p["at"], sx, sy, 42, 7, rotation])
+        points.append([items[ref].get("id"), ref, *p["at"], sx, sy, font, 7, rotation])
     return points
 
 
@@ -639,8 +661,12 @@ def _write(project, key, source, board, ink=None):
         items = _components(source, imported)
         points = _placement(board, items, ink)
         marks = strokes(ink)
+        extra = {}
+        if "designators" in (ink or {}):
+            require([row[1:] for row in points] == ink["designators"], "位号排位与预览不符")
+            extra["designatorMil"] = ink["settings"]["designator_mil"]
         placed = _invoke(project, key, "place", board=board["board"], points=points,
-                         **({"marks":marks} if marks else {}))
+                         **extra, **({"marks":marks} if marks else {}))
         store(project.folder, "native-place.json", dict(placed, points=points))
         mark_ids = placed.get("marks", [])
         require(type(mark_ids) is list and len(set(mark_ids)) == len(mark_ids) == len(marks)
@@ -671,16 +697,20 @@ def _derived(snapshot, board, source, settings, approved=None, *, keepouts=(), r
         ensure_index = requests(board, settings["indexes"])
         require(all((ref, row["pin"]) in square for ref, row in ensure_index.items()),
                 "首脚分隔线修订须绑定同次方盘修订")
-    footprint = {k:v for k,v in settings.items() if k not in ("marks", "clarity")}
+    footprint = {k:v for k,v in settings.items() if k not in ("marks", "clarity", "designator_mil")}
     data, plan = prepare(snapshot[name], board, source, footprint)
     if revision is not None:
         require(revision["after_sha256"] == plan["before_sha256"], "通孔修订与丝印源不符")
         plan["pth"] = revision
     check_layout(board, plan)
-    if "marks" in settings:
+    if "marks" in settings or "designator_mil" in settings:
         plan["settings"] = settings
         plan["keepouts"] = list(keepouts) if approved is None else approved["keepouts"]
+    if "marks" in settings:
         plan["marks"] = plan_marks(board, plan, plan["keepouts"])
+    if "designator_mil" in settings:
+        points = _placement(board, {p["ref"]:{} for p in board["parts"]}, plan)
+        plan["designators"] = [row[1:] for row in points]
     derived = {**snapshot, name: data}
     plan["bindings"] = [{k: p[k] for k in ("ref", "footprint")} for p in source["parts"]]
     plan["project_sha256"] = digest({k: sha256(v).hexdigest() for k, v in derived.items()})
@@ -716,9 +746,15 @@ def check_ink(board, data, plan):
             (silk["min_mask_gap_um"] or 0) >= limits["silk_mask"],
             "原生丝印实测未达标，请核对导出记录 " +
             str((silk["min_width_um"], silk["min_mask_gap_um"], silk["issues"])))
-    return dict(segments=check_changes(board, data, plan),
-                width_um=silk["min_width_um"], gap_um=silk["min_mask_gap_um"],
-                edge_um=silk["min_edge_gap_um"], drill=check(data, board))
+    result = dict(segments=check_changes(board, data, plan),
+                  width_um=silk["min_width_um"], gap_um=silk["min_mask_gap_um"],
+                  edge_um=silk["min_edge_gap_um"], drill=check(data, board))
+    if "designator_mil" in plan.get("settings", {}):
+        from .board_text import measure
+        points = _placement(board, {p["ref"]:{"id":p["ref"]} for p in board["parts"]}, plan)
+        require([row[1:] for row in points] == plan.get("designators"), "位号排位与归档不符")
+        result["text_heights_um"] = measure(data, points, limits["text"])
+    return result
 
 
 def preflight(folder, source_sha256, board, settings=None, *, keepouts=(), pth=None):

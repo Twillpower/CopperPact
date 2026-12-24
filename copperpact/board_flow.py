@@ -45,6 +45,9 @@ def _check_silk(native, profile, board, project, gerber):
     from .footprint_patch import check_embedded
     sheet = _document(project, ".esch2")
     ensure(plan and plan["settings"] == profile["silk"], "原生丝印约束不符")
+    ensure(("designator_mil" in profile["silk"]) == ("designators" in plan) and
+           ("designators" not in plan or plan["keepouts"] == profile["keepouts"]),
+           "位号字号修订与归档不符")
     if "indexes" in profile["silk"]:
         from .board_index import projected
         ensure(plan["indexes"] == projected(board, plan["changes"], profile["silk"]["indexes"]),
@@ -74,7 +77,8 @@ def _check_silk(native, profile, board, project, gerber):
 def _bundle(folder, board, profile, identity, cam, audit, native):
     payload = {"cam/"+name: raw for name, raw in cam.items()}
     ink = (native or {}).get("footprint_silk", {})
-    image = svg(board, marks=ink.get("marks", []), pth=ink.get("pth"), indexes=ink.get("indexes", []))
+    image = svg(board, marks=ink.get("marks", []), pth=ink.get("pth"), indexes=ink.get("indexes", []),
+                designators=ink.get("designators"))
     payload.update({"board.json": _json(board), "board.svg": image.encode("utf8"),
                     "constraints.json": _json(profile), "cam-check.json": _json(audit)})
     if native:

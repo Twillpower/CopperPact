@@ -305,7 +305,25 @@ def _silk_indexes(board, indexes, bands, y_note, *, winding=False):
     return paths, bounds, 22*len(labels)
 
 
-def svg(board, *, marks=(), pth=None, indexes=()):
+def _label_targets(parts, rows, w, h):
+    from .board_text import dimensions
+    if type(rows) is not list or not rows or len(rows) != len(parts):
+        raise ValueError("位号排位表不完整")
+    targets = {}
+    for part, row in zip(parts, rows):
+        if (type(row) is not list or len(row) != 8 or not all(type(i) is int for i in row[1:])
+                or row[:3] != [part["ref"], *part["at"]] or row[-1] != part["rotation"]
+                or row[0] in targets or not 42 < row[5] <= 100 or row[5] != rows[0][5] or row[6] != 7):
+            raise ValueError("位号排位与器件或字号不符")
+        ref, _, _, x, y, font, _, _ = row
+        a, b = dimensions(ref, font)
+        if min(x, y, w-x-a, h-y-b) < 200:
+            raise ValueError("位号预留区超出板边限制")
+        targets[ref] = x, y, a, b
+    return targets
+
+
+def svg(board, *, marks=(), pth=None, indexes=(), designators=None):
     """Use one physical coordinate system for both layers; text stays upright in screen space."""
     outlines = _validate(board)
     _, _, w, h = board["board"]
@@ -328,6 +346,17 @@ def svg(board, *, marks=(), pth=None, indexes=()):
     if indexes:
         index_paths, index_bounds, note_height = _silk_indexes(board, indexes, bands, 120+extra, winding=windows)
         extra += note_height
+    targets = {}
+    revision = [board, marks, pth, indexes]
+    if designators is not None:
+        targets = _label_targets(parts, designators, w, h)
+        revision.append(designators)
+        bands.extend([f'<rect x="56" y="{110+extra}" width="1168" height="44" rx="6" fill="#faebc7"/>',
+                      _label(72, 132+extra, 18, f"位号目标   {designators[0][5]} mil   ·   笔宽 7 mil",
+                             anchor="start", bold=True),
+                      _label(414, 132+extra, 17, "黄色虚框为预留区，字形仅示意。实导后逐组核对字高 ≥ 1.00 mm。",
+                             anchor="start")])
+        extra += 56
     index_boxes = [box for boxes in index_bounds.values() for box in boxes]
     index_boxes.extend(box for boxes in window_bounds.values() for box in boxes)
     top = 128 + extra
@@ -347,7 +376,7 @@ def svg(board, *, marks=(), pth=None, indexes=()):
         _label(56, 75, 16, "顶视图    ·    左下角为原点    ·    底层未镜像" +
                ("    ·    蓝色虚框及蓝色盘为底贴" if reverse else "") +
                ("    ·    位号仅供定位" if indexes else ""), anchor="start", color="#486666"),
-        _label(1224, 75, 16, ("修订摘要 " + digest([board, marks, pth, indexes])[:12] if windows
+        _label(1224, 75, 16, ("修订摘要 " + digest(revision)[:12] if windows or targets
                              else "离线预览    ·    待复核"), anchor="end", color="#486666"),
     ]
     # The dimensions, track widths, pad sizes and holes are all drawn in whole
@@ -435,6 +464,15 @@ def svg(board, *, marks=(), pth=None, indexes=()):
     rows.append("</g>")
     for part in parts:
         ref = part["ref"]
+        if targets:
+            x, y, span, rise = targets[ref]
+            px, py = left+x*scale, bottom-(y+rise)*scale
+            rows.append(f'<rect data-designator="target" x="{px}" y="{py}" width="{span*scale}" '
+                        f'height="{rise*scale}" fill="none" stroke="{_PAD}" stroke-width="1.5" '
+                        'stroke-dasharray="6 4"/>')
+            rows.append(_label(px+span*scale/2, py+rise*scale/2, rise*scale*.71, ref,
+                               color="#fff", bold=True))
+            continue
         length = sum(1.1 if east_asian_width(c) in "WF" else .78 for c in ref)
         x, y, font, rotate, inside = _position(
             part["box"], length, occupied[ref]+index_boxes, scale, board["board"], obstacles,
