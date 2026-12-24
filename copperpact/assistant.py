@@ -221,6 +221,7 @@ class Conversation:
     def state(self):
         config = self.profile
         view = self.view
+        operation = self.pending.get("kind") if isinstance(self.pending, dict) else None
         if view.get("study",{}).get("filter_revision"):
             # Older clients render a single-capacitor sweep for any dual study.
             # Show the current comparison via chat and omit historical runs.
@@ -229,6 +230,7 @@ class Conversation:
                     model_calls=self.remaining, eda=self.allow_eda, cached=bool(self.reports),
                     profile=config and {k: config[k] for k in ("name", "parameters", "connectors")},
                     foreground=self.foreground, integrated=self.integrated, awaiting_manual=self.hand is not None,
+                    manual_operation=operation if operation in ("manual_open", "manual_read") else None,
                     release_allowed=False, **view)
 
     def note(self, text):

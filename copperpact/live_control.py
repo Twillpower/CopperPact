@@ -17,9 +17,18 @@ class DrawingControl:
         self.changed = Condition()
         self.idle, self.grace = idle, grace
         self.task = None
+        self._events = []
+
+    def history(self):
+        """Completed edits from this invocation, retained after the panel closes."""
+        with self.changed:
+            return [event.copy() for event in self._events]
 
     @contextmanager
     def bind(self):
+        with self.changed:
+            if self.task is None:
+                self._events.clear()
         token = current.set(self)
         try:
             yield
@@ -31,11 +40,13 @@ class DrawingControl:
         with self.changed:
             if self.task is not None:
                 raise ValueError("已有前台任务")
+            if current.get() is not self:
+                self._events.clear()
             self.task = secrets.token_hex(16)
             self.seq = 0
             self.state = Controls()
             self.target = self.page = self.owner = self.command = ""
-            self.label = "正在打开原理图"
+            self.state.label = "正在打开原理图"
         try:
             yield self
         finally:
@@ -51,13 +62,15 @@ class DrawingControl:
     def __call__(self, index, total, label):
         with self.changed:
             state = self.state
-            self.label = label
-            state.ready(index,total)
+            event = state.ready(index, total, label)
+            if event:
+                self._events.append(event)
             self.seq += 1
             if state.pending == "run":
-                # Run only after a new poll from the window that pressed Continue.
+                # Run only after a new poll from the window that opted into continuous mode.
                 # Lost windows and sleeping clients leave the drawing paused.
-                if not self.changed.wait_for(lambda: bool(self.command),timeout=self.grace):
+                if not self.changed.wait_for(lambda: self.command or state.pending != "run",
+                                             timeout=self.grace):
                     state.pending = "pause"
                     self.seq += 1
             if not self.command:
@@ -74,7 +87,8 @@ class DrawingControl:
             allowed = {"pause","take"}
             if state.index:
                 allowed.add("undo")
-        return dict(task=self.task, seq=self.seq, target=self.target, page=self.page, label=self.label,
+        return dict(task=self.task, seq=self.seq, target=self.target, page=self.page, label=state.label,
+                    mode=state.mode, completed=state.completed,
                     index=state.index, total=state.total, busy=state.busy, pending=state.pending,
                     closing=state.closing, undoing=state.undoing, allowed=sorted(allowed))
 

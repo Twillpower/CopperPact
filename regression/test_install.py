@@ -86,6 +86,15 @@ assert files("copperpact").joinpath("board_native.js").is_file()
 chat = Conversation()
 chat.advance(dict(action='send', revision=chat.revision, model='local', text='UART 转 RS485'))
 assert chat.stage == 'input' and '速率' in chat.history[-1]['text']
+from copperpact.project_dialog import ProjectDialog
+project = ProjectDialog(Conversation(), 'projects')
+project.advance(dict(action='project_create', revision=project.state()['revision'], name='离线测试'))
+project.advance(dict(action='send', revision=project.state()['revision'], text='两输入或门', model='local'))
+workspace = project.state()['workspace']
+assert workspace['questions'] and workspace['current']['knowledge'][0]['text'] == '两输入或门'
+reopened = ProjectDialog(Conversation(), 'projects')
+assert reopened.state()['workspace']['current'] is None
+assert reopened.state()['workspace']['projects'][0]['id'] == workspace['current']['id']
 from copperpact.autodesign import propose_design
 from copperpact.chat_revision import movement
 from copperpact.gates import intent

@@ -18,6 +18,7 @@ from .study_progress import listener
 from .assistant import Conversation
 from .contract import canonical, decode
 from .live_control import DrawingControl
+from .project_dialog import ProjectDialog
 from .records import read_request
 
 PORT = 47631
@@ -83,9 +84,13 @@ class Engine:
             if self.busy or body.get("revision") != self.snapshot["revision"]:
                 raise ValueError("任务执行中或确认已过期，请刷新")
             action = body.get("action")
-            if not isinstance(action, str) or action not in (
-                    "send", "lookup", "create", "configure", "reset", "board", "export", "process"):
+            if not isinstance(action, str) or (action not in (
+                    "send", "lookup", "create", "configure", "reset", "board", "export", "process")
+                    and action not in getattr(self.chat, "actions", {})):
                 raise ValueError("未知操作")
+            workspace = self.snapshot.get("workspace")
+            if workspace and not workspace["current"] and action not in ProjectDialog.actions:
+                raise ValueError("请先选择或新建项目。如未看到项目入口，请升级铜契扩展。")
             self.busy = action
             self.started = monotonic()
             Thread(target=self._work, args=(body,), daemon=False).start()
@@ -212,7 +217,10 @@ class Handler(BaseHTTPRequestHandler):
             self._respond(400, dict(error=str(exc)[:250]))
 
 
-def server(chat, port=PORT):
+def server(chat, port=PORT, *, project_root=Path(".local/projects")):
+    # A host-supplied baseline or constraint file belongs to its dedicated session.
+    if chat.stage == "start" and not chat.profile and not chat.reports:
+        chat = ProjectDialog(chat, project_root)
     http = ThreadingHTTPServer((HOST, port), Handler)
     http.key = secrets.token_urlsafe(24)
     http.engine = Engine(chat)

@@ -2,8 +2,8 @@
   "name": "copperpact",
   "uuid": "d18579c41b404772b1dc8432f8f5e9f8",
   "displayName": "CopperPact 铜契",
-  "description": "对话生成与核验原理图，预览双层板自动布局布线，在独立副本导出原生光绘并复核制造工艺。",
-  "version": "0.14.0",
+  "description": "按项目管理设计文档和对话，在专业版图页逐步绘制和审核原理图，独立确认 PCB 布局布线与制造复核。",
+  "version": "0.15.0",
   "publisher": "CopperPact",
   "engines": {
     "eda": "^4.1.128"

@@ -9,7 +9,7 @@
 *{box-sizing:border-box}body{height:100dvh;padding:0;margin:0 auto;max-width:820px;background:var(--bg);color:var(--fg);font:14px/1.65 system-ui,"Microsoft YaHei",sans-serif;display:flex;flex-direction:column}
 button,input,textarea,select{font:inherit;color:inherit}button,select{border:0;background:transparent;border-radius:9px;padding:6px 11px;cursor:pointer}
 button:hover,select:hover{background:var(--soft)}button:disabled,select:disabled{opacity:.42;cursor:default}
-button.strong{background:var(--fg);color:var(--bg);font-weight:550;padding:8px 15px}
+button.strong{background:var(--accent);color:var(--bg);font-weight:550;padding:8px 15px}
 button.strong:hover{opacity:.86}button.outline{border:1px solid var(--line)}
 header,.row,nav{display:flex;align-items:center;gap:8px}.spacer{flex:1}header{padding:13px 16px;border-bottom:1px solid var(--line)}
 header b{font-size:15px;letter-spacing:-.4px}small,nav,.hint{font-size:12px;color:var(--muted)}h1,h2,p{margin:0}h1{font-size:22px;line-height:1.4;margin-bottom:10px}h2{font-size:15px;margin-bottom:6px}
@@ -45,25 +45,81 @@ dialog::backdrop{background:#0007}dialog img,dialog canvas{width:auto;max-width:
 #close{position:sticky;top:0;left:0;background:var(--fg);color:var(--bg)}
 #live{padding:12px 16px;background:var(--card);border-top:1px solid var(--line)}
 #live b{color:var(--accent)}#live progress{display:block;width:100%;height:6px;margin:10px 0;accent-color:var(--accent)}
-#liveLabel{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#liveButtons{gap:5px;margin-top:10px;justify-content:space-between}
-#liveButtons button{background:var(--bg);font-size:13px;flex:1 0 auto;padding:6px 4px;border-radius:7px}
-#liveButtons button:not(:disabled):hover{box-shadow:0 0 0 1px var(--accent)}
-#liveButtons button.primary:enabled{background:var(--accent);color:var(--bg);font-weight:600}
-#liveError{color:var(--warn);font-size:12px}#liveTarget{font:11px monospace;color:var(--muted)}
-body.compact>header,body.compact>nav,body.compact>footer,body.compact #welcome,body.compact #messages,body.compact #cards{display:none!important}
+#liveLabel,#completed{font-size:13px;overflow-wrap:anywhere}#completed{color:var(--muted)}
+#liveButtons,#confirmRun{gap:5px;margin-top:9px;font-size:13px;flex-wrap:wrap}
+#liveButtons button,#confirmRun button{background:var(--bg);padding:6px 9px;border-radius:7px}
+#live button:enabled:hover{box-shadow:0 0 0 1px var(--accent)}
+#live button.primary:enabled{background:var(--accent);color:var(--bg);font-weight:600}
+#liveError{color:var(--warn);font-size:12px}#liveTarget{font:11px monospace;color:var(--muted);max-width:48%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+body.compact>header,body.compact>nav,body.compact>footer,body.compact #chat{display:none!important}
 body.compact #pairing{margin:0}body.compact #pairing h1{font-size:15px}
 body.compact #pairing p{display:none}body.compact #pairing .row{margin:12px 0}
-body.compact #live{flex:1;border:0;padding-top:15px}
+body.compact #live{flex:1;border:0;padding:7px 12px;overflow:auto;font-size:13px;line-height:1.4}
+body.compact #live progress{margin:4px 0}
+body.compact #liveLabel,body.compact #completed{font-size:12px;max-height:2.8em;overflow:auto;scrollbar-width:thin}
+body.compact #live .row+small{display:block;margin-top:3px}
+body.compact #liveButtons,body.compact #confirmRun{margin-top:6px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+header{gap:4px;padding:9px 12px}header button{padding:6px 8px;font-size:13px;white-space:nowrap}
+header svg{flex:none;margin-right:4px}#status{margin-left:5px}
+#leave{font-weight:600;display:flex;gap:6px;min-width:0;align-items:center}
+#leave::after{content:"⌄";color:var(--muted)}#projectName{overflow:hidden;text-overflow:ellipsis}
+#docs[aria-pressed=true],button.selected{background:var(--card);color:var(--accent)}
+#projects,#continue{max-width:540px;margin:clamp(12px,5vh,70px) auto}
+#projects h2{margin-top:26px}#projects input,#library select,#library textarea,.answer{
+  background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:8px 10px;min-width:0;width:100%}
+#projects .row{margin:14px 0 8px}#projects button{white-space:nowrap}
+#projects>button{width:100%;text-align:left;padding:9px 12px}
+#recent button{position:relative;display:block;width:100%;text-align:left;border-bottom:1px solid var(--line);border-radius:0;padding:12px 24px 12px 6px;white-space:normal;overflow-wrap:anywhere}
+#recent button::after{content:"›";position:absolute;right:7px;top:50%;transform:translateY(-50%);color:var(--accent);font-size:19px}
+#recent small{display:block}
+#welcome{margin:clamp(14px,4vh,90px) auto 20px;max-width:510px}
+#welcome p+p{margin-top:12px}
+#library{max-width:680px;margin:auto}#library select{font-size:13px;margin:6px 0}
+#docBody{margin-top:14px;font-size:13px;line-height:1.7}
+#docBody p{margin:6px 0;white-space:pre-wrap}#docBody button{display:block;color:var(--accent);text-align:left;width:100%}
+#docBody h3{margin:12px 0 5px;font-size:13px;color:var(--accent)}#docBody h2{padding-top:10px;border-top:1px solid var(--line)}
+#library h2{margin-top:14px}#library code{display:block}
+#library .row{margin-top:8px}#library .row select{flex:1}#library button{font-size:13px}
+#knowledge{max-width:510px;margin:16px auto}#knowledge>summary{font-size:14px;font-weight:600}
+.entries{max-height:clamp(120px,25vh,360px);overflow:auto;scrollbar-width:thin;margin:9px 0}
+#knowledge .entries{max-height:clamp(150px,30vh,400px)}
+#knowledge .entry{padding:5px 2px}
+#welcome:has(+ #carry #knowledge){margin:6px auto 12px}
+#welcome:has(+ #carry #knowledge) #welcomeHint{display:none}
+.entry{display:flex;gap:8px;align-items:baseline;border-bottom:1px solid var(--line);padding:8px 2px;font-size:13px}
+.entry label{display:flex;align-items:baseline;gap:8px;cursor:pointer;flex:1}
+.entry input{accent-color:var(--accent);margin:0}.entry span{white-space:pre-wrap}
+.entry small{color:var(--accent);display:block}.entry button{white-space:nowrap;color:var(--accent);padding:3px 6px}
+#questions{border-top:2px solid var(--accent);margin-top:12px}
+#questions>.row{position:sticky;top:-1px;background:var(--bg);padding:7px 0;z-index:1}
+#questions>.row h2{flex:1;margin:0}#questions>.row button{font-size:13px;color:var(--accent);padding:4px 10px}
+#questions details{padding:7px 12px;background:var(--soft);border-radius:12px;margin:6px 0}
+#questions summary{color:var(--fg);font-size:13px}#questions small{display:block}
+.choices{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.choices button{font-size:13px;background:var(--bg);border:1px solid var(--line);text-align:left;overflow-wrap:anywhere}
+.choices button.selected{border-color:var(--accent);background:var(--card)}
+.answer{margin:8px 0 3px;font-size:13px;resize:vertical}
+.plan dl{grid-template-columns:minmax(45px,27%) 1fr}.plan dt{color:var(--accent);font-weight:600}
+.plan .steps{padding:11px;background:var(--card);border-radius:9px;margin:10px 0;font-size:13px}
+#notice:empty{padding:0}#legacy{display:block;padding:5px 14px;background:var(--soft)}
+#draftGuard{padding:10px 15px;background:var(--soft);font-size:13px;flex-wrap:wrap}
+#draftGuard p{flex:1 0 100%}#draftGuard button{padding:4px 8px}
+#text{max-height:24vh;overflow:auto}
+@media(max-width:480px){main{padding:12px 15px 18px}header{padding:8px}nav{padding:7px 14px 0;gap:4px}
+footer{padding:5px 12px 10px}.card{padding:12px}header button{padding:6px}#liveButtons button{padding:6px 7px}}
 </style>
 <header>
 <svg width="27" height="27" viewBox="0 0 32 32" aria-hidden="true">
 <rect width="32" height="32" rx="8" fill="#122332"/>
 <g fill="none" stroke="#ffab72" stroke-width="2.5" stroke-linejoin="round"><path d="M23 7H12L6 13V20L12 26H23"/><circle cx="23" cy="7" r="2"/><circle cx="23" cy="26" r="2"/><path d="M12 15L16 19L26 11" stroke="#68e0bd" stroke-linecap="round"/></g></svg>
-<b>CopperPact</b><small id="status">未连接</small><div class="spacer"></div>
-<button id="refresh" hidden>刷新</button><button id="reset" hidden>＋ 新对话</button>
+<b id="brand">CopperPact</b><small id="status">未连接</small>
+<button id="leave" aria-label="切换项目" title="切换项目" hidden><span id="projectName"></span></button>
+<div class="spacer"></div>
+<button id="docs" hidden>项目文档</button><button id="refresh" hidden>刷新</button><button id="reset" hidden>＋ 新对话</button>
 </header>
-<nav id="progress" hidden><span>需求</span><span>选型</span><span>审图</span><span>重开核验</span></nav>
+<small id="legacy" hidden>单会话模式 · 如需项目文档，请使用配套版本的项目引擎。</small>
+<nav id="progress" hidden><span>需求</span><span>选型</span><span>绘图审核</span><span>重开核验</span></nav>
 <main id="feed">
 <section id="pairing">
 <h1>连接本地设计助手</h1>
@@ -71,20 +127,66 @@ body.compact #live{flex:1;border:0;padding-top:15px}
 <div class="row"><input id="key" type="password" aria-label="本机配对码" autocomplete="off" placeholder="本机配对码"><button id="connect" class="strong">连接</button></div>
 <small>本机端口 47631 · 在 EDA 中请启用扩展的外部交互权限。</small>
 </section>
-<section id="welcome" hidden><h1>想设计什么电路？</h1>
-<p>描述接口、逻辑或电源需求。选择 Codex 可比较 LDO、Buck 和 Boost。双路电源可以用 TI 模型比较 LDO 直供和升压后供电。</p>
-<p class="hint" style="margin-top:14px">先查资料和检查接线，确认后生成独立图页。两路独立 LDO 可增删欠压保护、外部使能或状态指示灯。</p></section>
-<div id="messages"></div><section id="cards"></section>
+<section id="continue" hidden>
+<small>当前项目</small><h1 id="activeName"></h1>
+<div class="row"><button id="resume" class="strong">继续当前项目</button><button id="switch" class="outline">切换项目</button></div>
+</section>
+<section id="projects" hidden>
+<h1>选择设计项目</h1>
+<p>每个项目单独保存对话、设计依据和审图记录。</p>
+<form id="newProject" class="row">
+<input id="newName" autocomplete="off" aria-label="项目名称" required maxlength="100" placeholder="输入新项目名称">
+<button class="strong" type="submit">新建项目</button>
+</form>
+<button class="outline" id="importProject">＋ 关联本机 EDA 工程</button>
+<small>只读关联 .eprj3 索引，不导入图纸。绘图前会单独确认副本。</small>
+<h2>已有项目</h2><div id="recent"></div>
+</section>
+<section id="library" hidden>
+<h1>项目文档</h1><code id="folder"></code>
+<details id="notes"><summary>补充或更正项目知识</summary>
+<div class="row"><select id="kind" aria-label="记录类别">
+<option value="requirement">需求</option><option value="principle">设计原则</option>
+<option value="decision">选型与决定</option><option value="question">待确认问题</option>
+</select><button id="cancelEdit" hidden>取消更正</button></div>
+<textarea id="note" rows="3" maxlength="2000" aria-label="记录内容" placeholder="写下条件、结论或仍需确认的问题…"></textarea>
+<div class="row"><button id="saveNote" class="strong">记入项目</button><small id="noteStatus" role="status"></small></div>
+<div id="records" class="entries"></div>
+</details>
+<section id="artifacts"></section>
+<div id="priorDrawing" hidden><button id="attach" class="outline">导入本机核验版</button>
+<small>选择原核验目录中的 Circuit.eprj3。核对通过后，副本将归入本项目，并开启新对话。</small></div>
+<h2>文档目录</h2><select id="fileList" aria-label="文档目录"></select>
+<code id="docPath"></code><article id="docBody"></article>
+</section>
+<section id="chat" hidden>
+<section id="welcome" hidden><h1>从哪里开始？</h1>
+<p>告诉我电路要完成什么功能，以及已经确定的接口、电源或负载条件。</p>
+<p id="welcomeHint" class="hint"></p></section>
+<div id="carry"></div><div id="messages"></div>
+<section id="cards"></section><section id="questions" hidden></section>
+</section>
 </main>
 <section id="live" hidden aria-label="绘制控制">
 <div class="row"><b id="liveMode" role="status"></b><span id="liveCount"></span><div class="spacer"></div><span id="liveTarget"></span></div>
-<progress id="liveBar"></progress><div id="liveLabel"></div>
+<progress id="liveBar" aria-label="已完成步骤"></progress><div id="completed"></div><div id="liveLabel"></div>
 <div class="row" id="liveButtons">
-<button data-command="run" class="primary">继续</button><button data-command="pause">暂停</button>
-<button data-command="step">单步</button><button data-command="undo">撤销一步</button>
-<button data-command="take">人工接管</button><button data-command="finish" class="primary">保存核验</button>
-</div><div id="liveError" role="alert"></div>
+<button data-command="step" class="primary">审核通过，下一步</button>
+<button data-command="pause" class="primary">暂停</button>
+<button data-command="finish" class="primary">保存核验</button>
+<button data-command="undo">撤销一步</button><button data-command="run">连续绘制</button>
+<button data-command="take">人工接管</button>
+</div>
+<div class="row" id="confirmRun" hidden>
+<span>余下步骤不再逐步停下</span><div class="spacer"></div>
+<button id="cancelRun">取消</button><button id="acceptRun" class="primary">确认连续绘制</button>
+</div><small>暂停时请勿手改。需要调整需求可接管保留副本，再新建对话。</small>
+<div id="liveError" role="alert"></div>
 </section>
+<div id="draftGuard" class="row" hidden>
+<p>有尚未保存的草稿。继续会清空输入框、问题回答和未保存的笔记。</p>
+<button id="keepDraft">返回编辑</button><button class="outline" id="discard">放弃草稿并继续</button>
+</div>
 <div id="busy" role="status" hidden></div><div id="notice" role="alert"></div>
 <footer hidden id="editor"><div class="box">
 <textarea id="text" rows="2" aria-label="设计需求" maxlength="2000" placeholder="描述需求或补充条件…"></textarea>
@@ -124,27 +226,43 @@ if (compact) {
   $("pairing").querySelector("h1").textContent = "绘制控制 · 使用本次助手的配对码";
 }
 const liveButtons = [...$("liveButtons").querySelectorAll("button")];
-let watching = 0, generation = 0, latest, sending = false, client = "";
+let watching = 0, generation = 0, latest, confirming, sending = false, client = "";
 function stopWatching() {
   watching = 0;
-  latest = null;
+  latest = confirming = null;
   $("live").hidden = true;
 }
 function displayLive(v) {
   latest = v;
   $("live").hidden = false;
   const n = v.index || 0, count = v.total || 0;
+  const continuous = v.mode === "continuous" || v.pending === "run";
   $("liveMode").textContent = !v.task ? "等待绘制任务" :
     v.closing ? "正在结束绘制" : v.pending === "take" ? "本步后接管" :
     v.undoing ? "恢复保存点" : v.pending === "undo" ? "本步后撤销" :
-    !count ? "打开图页" : v.pending === "run" ? "连续绘制" :
-    v.busy ? "本步后暂停" : n === count ? "等待核验" : "已暂停";
+    !count ? "打开图页" : continuous ? "连续绘制" :
+    v.busy ? "本步后暂停" : n === count ? "等待保存核验" : n ? "请审核图页" : "准备分步绘制";
   $("liveCount").textContent = count ? n+" / "+count : "";
-  $("liveTarget").textContent = v.target || "";
+  $("liveTarget").title = $("liveTarget").textContent = v.target || "";
   $("liveBar").max = count || 1;
   $("liveBar").value = n;
-  $("liveLabel").textContent = v.label || "请回到设计助手确认预览或查看结果";
-  for (const button of liveButtons) button.disabled = sending || !v.allowed?.includes(button.dataset.command);
+  $("completed").hidden = !v.completed;
+  $("completed").title = $("completed").textContent = (v.completed?.startsWith("已撤销") ? "" : "已完成 · ") + (v.completed || "");
+  const prefix = !count || v.undoing || v.closing || n === count ? "" : v.busy ? "正在绘制 · " : "下一步 · ";
+  $("liveLabel").title = $("liveLabel").textContent = v.label ? prefix+v.label : "请回到设计助手查看绘图计划或核验结果";
+  // Approval for continuous drawing expires at the next checkpoint, even if
+  // another window advanced the same page while this prompt was open.
+  if (confirming && (confirming.task !== v.task || confirming.seq !== v.seq || !v.allowed?.includes("run"))) confirming = null;
+  $("confirmRun").hidden = !confirming;
+  $("liveButtons").hidden = !!confirming || !v.task;
+  for (const button of liveButtons) {
+    const cmd = button.dataset.command;
+    button.disabled = sending || !v.allowed?.includes(cmd);
+    button.hidden = cmd === "step" ? continuous || n === count :
+      cmd === "run" ? continuous || n === count : cmd === "finish" ? !count || n !== count :
+      cmd === "pause" && !continuous;
+    if (cmd === "step") button.textContent = n ? "审核通过，下一步" : "绘制第一步";
+  }
 }
 async function liveRequest(payload) {
   let page = "";
@@ -181,14 +299,20 @@ async function watch() {
     await new Promise(resolve => setTimeout(resolve,480));
   }
 }
-for (const button of liveButtons) button.onclick = async () => {
-  if (sending || !latest?.task || !watching) return;
+async function issue(command) {
+  if (sending || !latest?.task || !watching || !latest.allowed?.includes(command)) return;
   const {task,seq} = latest, epoch = watching;
+  if (command === "run" && (confirming?.task !== task || confirming?.seq !== seq)) {
+    confirming = {task,seq};
+    displayLive(latest);
+    return;
+  }
+  confirming = null;
   sending = true;
   displayLive(latest);
   $("liveError").textContent = "";
   try {
-    const v = await liveRequest({task,seq,command:button.dataset.command});
+    const v = await liveRequest({task,seq,command});
     if (epoch === watching) latest = v;
   } catch (err) {
     $("liveError").textContent = err.message;
@@ -196,6 +320,12 @@ for (const button of liveButtons) button.onclick = async () => {
     sending = false;
     if (epoch === watching) displayLive(latest);
   }
+}
+for (const button of liveButtons) button.onclick = () => issue(button.dataset.command);
+$("acceptRun").onclick = () => confirming && issue("run");
+$("cancelRun").onclick = () => {
+  confirming = null;
+  if (latest) displayLive(latest);
 };
 function el(parent, tag, text, cls) {
   const child = document.createElement(tag);
@@ -226,40 +356,30 @@ function expand(source) {
     $("zoom").showModal();
   };
 }
-function plot(parent, preview) {
-  const canvas = el(parent, "canvas");
-  const frames = preview.frames.map(f => f.box);
-  const x0 = Math.min(...frames.map(b => b[0])) - 12, y0 = Math.max(...frames.map(b => b[1])) + 12;
-  const w = Math.max(...frames.map(b => b[0]+b[2])) - x0 + 12;
-  const h = y0 - Math.min(...frames.map(b => b[1]-b[3])) + 12;
-  canvas.width = w*2; canvas.height = h*2;
-  const ctx = canvas.getContext("2d");
-  ctx.scale(2,2); ctx.fillStyle="#fafbf8"; ctx.fillRect(0,0,w,h); ctx.translate(-x0,y0);
-  ctx.font="11px sans-serif"; ctx.lineWidth=1.3;
-  for (const f of preview.frames) {
-    const [x,y,width,height] = f.box;
-    ctx.strokeStyle="#9dadac"; ctx.strokeRect(x,-y,width,height);
-    ctx.fillStyle="#536b6a"; ctx.fillText(f.title,x+10,-y+17);
+function schematicPlan(parent,p) {
+  const proof = el(parent,"div",null,"card plan");
+  el(proof,"h2","原理图绘制清单");
+  const nets = new Map();
+  for (const part of p.parts) {
+    part.pins.forEach((pin,i) => {
+      if (pin == null) return;
+      if (!nets.has(pin)) nets.set(pin,[]);
+      nets.get(pin).push(part.ref+"."+(i+1));
+    });
   }
-  ctx.strokeStyle="#22796b";
-  for (const row of preview.routes) {
-    for (const line of [row.line, ...(row.branches || [])]) {
-      ctx.beginPath();
-      ctx.moveTo(line[0],-line[1]);
-      for (let i=2; i<line.length; i+=2) ctx.lineTo(line[i],-line[i+1]);
-      ctx.stroke();
-    }
+  el(proof,"p",p.parts.length+" 个器件 · "+nets.size+" 个网络 · "+p.pin_count+" 个引脚");
+  const parts = details(proof,"器件与料号");
+  parts.open = p.parts.length <= 8;
+  facts(parts,p.parts.map(part => [part.ref,[part.name,part.code].filter(Boolean).join(" · ")]));
+  const wires = details(proof,"网络与端点");
+  facts(wires,[...nets].map(([net,pins]) => [net,pins.join("  /  ")]));
+  const table = details(proof,"逐脚核对与依据");
+  el(table,"small",p.source);
+  for (const part of p.parts) {
+    el(table,"p",part.ref+" · "+part.name+" · "+part.code);
+    el(table,"code",part.pins.map((pin,i) => (i+1)+"  "+part.roles[i]+"  →  "+(pin ?? "NC")).join("\n"));
   }
-  for (const part of preview.parts) {
-    const [l,b,r,t] = part.box;
-    ctx.strokeStyle="#a05328"; ctx.strokeRect(l,-t,r-l,t-b);
-    for (const [x,y] of part.contacts) {
-      ctx.beginPath(); ctx.moveTo(x,-y);
-      ctx.lineTo(Math.max(l,Math.min(r,x)),-Math.max(b,Math.min(t,y))); ctx.stroke();
-    }
-    ctx.fillStyle="#183a40"; ctx.fillText(part.ref,l,-t-5);
-  }
-  expand(canvas);
+  return proof;
 }
 function actionButton(parent, text, action, approval) {
   const button = el(parent, "button", text, "strong");
@@ -687,16 +807,7 @@ function review(s) {
   }
   const p = s.preview;
   if (!p) return;
-  const proof = el(parent,"div",null,"card");
-  el(proof,"h2","原理图预览 · "+p.parts.length+" 件 / "+p.pin_count+" 脚");
-  el(proof,"small","布局和走线示意，点图放大。引脚与网络请展开核对。");
-  plot(proof,p);
-  const table = details(proof,"查看逐脚连接及依据");
-  el(table,"small",p.source);
-  for (const part of p.parts) {
-    el(table,"p",part.ref+" · "+part.name+" · "+part.code);
-    el(table,"code",part.pins.map((pin,i) => (i+1)+"  "+part.roles[i]+"  →  "+(pin ?? "NC")).join("\n"));
-  }
+  const proof = schematicPlan(parent,p);
   if (s.stage === "conflict") {
     el(proof,"h2","改接涉及手调导线 · "+s.conflict.join("、"));
     el(proof,"p",s.edit);
@@ -708,11 +819,24 @@ function review(s) {
   }
   if (s.stage === "preview") {
     if (s.edit) el(proof,"p",s.edit);
-    el(proof,"small","本次确认 "+s.approval.slice(0,12)+" · 新建独立工程，保存、关闭后重开核验。");
-    if (s.integrated) el(proof,"p","前台初始暂停。可用此处的控制条，或在新图页打开「铜契 → 绘制控制」输入本机配对码。");
-    else if (s.foreground) el(proof,"p","在立创前台打开，初始暂停。请用置顶控制条单步、继续、撤销或接管。最后点「保存核验」。");
-    if (s.eda) actionButton(proof,s.edit ? "确认在副本上修改" : "确认并新建 EDA 副本","create",s.approval);
-    else el(proof,"p","只读预览 · 未启用工程写入");
+    if (!s.eda) el(proof,"p","仅供核对 · 未启用工程写入");
+    else {
+      const live = s.foreground || s.integrated;
+      const manual = s.manual_operation;
+      const target = manual === "manual_open" ? "打开手工副本" : manual === "manual_read" ? "重开核对手改" :
+        s.edit ? "修改独立副本" : "新建独立 EDA 工程";
+      el(proof,"small",target+" · 本次确认 "+s.approval.slice(0,12));
+      if (manual) actionButton(proof,"确认"+target,"create",s.approval);
+      else if (live) {
+        el(proof,"p","打开图页后先暂停。每步绘制后请在 EDA 审核，再继续或撤销。全部完成后点「保存核验」。","steps");
+        el(proof,"small",s.integrated ? "可在这里操作，或在新图页打开「铜契 → 绘制控制」并输入配对码。" :
+          "请使用立创前台的置顶控制条。");
+        actionButton(proof,"在 EDA 分步绘制","create",s.approval);
+      } else {
+        el(proof,"p","后台模式会一次完成写入、保存和重开核验，无法逐步审核。","steps");
+        actionButton(proof,"确认后台"+target,"create",s.approval);
+      }
+    }
   }
   if (s.output) {
     const report = el(parent,"div",null,"card result");
@@ -739,17 +863,272 @@ function review(s) {
     }
   }
 }
+const kinds = {requirement:"需求",principle:"设计原则",decision:"选型与决定",question:"待确认问题"};
+let replacing = null, chatScroll = 0, docScroll = 0, questionKey = "", answers = [];
+function chooseProject(projects) {
+  const list = $("recent");
+  list.replaceChildren();
+  if (!projects.length) el(list,"p","暂无项目。在上方新建，或关联已有工程。","hint");
+  for (const p of projects) {
+    const item = el(list,"button");
+    el(item,"b",p.name);
+    el(item,"small",(p.source || "本机项目")+" · "+p.id.slice(-6));
+    item.onclick = () => run({action:"project_open",id:p.id});
+  }
+}
+function changeContext(action) {
+  if (!$("text").value.trim() && !$("note").value.trim() && !answers.some(input => input.value.trim())) {
+    return run(action);
+  }
+  $("draftGuard").hidden = false;
+  $("discard").onclick = () => run(action);
+  $("keepDraft").focus();
+}
+function pane(library) {
+  $("docs").setAttribute("aria-pressed",String(library));
+  $("docs").textContent = library ? "返回对话" : "项目文档";
+  $("library").hidden = !library;
+  $("chat").hidden = $("progress").hidden = library;
+  $("editor").hidden = library || ["failed","complete"].includes(state.stage);
+}
+function editNote(entry) {
+  if (entry && $("note").value.trim()) {
+    $("noteStatus").textContent = "请先保存或清空正在编辑的笔记。";
+    $("note").focus();
+    return;
+  }
+  replacing = entry?.id || null;
+  $("kind").value = entry?.kind || "requirement";
+  $("note").value = entry?.text || "";
+  $("cancelEdit").hidden = !replacing;
+  $("saveNote").textContent = replacing ? "保存更正" : "记入项目";
+  $("noteStatus").textContent = replacing ? "保留原记录，后续沿用更正版本。" : "只存本机，不发送给模型。";
+  if (entry) $("note").focus();
+}
+function documentBody(file,files) {
+  const body = $("docBody");
+  body.replaceChildren();
+  // Recognize only generated headings and links to known project documents.
+  // Render all other text literally, never loading Markdown images or HTML.
+  for (const line of (file?.content || "").split("\n")) {
+    if (!line) continue;
+    const link = line.match(/^(?:- )?\[.*\]\((?:\.\.\/)?([^()]+)\)$/);
+    const page = link && files.find(f => f.path === link[1]);
+    if (page) {
+      el(body,"button",page.title+"  ›").onclick = () => {
+        $("fileList").value = page.path;
+        $("fileList").onchange();
+        $("feed").scrollTop = $("fileList").offsetTop - $("feed").offsetTop;
+      };
+      continue;
+    }
+    const heading = line.match(/^(#{1,3}) (.+)/);
+    const tag = heading ? heading[1].length < 3 ? "h2" : "h3" : "p";
+    let text = heading ? heading[2] : line;
+    if (/^\*\*(用户|助手)\*\*$/.test(text)) text = text.slice(2,-2);
+    el(body,tag,text.replace(/\\(_|[^\w\s])/g,"$1"));
+  }
+}
+function library(project) {
+  $("priorDrawing").hidden = !state.eda;
+  $("folder").textContent = project.folder;
+  const list = $("fileList"), records = $("records"), files = project.documents;
+  const prior = list.value;
+  list.replaceChildren();
+  for (const file of files) el(list,"option",file.title).value = file.path;
+  list.value = files.find(f => f.path === prior)?.path || files[0]?.path || "";
+  list.onchange = () => {
+    const file = files.find(f => f.path === list.value);
+    $("docPath").textContent = file?.path || "";
+    documentBody(file,files);
+  };
+  list.onchange();
+  records.replaceChildren();
+  for (const item of project.knowledge) {
+    const row = el(records,"div",null,"entry");
+    const text = el(row,"div",null,"spacer");
+    el(text,"small",kinds[item.kind]);
+    el(text,"span",item.text);
+    el(row,"button","更正").onclick = () => editNote(item);
+  }
+  const outputs = $("artifacts");
+  outputs.replaceChildren();
+  if (project.artifacts?.length) {
+    el(outputs,"h2","项目图稿");
+    for (const file of project.artifacts) {
+      const row = el(outputs,"div",null,"entry");
+      el(row,"span",file.name,"spacer");
+      if (file.can_resume) el(row,"button","续接核验版").onclick = () =>
+        changeContext({action:"project_resume",id:file.id});
+      else el(row,"small","仅记录");
+    }
+  }
+}
+function resizeDraft() {
+  const field = $("text");
+  field.style.height = "auto";
+  if (field.value) field.style.height = field.scrollHeight+"px";
+}
+function draft(lines) {
+  const field = $("text");
+  const value = [field.value.trimEnd(),...lines].filter(Boolean).join("\n");
+  if (!lines.length || value.length > field.maxLength) {
+    $("notice").textContent = lines.length ? "草稿超过 "+field.maxLength+" 字。请减少选择或分次填写。" : "请先选择或填写内容。";
+    return false;
+  }
+  field.value = value;
+  resizeDraft();
+  field.focus();
+  field.scrollTop = field.scrollHeight;
+  $("notice").textContent = "";
+  return true;
+}
+function carry(project,open) {
+  const panel = $("carry");
+  panel.replaceChildren();
+  if (!project?.knowledge.length || ["failed","complete"].includes(state.stage)) return;
+  const box = details(panel,"沿用项目知识 · "+project.knowledge.length);
+  box.id = "knowledge";
+  box.open = open;
+  el(box,"small","勾选需要的记录，填入后可修改。只有发送时才会参与本次对话。");
+  const list = el(box,"div",null,"entries");
+  const items = project.knowledge.map(item => {
+    const row = el(list,"div",null,"entry");
+    const label = el(row,"label");
+    const input = el(label,"input");
+    input.type = "checkbox";
+    const content = el(label,"div");
+    el(content,"small",kinds[item.kind]);
+    el(content,"span",item.text);
+    return {input,item};
+  });
+  el(box,"button","填入输入框","outline").onclick = () => {
+    const selected = items.filter(x => x.input.checked);
+    if (draft(selected.map(x => x.item.text))) {
+      for (const {input} of selected) input.checked = false;
+      box.open = false;
+    }
+  };
+}
+function questions(prompts) {
+  const signature = JSON.stringify(prompts);
+  if (questionKey === signature) return;
+  questionKey = signature;
+  const panel = $("questions");
+  panel.replaceChildren();
+  panel.hidden = !prompts.length;
+  answers = [];
+  if (panel.hidden) return;
+  const heading = el(panel,"div",null,"row");
+  el(heading,"h2","需要补充的条件");
+  const fill = el(heading,"button","填入输入框","outline");
+  el(panel,"small","可点选、自填或跳过。答案填入后可以修改，检查后再发送。");
+  for (const [i,q] of prompts.entries()) {
+    const box = details(panel,(i+1)+" · "+q.text);
+    box.open = i === 0;
+    const choices = el(box,"div",null,"choices");
+    if (q.template) el(box,"small","只填数字时按此格式整理 · "+q.template);
+    const field = el(box,"textarea",null,"answer");
+    field.setAttribute("aria-label",q.text);
+    field.placeholder = "在这里输入你的回答";
+    field.rows = 1;
+    field.maxLength = 2000;
+    answers.push(field);
+    for (const value of q.options || []) {
+      const b = el(choices,"button",value,"outline");
+      b.onclick = () => {
+        field.value = value;
+        field.oninput();
+      };
+    }
+    field.oninput = () => {
+      for (const b of choices.children) {
+        const selected = b.textContent === field.value;
+        b.classList.toggle("selected",selected);
+        b.setAttribute("aria-pressed",String(selected));
+      }
+      box.firstElementChild.textContent = (field.value.trim() ? "✓ " : "")+(i+1)+" · "+q.text;
+    };
+  }
+  fill.onclick = () => {
+    const lines = answers.map((field,i) => {
+      const text = field.value.trim(), template = prompts[i].template;
+      return template?.includes("{值}") && /^\d+(?:\.\d+)?$/.test(text) ? template.replace("{值}",text) : text;
+    }).filter(Boolean);
+    if (draft(lines)) {
+      for (const field of answers) {
+        field.value = "";
+        field.oninput();
+      }
+    }
+  };
+}
 function privacy() {
   $("privacy").textContent = $("mode").value === "codex"
     ? (state.output || state.edit ? "仅发送本次改图指令" : "发送本次对话全部原话")+"，可能消耗额度 · 剩余 "+state.model_calls+" 次"
     : "本地规则 · 不调用模型 · Shift + Enter 换行";
 }
-function render(s) {
+function clearContext() {
+  $("text").value = $("newName").value = $("file").value = "";
+  $("mode").value = "local";
+  $("notes").open = false;
+  $("projectName").textContent = $("activeName").textContent = "";
+  $("leave").title = "切换项目";
+  $("fileList").onchange = $("discard").onclick = null;
+  $("docPath").textContent = $("folder").textContent = "";
+  for (const id of ["messages","carry","cards","questions","fileList","docBody","records","artifacts","recent","picture"]) {
+    $(id).replaceChildren();
+  }
+  chatScroll = docScroll = 0;
+  answers = [];
+  questionKey = "";
+  editNote(null);
+}
+function render(s,{action,returning=false}={}) {
+  const w = s.workspace, project = w?.current;
+  const changed = state?.workspace?.current?.id !== project?.id ||
+    state?.workspace?.thread !== w?.thread || state?.project !== s.project;
+  const keepDocs = !changed && !$("library").hidden;
+  const position = $("feed").scrollTop;
+  const refresh = state && !changed && state.revision === s.revision && !action;
+  if (changed) clearContext();
+  state = s;
   $("pairing").hidden = true;
-  $("reset").hidden = $("refresh").hidden = $("progress").hidden = false;
-  $("status").textContent = "已连接 · "+s.project.slice(-6);
-  $("welcome").hidden = s.history.length > 0;
-  $("editor").hidden = ["failed","complete"].includes(s.stage);
+  const choose = w && !project, resume = returning && project;
+  $("projects").hidden = !choose;
+  $("continue").hidden = !resume;
+  $("legacy").hidden = !!w;
+  $("refresh").hidden = !!resume;
+  $("brand").hidden = $("status").hidden = !!project && !resume;
+  $("reset").hidden = !!choose || !!resume;
+  $("docs").hidden = $("leave").hidden = !project || !!resume;
+  $("status").textContent = w ? "已连接" : "已连接 · "+s.project.slice(-6);
+  $("notice").textContent = s.error || "";
+  if (choose || resume) {
+    $("editor").hidden = $("progress").hidden = $("chat").hidden = $("library").hidden = true;
+    if (choose) chooseProject(w.projects);
+    else $("activeName").textContent = project.name;
+    $("feed").scrollTop = refresh ? position : 0;
+    return;
+  }
+  if (project) {
+    $("projectName").textContent = project.name;
+    $("leave").title = project.name+" · 切换项目";
+    library(project);
+    if (action === "project_note" && !s.error) {
+      editNote(null);
+      $("noteStatus").textContent = "已保存至项目文档。";
+    }
+  }
+  pane(keepDocs);
+  if (action === "send" && !s.error) $("text").value = "";
+  resizeDraft();
+  const start = s.stage === "start" && !s.history.length;
+  $("welcome").hidden = !start;
+  $("welcomeHint").textContent = project ? (project.source ? "已关联 "+project.source+" 的工程索引。新绘图使用独立副本。" :
+    "需求和决定会存入本机项目文档。写图前请先核对器件与接线。") :
+    "写图前请先核对器件与接线。";
+  carry(project,start);
   $("profile").hidden = s.stage === "verified" || !!s.edit || s.kind === "power";
   $("text").placeholder = s.spec?.modular && (s.output || s.edit) ? "增删欠压保护、外部使能或状态指示灯…" :
     s.kind === "power" && (s.output || s.edit) ? "输入新的输出电压，保留其他条件…" :
@@ -762,28 +1141,50 @@ function render(s) {
   const steps = {start:1,input:1,blocked:1,plan:2,conflict:3,preview:3,failed:3,complete:4,verified:4};
   [...$("progress").children].forEach((node,i) => node.classList.toggle("done",i<(s.manual ? 3 : steps[s.stage])));
   $("messages").replaceChildren();
+  const prompts = w?.questions || [];
   for (const msg of s.history) {
+    let text = msg.text;
+    if (msg === s.history.at(-1) && msg.role === "assistant" && prompts.length) {
+      text = text.split("\n").filter(line => !prompts.some(q => q.text === line || q.source === line)).join("\n");
+      if (!text.trim()) continue;
+    }
     const row = el($("messages"), "div", null, msg.role);
     if (msg.role === "user") el(row, "small", msg.provider ? "Codex · "+msg.provider.model : "本地规则");
-    row.append(document.createTextNode(msg.text));
+    row.append(document.createTextNode(text));
   }
   review(s);
-  $("notice").textContent = s.error || "";
-  $("feed").scrollTop = $("feed").scrollHeight;
+  if (s.manual && project) el($("cards"),"p","已接管。选择「＋ 新对话」，勾选项目知识后可调整需求。","hint");
+  questions(prompts);
+  const feed = $("feed");
+  if (keepDocs || refresh) feed.scrollTop = position;
+  else if (start) feed.scrollTop = 0;
+  else if (prompts.length) feed.scrollTop = $("questions").offsetTop - feed.offsetTop;
+  else if (s.stage === "verified" && s.output && !s.board) {
+    const report = $("cards").querySelector(".result");
+    if (report) feed.scrollTop = report.offsetTop - feed.offsetTop;
+  } else feed.scrollTop = feed.scrollHeight;
 }
 async function run(action) {
   if (locked) return;
   locked = true;
+  let returning = !$("pairing").hidden;
+  $("draftGuard").hidden = true;
   $("notice").textContent = "";
-  const controls = [...document.querySelectorAll("button:not([data-command]),textarea,select")];
+  const controls = [...document.querySelectorAll("button,input,textarea,select")].filter(b => !b.disabled && !b.closest("#live"));
   controls.forEach(b => b.disabled = true);
   const messages = {send:"正在分析需求",configure:"正在检查输入",lookup:"正在核对符号与连接",create:"正在创建副本并重开核验",reset:"正在新建对话"};
+  Object.assign(messages,{
+    project_create:"正在建立项目目录",project_open:"正在打开项目",project_import:"请在本机窗口中选择工程文件",
+    project_leave:"正在返回项目列表",project_note:"正在保存笔记",project_resume:"正在核对图稿与原始记录",
+    project_attach:"请在本机窗口中选择已核验工程，正在等候核对"
+  });
   messages.board = "正在核对焊盘、自动布局布线并检查连通";
   messages.export = "正在核对板级确认和制造文件，请勿重复操作";
   messages.process = "正在只读核对本次评审包、原生光绘和装配数据";
   if (state?.spec?.topology || state?.spec?.modular) messages.lookup = "正在查库、核对手册并运行 ngspice 筛查";
   if (state?.foreground) messages.create = "请查看立创画布和铜契控制条，完成后选择保存核验或人工接管";
   if (state?.integrated) messages.create = "请在此处或图页的「铜契 → 绘制控制」操作";
+  if (state?.manual_operation) messages.create = "正在核对手工副本";
   try {
     if (action) {
       $("busy").hidden = false;
@@ -793,14 +1194,15 @@ async function run(action) {
     while (true) {
       const result = await api("state");
       if (!result.busy) {
-        state = result;
-        if (action?.action === "send" && !state.error) $("text").value="";
-        if (action?.action === "reset") { $("text").value=""; $("mode").value="local"; }
-        render(state);
+        stopWatching();
+        $("busy").hidden = true;
+        render(result,{action:action?.action,returning});
         break;
       }
+      returning = false;
+      $("pairing").hidden = true;
       $("busy").hidden = false;
-      $("busy").textContent = messages[result.busy];
+      $("busy").textContent = messages[result.busy] || "正在处理项目操作";
       if (result.progress) {
         const {label,done,total,seconds} = result.progress;
         $("busy").textContent = label+" · "+Math.floor(seconds/60)+" 分 "+seconds%60+" 秒";
@@ -812,18 +1214,18 @@ async function run(action) {
           $("busy").append(" "+done+" / "+total+" 已结束");
         }
       }
-      if (result.busy === "create" && result.integrated && !watching) watch();
+      if (result.busy === "create" && result.integrated && !result.manual_operation && !watching) {
+        $("editor").hidden = true;
+        watch();
+      }
       await new Promise(resolve => setTimeout(resolve,650));
     }
   } catch (err) {
     $("notice").textContent = err.message;
-    if (state) {
-      $("status").textContent = "请重新连接";
-      $("pairing").hidden = false;
-      $("editor").hidden = true;
-      $("cards").replaceChildren();
-      $("feed").scrollTop = 0;
-    }
+    $("status").textContent = "请重新连接";
+    $("brand").hidden = $("status").hidden = $("pairing").hidden = false;
+    for (const id of ["legacy","projects","continue","editor","chat","library","progress","docs","leave","reset"]) $(id).hidden = true;
+    $("feed").scrollTop = 0;
   } finally {
     controls.forEach(b => b.disabled = false);
     stopWatching();
@@ -831,6 +1233,34 @@ async function run(action) {
     locked = false;
   }
 }
+$("newProject").onsubmit = e => {
+  e.preventDefault();
+  const name = $("newName").value.trim();
+  if (name) run({action:"project_create",name});
+  else $("newName").focus();
+};
+$("importProject").onclick = () => run({action:"project_import"});
+$("attach").onclick = () => changeContext({action:"project_attach"});
+$("resume").onclick = () => render(state,{action:"continue"});
+$("switch").onclick = $("leave").onclick = () => changeContext({action:"project_leave"});
+$("keepDraft").onclick = () => $("draftGuard").hidden = true;
+$("docs").onclick = () => {
+  const open = $("library").hidden;
+  if (open) chatScroll = $("feed").scrollTop;
+  else docScroll = $("feed").scrollTop;
+  pane(open);
+  $("feed").scrollTop = open ? docScroll : chatScroll;
+  if (!open) resizeDraft();
+};
+$("cancelEdit").onclick = () => editNote(null);
+$("saveNote").onclick = () => {
+  const text = $("note").value.trim();
+  if (!text) return $("note").focus();
+  const action = {action:"project_note",kind:$("kind").value,text};
+  if (replacing) action.replaces = replacing;
+  return run(action);
+};
+$("text").oninput = resizeDraft;
 $("mode").onchange = privacy;
 $("profile").onclick = () => $("file").click();
 $("file").onchange = async () => {
@@ -860,7 +1290,7 @@ $("text").onkeydown = e => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {e.preventDefault(); $("send").click();}
 };
 $("refresh").onclick = () => run();
-$("reset").onclick = () => run({action:"reset"});
+$("reset").onclick = () => changeContext({action:"reset"});
 $("close").onclick = () => $("zoom").close();
 </script>
 </html>
