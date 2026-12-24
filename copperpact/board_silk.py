@@ -7,7 +7,7 @@ import re
 from zipfile import BadZipFile, ZipFile
 from zlib import error as ZlibError
 
-from .board_layers import _aperture, _check, _round_macro
+from .board_layers import _aperture, _check, _mask_rectangle, _round_macro
 
 
 _NAMES = {"GTO": "TopSilkscreenLayer", "GBO": "BottomSilkscreenLayer",
@@ -78,7 +78,8 @@ def _parse(raw, ext):
     active = point = polygon = None
     macro = drawing = pending = False
     polygon_work = 0
-    for line, row in enumerate(rows[1:-1], 2):
+    records = enumerate(rows[1:-1], 2)
+    for line, row in records:
         if not row or re.fullmatch(r"G04 (?!Layer:)[^*\r]*\*", row):
             continue
         if header:
@@ -99,6 +100,12 @@ def _parse(raw, ext):
         if select:
             _check(select[1] in tools and not pending and polygon is None, "光圈选择错误")
             active, point = tools[select[1]], None
+            continue
+        if row == "G36*" and ext in ("GTS", "GBS"):
+            _check(not pending and polygon is None, "阻焊区域起点无效")
+            pos, (shape, w, h, corner) = _mask_rectangle(records)
+            drawings.windows.append((tuple(map(float, pos)), shape, float(w), float(h), float(corner), line))
+            point = None
             continue
         if row == "G36*":
             _check(silk and polygon is None and not pending, "不支持的区域起点")

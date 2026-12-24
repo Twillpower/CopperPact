@@ -44,6 +44,27 @@ def _aperture(shape, numbers, macro):
     return ({"C": "circle", "R": "rect", "O": "oval"}[shape], values[0], values[-1], Decimal(0))
 
 
+def _mask_rectangle(records):
+    """Read one dark, straight, single-contour G36 region, up to and including G37."""
+    # A region has no stroke radius. Check the raw ticks before deriving the
+    # centre, which can lie halfway between two 4.5 coordinates.
+    vertices = []
+    for action in "21111":
+        _, row = next(records, (None, ""))
+        m = re.fullmatch(r"G01X(-?\d{1,9})Y(-?\d{1,9})D0([12])\*", row)
+        _check(m and m[3] == action, "阻焊区域须为单次定位和四条直线")
+        vertices.append((int(m[1]), int(m[2])))
+    _check(next(records, (None, ""))[1] == "G37*" and vertices[0] == vertices[-1],
+           "阻焊区域未闭合或存在其他轮廓")
+    xs, ys = (sorted(set(axis)) for axis in zip(*vertices))
+    _check(len(xs) == len(ys) == 2 and len(set(vertices)) == 4 and
+           all((x == u) != (y == v) for (x, y), (u, v) in zip(vertices, vertices[1:])),
+           "阻焊区域不是正交矩形")
+    center = tuple(Decimal(sum(axis))/200 for axis in (xs, ys))
+    w, h = (Decimal(b-a)/100 for a, b in (xs, ys))
+    return center, ("rect", w, h, Decimal(0))
+
+
 def _parse(raw, layer, *, precise=False):
     rows = raw.decode("ascii").strip().splitlines()
     _check(rows and rows[0] == "G04 Layer: " + _NAMES[layer] + "*" and rows[-1] == "M02*",
@@ -52,8 +73,9 @@ def _parse(raw, layer, *, precise=False):
     header = ["%FSLAX45Y45*%", "%MOMM*%"]
     active = point = None
     macro = drawing = pending = False
-    for row in rows[:-1]:
-        if not row or re.fullmatch(r"G04 [^*]*\*", row):
+    records = enumerate(rows[1:-1], 2)
+    for _, row in records:
+        if not row or re.fullmatch(r"G04 (?!Layer:)[^*]*\*", row):
             continue
         if header:
             _check(row == header.pop(0), "仅支持公制 4.5 绝对坐标")
@@ -67,6 +89,15 @@ def _parse(raw, layer, *, precise=False):
                 m = re.fullmatch(r"%ADD([1-9]\d{1,4})(C|R|O|RoundRect),([^*]+)\*%", row)
                 _check(m and m[1] not in tools, "光圈定义不支持或重复")
                 tools[m[1]] = _aperture(m[2], m[3], macro)
+            continue
+        if row == "G36*":
+            _check(layer in ("GTS", "GBS") and not pending, "仅阻焊层可使用独立矩形区域")
+            pos, tool = _mask_rectangle(records)
+            if not precise:
+                pos = tuple(map(round, pos))
+            _check(pos not in flashes, "重复阻焊窗")
+            flashes[pos] = tool
+            point = None
             continue
         m = re.fullmatch(r"G54D(\d+)\*", row)
         if m:
