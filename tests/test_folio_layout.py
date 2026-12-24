@@ -113,6 +113,38 @@ class FolioLayoutTests(unittest.TestCase):
             p.update(x=i*10,y=-20,length=20,side="bottom")
         self.assertGreater(_cell(job,"T1")["anchor"][1]-12,20)
 
+    def test_caption_clears_both_body_orientations_without_mirroring_pins(self):
+        from copperpact.folio_layout import _cell
+        job = prepare(*_pairs([("CLK","REF"), ("REF","CLK")]))
+        geo = job["library"]["C47"]["geometry"]
+        for pin in geo["pins"]:
+            pin["y"] = 10
+        for low, high in ((-23.5, 12), (-12, 23.5), (-91, 12), (-15, 15)):
+            with self.subTest(low=low, high=high):
+                geo["bodyBBox"].update(minY=low, maxY=high)
+                before = deepcopy(geo)
+                cell = _cell(job, "T1")
+                value_y = cell["anchor"][1] - 12
+                self.assertGreaterEqual(value_y, max(high, -low) + 4)
+                self.assertGreaterEqual(cell["bounds"][3], cell["anchor"][1] + 9)
+                self.assertEqual(sorted((p["x"], p["y"]) for p in cell["pins"]),
+                                 [(-20, 10), (20, 10)])
+                self.assertEqual(geo, before)
+
+    def test_caption_uses_existing_space_before_enlarging_cell(self):
+        from copperpact.folio_layout import _cell
+        job = prepare(*_pairs([("S","R"), ("S","R")]))
+        geo = job["library"]["C47"]["geometry"]
+        normal = _cell(job, "T1")
+        geo["bodyBBox"]["minY"] = -15
+        shifted = _cell(job, "T1")
+        self.assertGreater(shifted["anchor"][1], normal["anchor"][1])
+        self.assertEqual(shifted["bounds"][3], normal["bounds"][3])
+        self.assertEqual(shifted["pins"], normal["pins"])
+        geo["bodyBBox"]["minY"] = -600
+        with self.assertRaisesRegex(ValueError, "超过页面高度"):
+            layout(job)
+
     def setUp(self):
         project = self.enterContext(patch.object(host, "Project"))
         self.addCleanup(project.assert_not_called)

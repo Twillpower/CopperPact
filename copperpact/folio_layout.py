@@ -66,9 +66,14 @@ def _cell(job, unit):
     # Reserve a separate strip for rendered designator and dynamic value.
     anchor = _grid(max(left, min(box["minX"], right-width)))
     right = max(right, anchor+width)
+    # The body box can use screen Y while the native symbol uses Y up.
+    # Keep pin tips as measured. The value sits 12 below the designator,
+    # with 4 units above either body top. Use spare headroom before reflow.
+    caption_y = max(_grid(top)+19, _grid(-box["minY"])+12+4)
+    ceiling = max(_grid(top)+35, caption_y+9)
     return dict(unit=unit, ref=ref, code=code, native=native, pins=pins,
-                bounds=[-_grid(-left),-_grid(-bottom),_grid(right),_grid(top)+35],
-                anchor=[anchor, _grid(top)+19])
+                bounds=[-_grid(-left),-_grid(-bottom),_grid(right),ceiling],
+                anchor=[anchor, caption_y])
 
 
 def _place(cell, x, y):
