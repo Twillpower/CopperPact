@@ -110,7 +110,7 @@ class Project:
                 and Path(row.get("path") or "").resolve() == self.path, "会话归属不符")
 
     @contextmanager
-    def opened(self, *, visible=False):
+    def opened(self, *, visible=False, settle=False):
         require(type(visible) is bool and self.sid is None and not self.handoff, "不可复用已交接或活动会话")
         self.visible = visible
         previous = self.sessions()
@@ -120,6 +120,10 @@ class Project:
         self.sid = sid
         try:
             self.guard()
+            if settle:
+                # Existing multi-page folders already have sheet files when the editor starts.
+                # Avoid issuing the first CLI probe while the renderer is still booting.
+                time.sleep(15)
             # 空索引首次打开时客户端自行创建默认板和图页。过早 invoke 可能挂起。
             for _ in range(90):
                 if any(self.path.parent.glob("sch/*/*.esch2")):

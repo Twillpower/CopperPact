@@ -1,4 +1,4 @@
-"""Read closed projects with an explicit page count. Clone single-sheet originals only."""
+"""Read closed projects with an explicit page count. Default to one sheet."""
 from hashlib import sha256
 from pathlib import Path
 import re
@@ -60,7 +60,7 @@ def clone(folder, expected):
     return restore(data, expected)
 
 
-def restore(data, expected):
+def restore(data, expected, *, pages=1):
     """Reopen a snapshot taken by files_of in a fresh directory only."""
     require(digest({k:sha256(v).hexdigest() for k,v in data.items()}) == expected, "工程已变化")
     project = Project(drawing=True)
@@ -70,5 +70,5 @@ def restore(data, expected):
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("xb") as f:
             f.write(raw)
-    require(fingerprint(project.folder) == expected, "副本校验失败")
+    require(fingerprint(project.folder, pages=pages) == expected, "副本校验失败")
     return project

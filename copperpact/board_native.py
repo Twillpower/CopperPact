@@ -284,7 +284,7 @@ def _outline(path, board):
             "原生板框不符")
 
 
-def _designators(board, items, attributes, readback, legacy, ink=None):
+def _designators(board, items, attributes, readback, legacy, ink=None, *, folio=False):
     """Compare the saved ATTRs, host readings and the approved label plan."""
     actual = [(uid, row) for uid, row in attributes.items() if row["key"] == "Designator"]
     require(actual and all(row["origin"] == "LEFT_BOTTOM" for _, row in actual), "位号缺失或锚点不符")
@@ -298,8 +298,13 @@ def _designators(board, items, attributes, readback, legacy, ink=None):
             require(_rotation(p) == 0, "早期位号记录只能对应零度器件")
             planned[items[ref]["id"]] = (ref, (l+r)//2-330*len(ref), t+250, 30, 5)
     else:
+        if folio:
+            from .board_labels import placement
+            points = placement(board, items)
+        else:
+            points = _placement(board, items, ink)
         planned = {uid: (ref, sx, sy, font, width)
-                   for uid, ref, _, _, sx, sy, font, width, _ in _placement(board, items, ink)}
+                   for uid, ref, _, _, sx, sy, font, width, _ in points}
 
     def collect(rows):
         owners = {}
@@ -347,13 +352,19 @@ def _unconnected_pads(board, source, items, readback, indexed):
 
 
 def _archive(raw, pcb, board, source, items, readback, outline, *, geometry=None, legacy=False,
-             ink=None, mark_ids=None):
+             ink=None, mark_ids=None, folio=None):
     """Check persisted copper independently of API rounding of via diameters."""
-    _pads(raw, board, source, items, geometry=geometry)
+    if folio is None:
+        _pads(raw, board, source, items, geometry=geometry)
+    else:
+        from .folio_board import _embedded_pads
+        _embedded_pads(raw, folio, items)
     indexed = defaultdict(dict)
     permitted = {"COMPONENT", "CANVAS", "NET", "PAD_NET", "META", "LAYER_PHYS", "ACTIVE_LAYER",
                  "SILK_OPTS", "POLY", "PRIMITIVE", "LAYER", "RULE_TEMPLATE", "RULE", "PREFERENCE",
                  "PANELIZE", "D3_ATTRIBUTE", "ATTR", "LINE", "VIA"}
+    if folio is not None:
+        permitted.add("PAD")
     docs = []
     # The editor retires the unnamed placeholder and its selector on import.
     # A named net, a live selector or a partial pair cannot use this exception.
@@ -382,6 +393,11 @@ def _archive(raw, pcb, board, source, items, readback, outline, *, geometry=None
             require(k in permitted and data and pid not in indexed[k], "板内出现未核验对象 " + k)
             indexed[k][pid] = data
     require(not retired or retired == blank, "空网及其规则删除记录不成对")
+    if folio is not None:
+        from .folio_board import _bindings
+        readback, embedded = _bindings(folio, board, readback)
+        for uid, data in embedded.items():
+            require(indexed["PAD_NET"].pop(uid, None) == data, "封装孔存档归网不符")
     if live or any(q["net"] is None for q in board["pads"]):
         require(live and not retired, "未连接脚缺少独立的默认空网")
         _unconnected_pads(board, source, items, readback, indexed)
@@ -398,7 +414,10 @@ def _archive(raw, pcb, board, source, items, readback, outline, *, geometry=None
                 and _matches_angle(actual["angle"], _rotation(part))
                 and actual["attrs"]["Unique ID"] == items[part["ref"]]["uid"] and
                 [_um(actual["x"]), _um(actual["y"])] == part["at"], "原生存档器件变化 " + part["ref"])
-    _designators(board, items, indexed["ATTR"], readback, legacy, ink)
+    if folio is not None:
+        from .folio_board import _mounting
+        _mounting(board, indexed["PAD"], readback)
+    _designators(board, items, indexed["ATTR"], readback, legacy, ink, folio=folio is not None)
     layers = {p["layerId"] for p in indexed["LAYER"].values() if p["use"]}
     require({1, 2, 11} <= layers and not (layers & set(range(15, 47))), "非双面 PCB")
     require(outline in indexed["POLY"] and len(readback["border"]) == 1
@@ -585,9 +604,9 @@ def check_gerber(data, board):
     return data
 
 
-def _unchanged(folder, expected, snapshot, target):
-    require(fingerprint(folder) == expected, "原件发生变化")
-    now = files_of(target)
+def _unchanged(folder, expected, snapshot, target, *, pages=1):
+    require(fingerprint(folder, pages=pages) == expected, "原件发生变化")
+    now = files_of(target, pages=pages)
     require(now.keys() == snapshot.keys() and all(
         now[name] == value for name, value in snapshot.items() if not name.endswith((".epcb2", ".eprj3"))),
         "原理图或其他文件被改动")

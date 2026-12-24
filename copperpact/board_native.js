@@ -5,6 +5,70 @@ const P = eda.pcb_PrimitivePolyline, L = eda.pcb_PrimitiveLine, V = eda.pcb_Prim
 function check(v, reason) { if (!v) throw Error(reason); }
 const id = v => v.getState_PrimitiveId();
 const mil = um => um / 25.4;
+const folio = a.pages !== undefined;
+
+function matchSource(boards) {
+  if (boards.length !== 1 || !a.pcb || boards[0].pcb?.uuid !== a.pcb) return false;
+  const sch = boards[0].schematic, pages = sch?.page?.map(p=>p.uuid);
+  if (!folio) return !!a.page && pages?.length === 1 && pages[0] === a.page;
+  return !a.page && !!a.schematic && sch?.uuid === a.schematic &&
+    Array.isArray(a.pages) && a.pages.length > 1 && a.pages.length === pages?.length &&
+    new Set(pages).size === pages.length && new Set(a.pages).size === pages.length &&
+    a.pages.every(p=>typeof p === "string" && p && pages.includes(p));
+}
+
+async function independentPads() {
+  // 4.1.128 projects footprint lands into getAll() using component ID + local pad ID.
+  // Match exact identities; no layer or net filter can safely distinguish a mechanical hole.
+  const owned = new Set();
+  for (const c of await C.getAll()) {
+    for (const p of c.getState_Pads()) owned.add(id(c) + p.primitiveId);
+  }
+  return (await eda.pcb_PrimitivePad.getAll()).filter(p => !owned.has(id(p)));
+}
+
+async function viasByOwner() {
+  const embedded = [], routed = [], owners = new Map();
+  for (const c of await C.getAll()) {
+    for (const p of c.getState_Pads()) {
+      if (p.padNumber === p.primitiveId) owners.set(id(c)+p.primitiveId,p.net);
+    }
+  }
+  for (const v of await V.getAll()) {
+    const row = [id(v),v.getState_Net(),v.getState_X(),v.getState_Y(),
+                 v.getState_Diameter(),v.getState_HoleDiameter()];
+    if (owners.has(row[0])) {
+      check(owners.get(row[0]) === row[1], "embedded via net");
+      embedded.push(row);
+    } else routed.push(row);
+  }
+  return {embedded,routed};
+}
+
+async function drillings() {
+  const holes = [], holeDetails = [];
+  for (const p of await independentPads()) {
+    const hole = p.getState_Hole(), pad = p.getState_Pad();
+    holes.push([id(p),p.getState_X(),p.getState_Y(),hole?.[1]]);
+    holeDetails.push([id(p),p.getState_PadNumber(),p.getState_Layer(),p.getState_Net(),
+                      p.getState_Metallization(),pad,hole,p.getState_PrimitiveLock()]);
+  }
+  return {holes,holeDetails};
+}
+
+async function lands() {
+  const result = [];
+  for (const c of await C.getAll()) {
+    for (const pin of await c.getAllPins()) {
+      const shape = pin.getState_Pad();
+      result.push([c.getState_Designator(),pin.getState_PadNumber(),pin.getState_Net(),
+        pin.getState_X(),pin.getState_Y(),pin.getState_Rotation(),pin.getState_Layer(),
+        shape,pin.getState_Hole(),pin.getState_HoleRotation(),
+        pin.getState_Metallization(),pin.getState_ParentComponentPrimitiveId(),id(pin)]);
+    }
+  }
+  return result;
+}
 
 async function components() {
   const file = await eda.pcb_ManufactureData.getNetlistFile("board.enet","JLCEDA");
@@ -23,8 +87,10 @@ async function components() {
 }
 
 async function emptyCopper() {
+  if (folio) check(!(await independentPads()).length, "existing independent pads");
+  const count = folio ? (await viasByOwner()).routed.length : (await V.getAll()).length;
   check(!(await P.getAll(undefined,11)).length && !(await L.getAll()).length &&
-        !(await V.getAll()).length && !(await eda.pcb_PrimitiveRegion.getAll()).length,
+        !count && !(await eda.pcb_PrimitiveRegion.getAll()).length,
         "existing board geometry");
 }
 
@@ -73,11 +139,13 @@ async function run() {
         "unexpected mark readback");
   check(await eda.dmt_Project.waitForReady(undefined,40000), "project not ready");
   const boards = await eda.dmt_Board.getAllBoardsInfo();
-  check(boards.length === 1 && boards[0].pcb?.uuid === a.pcb &&
-        boards[0].schematic.page.length === 1 && boards[0].schematic.page[0].uuid === a.page,
-        "board identity");
+  check(matchSource(boards), "board identity");
   const editor = eda.dmt_EditorControl, tab = await editor.openDocument(a.pcb);
   check(tab && await editor.waitForDocumentReady(tab) && await editor.activateDocument(tab), "open PCB");
+  if (folio && a.op === "persist") {
+    check(await D.save(), "candidate save");
+    return {saved:true};
+  }
   if (a.op === "import") {
     check(!(await C.getAll()).length, "existing components");
     await emptyCopper();
@@ -87,6 +155,11 @@ async function run() {
   }
   if (a.op === "place") {
     await emptyCopper();
+    if (folio) {
+      check(Array.isArray(a.holes) && a.holes.every(([name,x,y,d]) =>
+        typeof name === "string" && name && [x,y,d].every(Number.isSafeInteger) && d>0 &&
+        Math.min(x,y,a.board[2]-x,a.board[3]-y)>d/2), "mounting geometry");
+    }
     const items = await C.getAll();
     const byId = new Map(items.map(c => [id(c),c]));
     const labels = (await A.getAll()).filter(v => v.getState_Key() === "Designator");
@@ -118,6 +191,15 @@ async function run() {
             "label " + ref);
     }
     const result = {outline:id(outline)};
+    if (folio) {
+      result.holes = [];
+      for (const [name,x,y,d] of a.holes) {
+        const item = await eda.pcb_PrimitivePad.create(12,name,mil(x),mil(y),0,
+          ["ELLIPSE",mil(d),mil(d)],"",["ROUND",mil(d)],0,0,0,false,0);
+        check(item, "mounting hole " + name);
+        result.holes.push(id(item));
+      }
+    }
     if (strokes.length) {
       result.marks = [];
       for (const [polygon,width] of strokes) {
@@ -130,6 +212,11 @@ async function run() {
     }
     check(await D.save(),"placement save");
     return result;
+  }
+  if (folio && a.op === "inspect") {
+    const {embedded,routed} = await viasByOwner();
+    check(!routed.length && !(await L.getAll()).length, "unexpected copper");
+    return {...await components(),...await drillings(),lands:await lands(),embedded};
   }
   if (a.op === "lines" || a.op === "vias") {
     const ids = [];
@@ -179,10 +266,12 @@ async function run() {
     }
     const lines = (await L.getAll()).map(l => [id(l),l.getState_Net(),l.getState_Layer(),
       l.getState_LineWidth(),l.getState_StartX(),l.getState_StartY(),l.getState_EndX(),l.getState_EndY()]);
-    const vias = (await V.getAll()).map(v => [id(v),v.getState_Net(),v.getState_X(),v.getState_Y(),
+    const viaRows = folio ? await viasByOwner() : null;
+    const vias = folio ? viaRows.routed : (await V.getAll()).map(v => [id(v),v.getState_Net(),v.getState_X(),v.getState_Y(),
       v.getState_Diameter(),v.getState_HoleDiameter()]);
-    const ratlines = (await D.getRatlines()).total;
+    const rats = await D.getRatlines(), ratlines = rats.total;
     const drc = await eda.pcb_Drc.checkDetailed({includeGroups:true});
+    if (folio) Object.assign(extra,await drillings(),{rats,embedded:viaRows.embedded,lands:await lands()});
     return {...await components(),labels,border,lines,vias,ratlines,drc,...extra};
   }
   if (a.op === "gerber") {
