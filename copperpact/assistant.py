@@ -354,18 +354,27 @@ class Conversation:
             layout = result.pop("board")
             marks = result.get("footprint_silk", {}).get("marks", [])
             pth = result.get("footprint_silk", {}).get("pth")
-            self.view["board"] = dict(result, image=svg(layout, marks=marks, pth=pth), rules=profile["rules"],
+            indexes = result.get("footprint_silk", {}).get("indexes", [])
+            self.view["board"] = dict(result, image=svg(layout, marks=marks, pth=pth, indexes=indexes),
+                                      rules=profile["rules"],
                                       placements=[[p["ref"], *p["at"], p.get("side","Top"), p["rotation"]]
                                                   for p in layout["parts"]],
                                       nets=len({p["net"] for p in layout["pads"] if p["net"]}),
                                       lines=len(layout["lines"]), vias=len(layout["vias"]))
             self.board_request = profile, native, result["approval"]
             notice = "已规划双层板。"
+            if indexes:
+                notice += "外框扩展并将原分隔线改为外侧三角标识，需核对方向和安装空间。" + "、".join(
+                    f'{i["ref"]}.{i["pin"]}' for i in indexes) + "。"
             if pth:
                 pins = "、".join(f'{c["ref"]}.{c["pin"]}' for c in pth["changes"])
                 least = min(c["remaining"] for c in pth["changes"])
                 notice += (f"通孔修订预览 · {pins}，详见大图。按输入公差预算，最小剩余单边孔环 {least} µm。"
                            "引脚最大外形、实际套准和铜损待核实，未验证量产装配。")
+                if pth.get("masks"):
+                    notice += (f'另有 {len(pth["masks"])} 个顶贴焊盘只修改阻焊外扩，铜盘和锡膏不动。')
+                if pth.get("masks") or any(c.get("shape") == "rect" for c in pth["changes"]):
+                    notice += "矩形窗导出可能出现圆角，仍须与原参考严格比对，差异将阻止验收。"
             review = result.get("routing_review", {})
             for pair in review.get("pairs", []):
                 notice += (" / ".join(pair["nets"]) + f' 顶层平行段 {pair["parallel"]} µm，'

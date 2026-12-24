@@ -44,12 +44,18 @@ def _check_silk(native, profile, board, project, gerber):
     from .board_marks import plan_marks, verify_objects
     from .footprint_patch import check_embedded
     sheet = _document(project, ".esch2")
+    ensure(plan and plan["settings"] == profile["silk"], "原生丝印约束不符")
+    if "indexes" in profile["silk"]:
+        from .board_index import projected
+        ensure(plan["indexes"] == projected(board, plan["changes"], profile["silk"]["indexes"]),
+               "首脚标识修订记录不符")
+    else:
+        ensure("indexes" not in plan, "存在未批准的首脚标识修订")
     if "pth" in profile:
         from .board_pth import check_archive
         ensure(digest(profile["rules"]) == digest(board["rules"]), "通孔修订工艺规则不符")
         check_archive(profile["pth"], native["source_sha256"], board, plan, sheet)
-    ensure(plan and plan["settings"] == profile["silk"] and
-           sha256(sheet).hexdigest() == plan["after_sha256"] and
+    ensure(sha256(sheet).hexdigest() == plan["after_sha256"] and
            digest(native["measured_silk"]) == digest(check_ink(board, gerber, plan)), "原生丝印记录不符")
     pcb = _document(project, ".epcb2")
     check_embedded(sheet, pcb, {"parts": plan["bindings"]})
@@ -68,7 +74,7 @@ def _check_silk(native, profile, board, project, gerber):
 def _bundle(folder, board, profile, identity, cam, audit, native):
     payload = {"cam/"+name: raw for name, raw in cam.items()}
     ink = (native or {}).get("footprint_silk", {})
-    image = svg(board, marks=ink.get("marks", []), pth=ink.get("pth"))
+    image = svg(board, marks=ink.get("marks", []), pth=ink.get("pth"), indexes=ink.get("indexes", []))
     payload.update({"board.json": _json(board), "board.svg": image.encode("utf8"),
                     "constraints.json": _json(profile), "cam-check.json": _json(audit)})
     if native:

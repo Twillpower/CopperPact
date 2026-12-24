@@ -664,6 +664,13 @@ def _derived(snapshot, board, source, settings, approved=None, *, keepouts=(), r
     name, = [k for k in snapshot if k.endswith(".esch2")]
     if "clarity" in settings and "marks" not in settings:
         raise ValueError("引脚辨识距离须同时指定标识")
+    if "indexes" in settings:
+        from .board_index import requests
+        square = {(c["ref"], c["pin"]) for c in (revision or {}).get("changes", [])
+                  if c.get("shape") == "rect"}
+        ensure_index = requests(board, settings["indexes"])
+        require(all((ref, row["pin"]) in square for ref, row in ensure_index.items()),
+                "首脚分隔线修订须绑定同次方盘修订")
     footprint = {k:v for k,v in settings.items() if k not in ("marks", "clarity")}
     data, plan = prepare(snapshot[name], board, source, footprint)
     if revision is not None:
@@ -696,9 +703,10 @@ def check_ink(board, data, plan):
     if "pth" in plan:
         from .board_layers import verify_layers
         changed = {(p["ref"], p["pin"]) for p in plan["pth"]["changes"]}
+        changed.update((p["ref"], p["pin"]) for p in plan["pth"].get("masks", []))
         differences = verify_layers(board, data)["mask_differences"]
         require(not any((r["ref"], r["pin"]) in changed for r in differences),
-                "修订通孔的实际双面阻焊开窗不符")
+                "修订焊盘的实际阻焊开窗尺寸或形状不符")
     silk = inspect_silk(board, data)
     require(silk["complete"] and silk["status"] != "blocked" and
             (silk["min_width_um"] or 0) >= limits["silk_line"] and

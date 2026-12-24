@@ -53,3 +53,127 @@ class ThroughHolePreview(unittest.TestCase):
                 svg(self.board, pth=dict(changes=[dict(self.changes[0], **change), self.changes[1]]))
         with self.assertRaisesRegex(ValueError, "清单为空"):
             svg(self.board, pth=dict(changes=[]))
+
+    def test_same_size_square_and_round_keep_both_profiles_on_one_band(self):
+        self.board["pads"][0]["shape"] = self.changes[0]["shape"] = "rect"
+        self.changes[1]["shape"] = "circle"
+        doc = ElementTree.fromstring(svg(self.board, pth=dict(changes=self.changes)))
+        band, = doc.findall('{*}g[@data-pth]')
+        self.assertEqual(band.find('{*}rect').get("height"), "90")
+        labels = {node.text for node in band.findall('{*}text')}
+        self.assertTrue({"方盘 S8.L", "圆盘 S8.R", "盘宽 2.000", "双面窗宽 2.080"} <= labels)
+        self.assertNotIn("铜盘 Ø2.000", labels)
+        # Same land width in both shapes, with circular holes for each lead.
+        self.assertEqual([float(r.get("width")) for r in band.findall('{*}rect')[1:]], [27.2, 34])
+        self.assertEqual([float(c.get("r")) for c in band.findall('{*}circle')],
+                         [6.8, 13.6, 6.8, 8.5, 17, 8.5])
+        for pin, y in (("A", 1100), ("B", 5500)):
+            self.board["pads"].append(dict(self.board["pads"][1], pin=pin, at=[8000, y]))
+            self.changes.append(dict(self.changes[1], pin=pin))
+        doc = ElementTree.fromstring(svg(self.board, pth=dict(changes=self.changes)))
+        band, = doc.findall('{*}g[@data-pth]')
+        self.assertEqual(band.find('{*}rect').get("height"), "90")
+        self.assertIn("圆盘 S8（R、A、B）", list(band.itertext()))
+        for shape in ("circle", "oval", None):
+            self.changes[0]["shape"] = shape
+            with self.subTest(shape=shape), self.assertRaisesRegex(ValueError, "焊盘不符"):
+                svg(self.board, pth=dict(changes=self.changes))
+
+    def test_square_only_has_two_round_drills_and_no_round_lands(self):
+        for pad, change in zip(self.board["pads"], self.changes):
+            pad["shape"] = change["shape"] = "rect"
+        doc = ElementTree.fromstring(svg(self.board, pth=dict(changes=self.changes)))
+        band, = doc.findall('{*}g[@data-pth]')
+        self.assertIn("方盘 S8.L  S8.R", list(band.itertext()))
+        self.assertEqual([float(r.get("width")) for r in band.findall('{*}rect')[1:]], [48, 60])
+        self.assertEqual([float(c.get("r")) for c in band.findall('{*}circle')], [12, 15])
+        self.board["pads"][1].pop("shape")
+        with self.assertRaisesRegex(ValueError, "焊盘不符"):
+            svg(self.board, pth=dict(changes=self.changes))
+
+    def _top_masks(self):
+        self.board["parts"].append(dict(ref="D4", assembly="smd", mpn="test", code="A4",
+                                        footprint="flat", rotation=0, at=[1200, 3000],
+                                        box=[400, 1800, 2000, 4200]))
+        self.board["pads"].extend(dict(ref="D4", pin=pin, net=None, at=[1200, y],
+                                       size=[500, 750], drill=0)
+                                  for pin, y in (("8", 2400), ("9", 3600)))
+        return [dict(ref="D4", pin=pin, expansion=40) for pin in ("8", "9")]
+
+    def test_top_mask_note_and_rejections(self):
+        masks = self._top_masks()
+        plain = ElementTree.fromstring(svg(self.board, pth=dict(changes=self.changes)))
+        doc = ElementTree.fromstring(svg(self.board, pth=dict(changes=self.changes, masks=masks)))
+        self.assertEqual(int(doc.get("height"))-int(plain.get("height")), 22)
+        note, = doc.findall('{*}g[@data-mask]')
+        text = " ".join(t.text for t in note.findall('{*}text'))
+        for token in ("D4（8、9）", "单边外扩 40 µm", "圆角待实测", "不得制造"):
+            self.assertIn(token, text)
+        for bad in (None, [{}], [masks[0]]*2, [dict(ref="S8", pin="L", expansion=40)],
+                    [dict(masks[0], pin="missing")], [dict(masks[0], expansion=41)],
+                    [dict(masks[0], expansion=40.0)]):
+            with self.subTest(masks=bad), self.assertRaisesRegex(ValueError, "贴片阻焊"):
+                svg(self.board, pth=dict(changes=self.changes, masks=bad))
+        self.board["pads"][-1]["shape"] = "oval"
+        with self.assertRaisesRegex(ValueError, "顶层矩形"):
+            svg(self.board, pth=dict(changes=self.changes, masks=masks))
+        self.board["pads"][-1]["shape"] = "rect"
+        self.board["parts"][-1]["side"] = "Bottom"
+        with self.assertRaisesRegex(ValueError, "顶层矩形"):
+            svg(self.board, pth=dict(changes=self.changes, masks=masks))
+
+    def test_index_above_body_and_labels_with_multiple_cards_and_mask(self):
+        self.board["pads"][0]["shape"] = self.changes[0]["shape"] = "rect"
+        self.changes[1]["minimum"] = 325
+        pth = dict(changes=self.changes, masks=self._top_masks())
+        plain = svg(self.board, pth=pth)
+        self.assertEqual(plain, svg(self.board, pth=pth, indexes=[]))
+        self.assertNotIn("外侧三角标识", plain)
+        corners = [(2600, 1600), (9400, 1600), (9400, 5000), (2600, 5000)]
+        tip = [(3550.5, 860), (4449.5, 860), (4000, 1220.25)]
+        lines = [[140.5, *a, *b] for loop in (corners, tip)
+                 for a, b in zip(loop, loop[1:]+loop[:1])]
+        index = dict(ref="S8", pin="L", strokes=lines)
+        doc = ElementTree.fromstring(svg(self.board, pth=pth, indexes=[index]))
+        self.assertEqual(int(doc.get("height"))-int(ElementTree.fromstring(plain).get("height")), 22)
+        overlay, = [g for g in doc.findall('{*}g') if g.find('{*}g[@data-index]') is not None]
+        self.assertEqual(overlay.get("transform"), doc.find('{*}g').get("transform"))
+        self.assertGreater(list(doc).index(overlay), list(doc).index(doc.find("{*}text[.='S8']")))
+        ink = overlay.find('{*}g')
+        self.assertEqual(ink.get("stroke"), "#fff")
+        self.assertEqual(ink.get("stroke-linecap"), "round")
+        self.assertIsNone(ink.get("stroke-dasharray"))
+        self.assertEqual([(p.get("stroke-width"), p.get("d")) for p in ink.findall('{*}path')],
+                         [(str(w), f"M{x} {y} L{u} {v}") for w, x, y, u, v in lines])
+        first, second = doc.findall('{*}g[@data-pth]')
+        self.assertEqual(first.get("transform"), "translate(0 110)")
+        self.assertEqual(second.get("transform"), "translate(0 214)")
+        mask = doc.find('{*}g[@data-mask]/{*}text')
+        label, = [t for t in doc.findall('{*}text') if "外侧三角标识" in t.text]
+        self.assertIn("方盘 S8.L 的分隔线改为", label.text)
+        self.assertIn(" 328.00000)", mask.get("transform"))
+        self.assertIn(" 350.00000)", label.get("transform"))
+
+    def test_label_clears_overhanging_outline_and_does_not_obscure_pad(self):
+        self.board["pads"][0]["shape"] = "rect"
+        # The ink overhangs the nominal body on all sides. There is room above it.
+        points = [(2300, 1300), (9700, 1300), (9700, 5300), (2300, 5300)]
+        lines = [[200, *a, *b] for a, b in zip(points, points[1:]+points[:1])]
+        index = dict(ref="S8", pin="L", strokes=lines)
+        doc = ElementTree.fromstring(svg(self.board, indexes=[index]))
+        label = doc.find("{*}text[.='S8']")
+        y = float(label.get("transform").split()[1].rstrip(")"))
+        self.assertLess(y+13, 150+(6600-5400)*1072/12000)
+        self.assertIn("位号仅供定位", "".join(doc.itertext()))
+
+    def test_index_rejects_invalid_targets_and_strokes(self):
+        self.board["pads"][0]["shape"] = "rect"
+        index = dict(ref="S8", pin="L", strokes=[[125, 3200, 900, 4000, 1000]])
+        bad = [[index, index], [dict(index, pin="R")], [dict(index, ref="other")]]
+        for stroke in ([], [[120, 4000, 500, 4100]], [[125, float("nan"), 500, 4100, 500]],
+                       [[0, 4000, 500, 4100, 500]], [[125, 4000, 500, 4000, 500]],
+                       [[125, 4000, 500, 4100, 6570]], [['1" opacity="0', 4200, 500, 4300, 500]]):
+            bad.append([dict(index, strokes=stroke)])
+        for indexes in bad:
+            with self.subTest(indexes=indexes), self.assertRaisesRegex(ValueError, "丝印标记"):
+                svg(self.board, indexes=indexes)

@@ -19,14 +19,19 @@ def _text(value):
     return escape(value)
 
 
-def _position(box, length, pads, scale, board, obstacles):
+def _position(box, length, pads, scale, board, obstacles, strokes=()):
     """Try free space around the part before reducing the in-body label size."""
     l, b, r, t = box
     # Reserve outer labels immediately so that later ones cannot overwrite them.
     dx, dy = (length+0.4)*10/scale, 13/scale
     x, y = (l+r)/2, (b+t)/2
     gap = 4/scale
-    for a, c in ((x, t+dy+gap), (x, b-dy-gap), (l-dx-gap, y), (r+dx+gap, y)):
+    # The expanded ink can overhang the body. Keep the label centred on
+    # the part but start the search outside its actual stroke envelope.
+    left, low, right, high = l, b, r, t
+    for u, v, s, z in strokes:
+        left, low, right, high = min(left,u), min(low,v), max(right,s), max(high,z)
+    for a, c in ((x, high+dy+gap), (x, low-dy-gap), (left-dx-gap, y), (right+dx+gap, y)):
         if dx <= a <= board[2]-dx and dy <= c <= board[3]-dy and not any(
                 u < a+dx and a-dx < s and v < c+dy and c-dy < z for u, v, s, z in obstacles):
             obstacles.append((a-dx, c-dy, a+dx, c+dy))
@@ -54,20 +59,52 @@ def _label(x, y, size, text, *, anchor="middle", angle=0, color=_INK, bold=False
             f' font-weight="{600 if bold else 400}">{_text(text)}</text>')
 
 
+def _mask_note(board, by_pin, masks, rows, y):
+    """Keep the explicit top openings separate from the two-sided through holes."""
+    if type(masks) is not list:
+        raise ValueError("贴片阻焊清单无效")
+    if not masks:
+        return 0
+    top = {p["ref"] for p in board["parts"]
+           if p["assembly"] == "smd" and p.get("side", "Top") == "Top"}
+    pins = defaultdict(list)
+    expansion = board["rules"]["mask"]
+    for item in masks:
+        if type(item) is not dict or not all(type(item.get(k)) is str for k in ("ref", "pin")):
+            raise ValueError("贴片阻焊修订缺少位号或脚号")
+        key = item["ref"], item["pin"]
+        pad = by_pin.pop(key, None)
+        if (not pad or key[0] not in top or pad["drill"] or pad.get("shape", "rect") != "rect"
+                or type(item.get("expansion")) is not int or item["expansion"] != expansion):
+            raise ValueError("贴片阻焊修订与顶层矩形焊盘或外扩量不符")
+        pins[key[0]].append(key[1])
+    names = "   ".join(f'{ref}（{"、".join(numbers)}）' for ref, numbers in pins.items())
+    note = f"顶层贴片阻焊单边外扩 {expansion} µm   ·   {names}"
+    labels = wrap(note, width=52, break_on_hyphens=False)
+    rows.append(f'<g data-mask="review"><title>{_text(note)}</title>')
+    rows.extend(_label(56, y+22*i, 16, line, anchor="start", bold=True)
+                for i, line in enumerate(labels))
+    rows.append(_label(1224, y, 16, "开窗圆角待实测   ·   不得制造", anchor="end", color="#963519", bold=True))
+    rows.append("</g>")
+    return 22*len(labels)
+
+
 def _pth_bands(board, pth):
-    """Compare concentric nominal diameters at the same magnification within each row."""
+    """Compare nominal sizes at the same magnification within each row."""
     keys = ("old_drill", "old_land", "drill", "land", "mask", "ring", "remaining",
             "minimum", "lower", "upper", "offset", "loss")
     by_pin = {(p["ref"], p["pin"]): p for p in board["pads"]}
-    groups = defaultdict(list)
+    groups = defaultdict(lambda: defaultdict(list))
     for change in pth["changes"]:
         key = change["ref"], change["pin"]
         pad = by_pin.pop(key, None)
-        if (not pad or not pad["drill"] or pad.get("shape", "circle") != "circle"
+        shape = change.get("shape", "circle")
+        if (not pad or not pad["drill"] or shape not in ("rect", "circle")
+                or pad.get("shape", "circle") != shape
                 or pad["drill"] != change["drill"] or pad["size"] != [change["land"]]*2
                 or change["mask"] != change["land"] + 2*board["rules"]["mask"]):
             raise ValueError("通孔修订与图中焊盘不符")
-        groups[tuple(change[k] for k in keys)].append(".".join(key))
+        groups[tuple(change[k] for k in keys)][shape].append(key)
     if not groups:
         raise ValueError("通孔修订清单为空")
 
@@ -75,31 +112,48 @@ def _pth_bands(board, pth):
     for values, pins in groups.items():
         sizes = dict(zip(keys, values))
         dims = {k: _mm(v) for k, v in sizes.items()}
-        names = "  ".join(pins)
-        labels = wrap(names, width=12, break_on_hyphens=False)
-        height = 90 + 20*(len(labels)-1)
+        square = "rect" in pins
+        mixed = len(pins) == 2
+        shapes = [s for s in ("rect", "circle") if s in pins]
+        names = []
+        for shape in shapes:
+            prefix = "方盘 " if shape == "rect" else "圆盘 " if mixed else ""
+            group = pins[shape]
+            label = "  ".join(".".join(key) for key in group)
+            if mixed and len(group) > 1 and len({ref for ref, _ in group}) == 1:
+                label = group[0][0] + "（" + "、".join(pin for _, pin in group) + "）"
+            names.append(prefix+label)
+        labels = [line for name in names for line in wrap(name, width=12, break_on_hyphens=False)]
+        height = 90 + 20*(len(labels)-len(shapes))
         mid = height/2
         rows.extend([
-            f'<g data-pth="review" transform="translate(0 {110+extra})"><title>{_text(names)}</title>',
+            f'<g data-pth="review" transform="translate(0 {110+extra})"><title>{_text("  ".join(names))}</title>',
             f'<rect x="56" width="1168" height="{height}" rx="10" fill="{_BOARD}"/>',
             f'<path d="M278 14 V{height-14} M742 14 V{height-14} M972 14 V{height-14}" stroke="#486666"/>',
-            _label(76, 21, 18, "通孔修订  ·  mm", anchor="start", color="#fff", bold=True),
-            _label(76, height-20, 15, "装配待核实", anchor="start", color=_PAD),
+            _label(76, 16 if mixed else 21, 18, "通孔修订  ·  mm", anchor="start", color="#fff", bold=True),
+            _label(76, height-(15 if mixed else 20), 15, "装配待核实", anchor="start", color=_PAD),
         ])
-        rows.extend(_label(76, 46+i*20, 16, name, anchor="start", color=_BODY)
+        rows.extend(_label(76, (36 if mixed else 46)+i*20, 16, name, anchor="start", color=_BODY)
                     for i, name in enumerate(labels))
-        scale = 30/max(sizes["old_land"], sizes["land"])
+        scale = (17 if mixed else 30)/max(sizes["old_land"], sizes["land"])
         for x, prefix, title, color in ((329, "old_", "原孔", _BODY), (561, "", "新孔", _PAD)):
             drill, land = prefix+"drill", prefix+"land"
+            radius = sizes[land]*scale
+            for shape in shapes:
+                cy = mid if not mixed else mid+(-20 if shape == "rect" else 20)
+                if shape == "rect":
+                    rows.append(f'<rect x="{x-radius:.3f}" y="{cy-radius:.3f}" width="{2*radius:.3f}" '
+                                f'height="{2*radius:.3f}" fill="{color}"/>')
+                else:
+                    rows.append(f'<circle cx="{x}" cy="{cy}" r="{radius:.3f}" fill="{color}"/>')
+                rows.append(f'<circle cx="{x}" cy="{cy}" r="{sizes[drill]*scale:.3f}" fill="{_BOARD}"/>')
             rows.extend([
-                f'<circle cx="{x}" cy="{mid}" r="{sizes[land]*scale:.3f}" fill="{color}"/>',
-                f'<circle cx="{x}" cy="{mid}" r="{sizes[drill]*scale:.3f}" fill="{_BOARD}"/>',
                 _label(x+44, mid-13, 17, title+" Ø"+dims[drill], anchor="start", color=color, bold=True),
-                _label(x+44, mid+13, 16, "铜盘 Ø"+dims[land], anchor="start", color=color),
+                _label(x+44, mid+13, 16, ("盘宽 " if square else "铜盘 Ø")+dims[land], anchor="start", color=color),
             ])
         rows.extend([
             f'<path d="M488 {mid} h22 m-8 -8 l8 8 -8 8" fill="none" stroke="{_VIA}" stroke-width="2"/>',
-            _label(763, mid-24, 16, "双面开窗 Ø"+dims["mask"], anchor="start", color=_BODY),
+            _label(763, mid-24, 16, ("双面窗宽 " if square else "双面开窗 Ø")+dims["mask"], anchor="start", color=_BODY),
             _label(763, mid, 16, f'成品孔 {dims["lower"]}–{dims["upper"]}', anchor="start", color="#fff"),
             _label(763, mid+24, 16, "标称孔环 "+dims["ring"], anchor="start", color=_BODY),
             _label(993, mid-24, 17, "剩余孔环 "+dims["remaining"], anchor="start", color=_VIA, bold=True),
@@ -108,10 +162,49 @@ def _pth_bands(board, pth):
             '</g>',
         ])
         extra += height+14
+    extra += _mask_note(board, by_pin, pth.get("masks", []), rows, 120+extra)
     return rows, extra
 
 
-def svg(board, *, marks=(), pth=None):
+def _silk_indexes(board, indexes, bands, y_note):
+    """Use the approved outline and index strokes directly, including sub-micrometre values."""
+    _, _, w, h = board["board"]
+    targets = {(p["ref"], p["pin"]) for p in board["pads"]
+               if p["drill"] and p.get("shape") == "rect" and p["size"][0] == p["size"][1]}
+    paths, bounds, names = [], defaultdict(list), []
+    for item in indexes:
+        if (type(item) is not dict or not all(type(item.get(k)) is str for k in ("ref", "pin"))
+                or (item["ref"], item["pin"]) not in targets):
+            raise ValueError("丝印标记与图中方盘脚号不符或重复")
+        targets.remove((item["ref"], item["pin"]))
+        name = item["ref"]+"."+item["pin"]
+        names.append(name)
+        strokes = item.get("strokes")
+        if type(strokes) not in (list, tuple) or not strokes:
+            raise ValueError("丝印标记缺少实际线段")
+        paths.append(f'<g data-index="silk" stroke="#fff" stroke-linecap="round">'
+                     f'<title>{_text(name)} · 顶层丝印外框与三角标识</title>')
+        for stroke in strokes:
+            if (type(stroke) not in (list, tuple) or len(stroke) != 5
+                    or not all(type(n) in (int, float) for n in stroke)):
+                raise ValueError("丝印标记线段无效")
+            width, x, y, u, v = stroke
+            if not (0 < width <= min(w, h) and (x, y) != (u, v)
+                    and width/2 <= x <= w-width/2 and width/2 <= u <= w-width/2
+                    and width/2 <= y <= h-width/2 and width/2 <= v <= h-width/2):
+                raise ValueError("丝印标记线段无效或越界")
+            q = width/2
+            bounds[item["ref"]].append((min(x, u)-q, min(y, v)-q, max(x, u)+q, max(y, v)+q))
+            paths.append(f'<path d="M{x} {y} L{u} {v}" stroke-width="{width}"/>')
+        paths.append("</g>")
+    note = "顶层丝印   ·   方盘 " + "、".join(names) + " 的分隔线改为外侧三角标识"
+    labels = wrap(note, width=66, break_on_hyphens=False)
+    bands.extend(_label(56, y_note+22*i, 16, line, anchor="start", bold=True, color="#146357")
+                 for i, line in enumerate(labels))
+    return paths, bounds, 22*len(labels)
+
+
+def svg(board, *, marks=(), pth=None, indexes=()):
     """Use one physical coordinate system for both layers; text stays upright in screen space."""
     outlines = _validate(board)
     _, _, w, h = board["board"]
@@ -120,6 +213,11 @@ def svg(board, *, marks=(), pth=None):
     scale = min(1072/w, 1260/h)
     left = (1280 - w*scale) / 2
     bands, extra = _pth_bands(board, pth) if pth is not None else ([], 0)
+    index_paths, index_bounds = [], {}
+    if indexes:
+        index_paths, index_bounds, note_height = _silk_indexes(board, indexes, bands, 120+extra)
+        extra += note_height
+    index_boxes = [box for boxes in index_bounds.values() for box in boxes]
     top = 128 + extra
     bottom = top + h*scale
     height = round(bottom + 132)
@@ -135,12 +233,14 @@ def svg(board, *, marks=(), pth=None):
                anchor="end"),
         '<path d="M56 96 H1224" stroke="#bbcdc9"/>',
         _label(56, 75, 16, "顶视图    ·    左下角为原点    ·    底层未镜像" +
-               ("    ·    蓝色虚框及蓝色盘为底贴" if reverse else ""), anchor="start", color="#486666"),
+               ("    ·    蓝色虚框及蓝色盘为底贴" if reverse else "") +
+               ("    ·    位号仅供定位" if indexes else ""), anchor="start", color="#486666"),
         _label(1224, 75, 16, "离线预览    ·    待复核", anchor="end", color="#486666"),
     ]
     # The dimensions, track widths, pad sizes and holes are all drawn in whole
     # micrometres. The sole Y inversion maps the board origin to the lower left.
-    rows.append(f'<g transform="translate({left:.6f} {bottom:.6f}) scale({scale:.12g} {-scale:.12g})">')
+    physical = f'<g transform="translate({left:.6f} {bottom:.6f}) scale({scale:.12g} {-scale:.12g})">'
+    rows.append(physical)
     rows.append(f'<rect width="{w}" height="{h}" fill="{_BOARD}"/>')
     base = 10 ** max(0, floor(log10(72/scale)))
     pitch = next(base*n for n in (1, 2, 5, 10) if base*n*scale >= 72)
@@ -162,7 +262,7 @@ def svg(board, *, marks=(), pth=None):
             rows.append(f'<rect x="{x}" y="{y}" width="{r-x}" height="{t-y}" fill="none" '
                         f'stroke="#8ef2cb" stroke-width="{1.5/scale:g}" stroke-dasharray="{5/scale:g} {4/scale:g}">'
                         '<title>回流覆盖检查范围</title></rect>')
-    obstacles = []
+    obstacles = list(index_boxes)
     for side in (2, 1):
         rows.append(f'<g data-layer="{side}" stroke="{_TRACK[side]}" stroke-linecap="round">')
         for net, layer, thickness, x, y, u, v in board["lines"][:len(board["lines"])-count]:
@@ -224,7 +324,8 @@ def svg(board, *, marks=(), pth=None):
         ref = part["ref"]
         length = sum(1.1 if east_asian_width(c) in "WF" else .78 for c in ref)
         x, y, font, rotate, inside = _position(
-            part["box"], length, occupied[ref], scale, board["board"], obstacles)
+            part["box"], length, occupied[ref]+index_boxes, scale, board["board"], obstacles,
+            index_bounds.get(ref, ()))
         px, py = left+x*scale, bottom-y*scale
         if inside:
             size = font * length
@@ -232,6 +333,9 @@ def svg(board, *, marks=(), pth=None):
             rows.append(f'<rect x="{px-a/2}" y="{py-b/2}" width="{a}" height="{b}"'
                         f' fill="{_BOARD}" opacity=".85"/>')
         rows.append(_label(px, py, font, ref, angle=-90 if rotate else 0, color="#fff", bold=True))
+    # Draw these last so neither a part outline nor a designator background can hide a stroke.
+    if index_paths:
+        rows.extend([physical, *index_paths, "</g>"])
     edge = bottom+24
     right = 1280-left
     rows.extend([

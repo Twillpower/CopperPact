@@ -202,9 +202,12 @@ def _geometry(body):
 
 def _prepare(raw, board, source, settings):
     from .footprint_ink import fit
+    from .board_index import requests, revise, projected
 
-    fields(settings, ("width", "gap", "mask"))
-    _require(all(type(v) is int and 0 <= v <= 10000 for v in settings.values()) and
+    fields(settings, {"width", "gap", "mask"} | (settings.keys() & {"indexes"}))
+    rules = {k: settings[k] for k in ("width", "gap", "mask")}
+    indexes = requests(board, settings["indexes"]) if "indexes" in settings else {}
+    _require(all(type(v) is int and 0 <= v <= 10000 for v in rules.values()) and
              settings["width"] and settings["gap"], "丝印线宽和间距须为正整数微米，阻焊外扩须非负")
     refs = _bindings(source)
     poses, pads = _positions(board, refs)
@@ -215,10 +218,15 @@ def _prepare(raw, board, source, settings):
         local = pads[owners[0]]
         _require(all(pads[ref] == local for ref in owners), "共享模板焊盘几何不一致")
         entries = _ink(records)
+        requested = [indexes[ref] for ref in owners if ref in indexes]
+        _require(not requested or (len(owners) == 1 and entries), "不能变更共享或缺失的首脚丝印")
         if not entries:
             continue
         original = [(kind, ident, body) for _, kind, ident, body in entries]
-        updated, bounds = fit(deepcopy(original), list(local.values()), **settings)
+        candidate = revise(original, local, requested[0], rules) if requested else original
+        updated, bounds = fit(deepcopy(candidate), list(local.values()), **rules)
+        if requested:
+            _require(digest(updated) == digest(candidate), "首脚标识外框必须原位通过净距检查")
         _require(len(updated) == len(entries), "丝印图元数量变化")
         for ref in owners:
             boxes[ref] = _global_box(bounds, poses[ref])
@@ -234,9 +242,12 @@ def _prepare(raw, board, source, settings):
                 changes.append(dict(footprint=uid, refs=owners, kind=kind, id=ident,
                                     before=before, after=dict(before, **edits)))
     patched = "\n".join(lines).encode("utf8")
-    return patched, dict(unit="um", geometry_unit="mil", settings=dict(settings),
-                         before_sha256=sha256(raw).hexdigest(), after_sha256=sha256(patched).hexdigest(),
-                         changes=changes, boxes=boxes)
+    plan = dict(unit="um", geometry_unit="mil", settings=dict(settings),
+                before_sha256=sha256(raw).hexdigest(), after_sha256=sha256(patched).hexdigest(),
+                changes=changes, boxes=boxes)
+    if indexes:
+        plan["indexes"] = projected(board, changes, settings["indexes"])
+    return patched, plan
 
 
 def prepare(raw_schematic_bytes, board, source, settings):
