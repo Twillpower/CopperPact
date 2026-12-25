@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import re
 import secrets
+import socket
 from threading import Condition, Lock, Thread
 from time import monotonic
 
@@ -160,6 +161,33 @@ class Engine:
 
 class Handler(BaseHTTPRequestHandler):
     timeout = 10
+    rejected_post = False
+
+    def send_response(self, code, message=None):
+        self.rejected_post = self.command == "POST" and code >= 400
+        super().send_response(code, message)
+
+    def finish(self):
+        # Windows can reset a connection with unread request bytes before
+        # the peer receives its error response. Half-close after flushing.
+        super().finish()
+        if not self.rejected_post:
+            return
+        try:
+            self.connection.shutdown(socket.SHUT_WR)
+            deadline = monotonic() + 0.1
+            budget = LIMIT
+            while budget > 0:
+                left = deadline - monotonic()
+                if left <= 0:
+                    break
+                self.connection.settimeout(left)
+                chunk = self.connection.recv(min(budget, 16384))
+                if not chunk:
+                    break
+                budget -= len(chunk)
+        except OSError:
+            pass  # The client may have closed its side already.
 
     def log_message(self, *_):
         pass  # Never log request data or a pairing credential.

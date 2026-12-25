@@ -276,6 +276,12 @@ class AssistantTests(unittest.TestCase):
                 chunked = {"Transfer-Encoding": "chunked"}
                 frame = b"2\r\n{}\r\n0\r\n\r\n"
                 self.assertEqual(call(data=frame, key="bad", **chunked)[0], 401)
+                with patch("copperpact.agent_server.read_body", side_effect=AssertionError):
+                    for _ in range(8):
+                        status, error = call("/action", data=b"8000\r\n"+b"x"*32768+b"\r\n0\r\n\r\n",
+                                             key="wrong", **chunked)
+                        self.assertEqual(status, 401)
+                        self.assertIn("配对码", json.loads(error)["error"])
                 self.assertEqual(call(data=frame, **chunked)[0], 200)
                 self.assertEqual(call(data=frame, **{"Content-Length":"2", **chunked})[0], 400)
                 self.assertEqual(call(data=b"2\r\nxx\r\n0\r\n\r\n", **chunked)[0], 400)
