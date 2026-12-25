@@ -3,7 +3,7 @@
   "uuid": "d18579c41b404772b1dc8432f8f5e9f8",
   "displayName": "CopperPact 铜契",
   "description": "在助手中对话和审核，在独立的专业版窗口分步绘制原理图和 PCB。支持连续绘制、暂停、撤销与断点续绘。PCB 布局布线单独确认。",
-  "version": "0.17.0",
+  "version": "0.17.1",
   "publisher": "CopperPact",
   "engines": {
     "eda": "^4.1.128"

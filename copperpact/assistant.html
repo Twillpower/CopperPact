@@ -233,7 +233,7 @@ footer{padding:5px 12px 10px}.card{padding:12px}header button{padding:6px}#liveB
 <textarea id="liveText" rows="2" maxlength="1000" aria-label="询问绘制进度或记录建议" placeholder="询问当前图页或记录建议…"></textarea>
 <div class="row">
 <small id="liveAnswering" role="status"></small><div class="spacer"></div>
-<select aria-label="绘制中的回答方式" id="liveModel"><option value="local">本地规则</option><option value="codex">Codex</option></select>
+<select aria-label="绘制中的回答方式" id="liveModel"><option value="local">本地规则</option><option value="codex">OpenAI · Codex 订阅</option></select>
 <button id="liveSend" aria-label="发送绘制问题" class="strong">↑</button>
 </div></div><div class="hint" id="livePrivacy"></div>
 </footer>
@@ -243,7 +243,7 @@ footer{padding:5px 12px 10px}.card{padding:12px}header button{padding:6px}#liveB
 <input id="file" type="file" accept=".json" hidden><button id="profile" title="选择工程约束 JSON">＋ 工程约束</button>
 <select id="topic" aria-label="对话对象" hidden><option value="board">PCB 规划</option><option value="sheet">修改原理图</option></select>
 <div class="spacer"></div>
-<select aria-label="推理方式" id="mode"><option value="local">本地规则</option><option value="codex">Codex</option></select>
+<select aria-label="推理方式" id="mode"><option value="local">本地规则</option><option value="codex">OpenAI · Codex 订阅</option></select>
 <button id="send" aria-label="发送" class="strong">↑</button>
 </div></div><div class="hint" id="privacy"></div></footer>
 <dialog id="zoom"><button id="close">关闭大图</button><div id="picture"></div></dialog>
@@ -1529,7 +1529,7 @@ function showHistory(history,prompts=[]) {
       if (!text.trim()) continue;
     }
     const row = el($("messages"), "div", null, msg.role);
-    if (msg.role === "user") el(row, "small", msg.live ? "绘制中" : msg.provider ? "Codex · "+msg.provider.model : "本地规则");
+    if (msg.role === "user") el(row, "small", msg.live ? "绘制中" : msg.provider ? "Codex 订阅 · "+msg.provider.model : "本地规则");
     row.append(document.createTextNode(text));
   }
 }

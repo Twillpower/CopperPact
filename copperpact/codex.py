@@ -39,7 +39,7 @@ class HostError(RuntimeError):
 def _run(args, work, data="", timeout=15):
     # 子进程不继承 API Key 覆盖项，也不打印 stderr 中可能存在的提示、路径和会话。
     env = {k: v for k, v in os.environ.items()
-           if k.upper() not in {"OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"}}
+           if not k.upper().endswith("_API_KEY") and k.upper() != "OPENAI_BASE_URL"}
     try:
         result = subprocess.run(args, cwd=work, input=data, encoding="utf-8", errors="replace",
                                 capture_output=True, timeout=timeout, env=env, shell=False)

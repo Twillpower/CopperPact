@@ -31,13 +31,16 @@ def parser():
         cmd.add_argument("--json", action="store_true", help="只输出结构化报告")
         return cmd
 
-    wish = command("wish", "分析原话，默认离线。显式指定 --codex 才发送原话")
+    wish = command("wish", "分析原话，默认离线。显式选择 Codex 订阅才发送原话")
     wish.add_argument("text", nargs="?")
     mode = wish.add_mutually_exclusive_group()
     for flag, help_text in [("replay", "重算 v2 请求或报告"), ("import-v1", "只读导入旧档"),
                             ("resume", "基于指定版本追加回答")]:
         mode.add_argument("--" + flag, action=Once, metavar="FILE", help=help_text)
-    wish.add_argument("--codex", action="store_true", help="向 Codex 发送本次项目全部原话，可能消耗额度")
+    channel = wish.add_mutually_exclusive_group()
+    channel.add_argument("--codex", action="store_true", help="使用 Codex 的 ChatGPT 登录")
+    channel.add_argument("--openai-subscription", action="store_true", dest="codex",
+                         help="通过 Codex CLI 发送本次项目全部原话，可能消耗订阅额度")
     wish.add_argument("--project", action=Once, help="稳定项目 ID")
     wish.add_argument("--name", action=Once, help="仅用于显示的项目名称")
     wish.add_argument("--revision", action=Once, help="续答所依据的完整需求摘要")
