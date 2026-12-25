@@ -28,6 +28,29 @@ def defaults():
     return deepcopy(_RULES)
 
 
+def native_preview(folder, profile):
+    """Retry only a geometric via conflict, always with a fresh preview."""
+    from .board_flow import execute
+    from .board_process import profile as process_profile
+    from .ink_output import ViaInkConflict
+
+    minima = process_profile("jlc-green-1oz")["minimum"]
+    rules = profile["rules"]
+    silk = dict(width=(6*minima["silk_line"]+4)//5, gap=(6*minima["silk_mask"]+4)//5,
+                mask=rules["mask"], designator_mil=75)
+    failures = []
+    for scale in (100, 105, 110, 115):
+        step = (rules["step"]*scale+99)//100
+        candidate = dict(profile, rules=dict(rules, step=step), silk=silk)
+        try:
+            result = execute(folder, candidate, native=True)
+        except ViaInkConflict as exc:
+            failures.append(f"{step} µm · {exc}")
+            continue
+        return candidate, result, failures
+    raise ValueError("丝印与过孔冲突，已停止试排。" + "。".join(failures))
+
+
 def _um(value):
     whole, _, fraction = value.partition(".")
     n = int(whole) * 1000 + int(fraction.ljust(3, "0"))

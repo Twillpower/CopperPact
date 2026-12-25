@@ -364,14 +364,20 @@ class Conversation:
             self.board_request = self.board_archive = self.board_checkpoint = None
             self.view.pop("board", None)
             if guided:
-                from .board_guide import propose
+                from .board_guide import native_preview, propose
                 text = body["text"].strip()
                 self.history.append(dict(role="user", text="PCB 规划 · " + text))
                 previous = self.view.get("board_guide", {}).get("draft")
                 try:
                     profile, guide = propose(self.saved, text, previous)
                     self.view["board_guide"] = guide
-                    result = execute(folder, profile, native=native)
+                    if native:
+                        profile, result, failures = native_preview(folder, profile)
+                        guide["attempts"] = failures
+                        if failures:
+                            guide["summary"] += "。".join(failures) + f"。重算后步距 {profile['rules']['step']} µm。"
+                    else:
+                        result = execute(folder, profile, native=False)
                 except ValueError as exc:
                     self.note("未生成 PCB 预览。"+str(exc)[:400]+" 请调整条件后重新预览。")
                     raise

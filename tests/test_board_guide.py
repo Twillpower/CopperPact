@@ -16,6 +16,24 @@ from tests.test_board_chain import profile, save, sheet
 
 
 class GuideTests(unittest.TestCase):
+    def test_native_ink_replans_only_via_conflict(self):
+        from copperpact.ink_output import ViaInkConflict
+        spec = dict(rules=dict(board_guide.defaults(), step=300))
+        with patch("copperpact.board_flow.execute", side_effect=[ViaInkConflict("Q6"), {}]) as run:
+            updated, _, failures = board_guide.native_preview("source", spec)
+            self.assertEqual(failures, ["300 µm · Q6"])
+            self.assertEqual(updated["rules"]["step"], 315)
+            self.assertEqual(updated["silk"]["gap"], 180)
+            self.assertEqual(run.call_args.args[1], updated)
+            self.assertEqual(spec["rules"]["step"], 300)
+            self.assertNotIn("silk", spec)
+        for error, count in [(ValueError("source changed"), 1), (ViaInkConflict("Q7"), 4)]:
+            with patch("copperpact.board_flow.execute", side_effect=error) as run:
+                with self.assertRaises(ValueError):
+                    board_guide.native_preview("source", spec)
+                self.assertEqual(run.call_count, count)
+                self.assertTrue(all(call.kwargs == {"native": True} for call in run.call_args_list))
+
     def setUp(self):
         self.enterContext(chdir(self.enterContext(TemporaryDirectory())))
         self.enterContext(patch("subprocess.Popen", side_effect=AssertionError("unexpected host")))

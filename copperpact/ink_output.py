@@ -6,6 +6,10 @@ from .board_silk import _core_distance, _read_layers
 from .sheet import ensure
 
 
+class ViaInkConflict(ValueError):
+    """A different route can move a via away from a fixed marking."""
+
+
 def check_layout(board, plan):
     """Keep projected drill disks and neighbouring openings clear before import."""
     from .footprint_ink import _gap, _grow, _read
@@ -23,7 +27,8 @@ def check_layout(board, plan):
             inverse = (-part["rotation"]) % 360
             for _, u, v, _, drill in board["vias"]:
                 point = _turn(u-x, v-y, inverse)
-                ensure(ink.clears([[*point, *point]], drill/2+1), "封装丝印可能触及过孔钻边 " + ref)
+                if not ink.clears([[*point, *point]], drill/2+1):
+                    raise ViaInkConflict("封装丝印可能触及过孔钻边 " + ref)
             for pad in board["pads"]:
                 if pad["ref"] == ref:
                     continue
