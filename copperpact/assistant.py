@@ -222,6 +222,10 @@ class Conversation:
     def state(self):
         config = self.profile
         view = self.view
+        if (self.stage == "verified" and self.saved and self.hand is None and
+                ("board" not in view or "board_guide" in view)):
+            from .board_guide import defaults
+            view = dict(view, board_defaults=defaults())
         operation = self.pending.get("kind") if isinstance(self.pending, dict) else None
         if view.get("study",{}).get("filter_revision"):
             # Older clients render a single-capacitor sweep for any dual study.
@@ -241,14 +245,15 @@ class Conversation:
         action = body.get("action")
         args = {"reset": (), "configure": ("profile",), "send": ("text", "model"),
                 "lookup": ("approval",), "create": ("approval",),
-                "board": ("profile", "native"), "export": ("approval",), "process": ("process",)}
+                "board": ("profile", "native"), "board_guide": ("text", "native"),
+                "export": ("approval",), "process": ("process",)}
         ensure(type(action) is str and action in args, "未知动作")
         fields(body, ("action", "revision", *args[action]))
         ensure(body["revision"] == self.revision, "对话已变化，请重新连接查看最新进度")
         if action == "reset":
             self.reset()
             return
-        ensure(not self.view.get("board_only") or action in ("board", "export", "process"),
+        ensure(not self.view.get("board_only") or action in ("board", "board_guide", "export", "process"),
                "历史核验图仅支持板级操作，请另开对话修改原理图")
         if self.stage == "checkpoint":
             ensure(action=="create" and self.checkpoint and self.allow_eda and self.integrated and
@@ -257,10 +262,11 @@ class Conversation:
             return
         if self.view.get("board", {}).get("repacked"):
             ensure(action == "process", "已恢复的归档仅供工艺复核，请另开对话进行设计")
-        if action in ("board", "export", "process"):
+        if action in ("board", "board_guide", "export", "process"):
             self._board(body)
             return
-        if self.board_request or "board" in self.view:
+        if self.board_request or "board" in self.view or "board_guide" in self.view:
+            self.view.pop("board_guide", None)
             self.board_request = self.board_archive = self.board_checkpoint = None
             self.view.pop("board", None)
             self.revision = secrets.token_hex(16)
@@ -343,13 +349,37 @@ class Conversation:
             return
         folder = self.saved["folder"]
         ensure(fingerprint(folder) == self.saved["sha256"], "原理图已变化，请先重新核验")
-        if body["action"] == "board":
-            profile, native = deepcopy(body["profile"]), body["native"]
+        if body["action"] in ("board", "board_guide"):
+            guided = body["action"] == "board_guide"
+            native = body["native"]
+            ensure(type(native) is bool, "请选择预览方式")
             ensure(not native or self.allow_eda, "未授权原生 PCB 写入")
+            if guided:
+                ensure(not self.board_checkpoint and (not self.view.get("board") or
+                       "board_guide" in self.view and self.board_request),
+                       "已有独立板级约束或归档，请从核验图重新开始规划")
+                ensure(type(body["text"]) is str and 0 < len(body["text"].strip()) <= 500,
+                       "请用 1～500 字描述板框或位置")
             self.revision = secrets.token_hex(16)
             self.board_request = self.board_archive = self.board_checkpoint = None
             self.view.pop("board", None)
-            result = execute(folder, profile, native=native)
+            if guided:
+                from .board_guide import propose
+                text = body["text"].strip()
+                self.history.append(dict(role="user", text="PCB 规划 · " + text))
+                previous = self.view.get("board_guide", {}).get("draft")
+                try:
+                    profile, guide = propose(self.saved, text, previous)
+                    self.view["board_guide"] = guide
+                    result = execute(folder, profile, native=native)
+                except ValueError as exc:
+                    self.note("未生成 PCB 预览。"+str(exc)[:400]+" 请调整条件后重新预览。")
+                    raise
+                self.note(guide["summary"])
+            else:
+                self.view.pop("board_guide", None)
+                profile = deepcopy(body["profile"])
+                result = execute(folder, profile, native=native)
             ensure(result["source"]["drawing_sha256"] == self.saved["job_sha256"] and
                    result["source"]["project_sha256"] == self.saved["sha256"], "板级预览与对话工程不一致")
             layout = result.pop("board")
@@ -368,7 +398,7 @@ class Conversation:
             labels = result.get("footprint_silk", {}).get("designators")
             self.view["board"] = dict(result, image=svg(layout, marks=marks, pth=pth, indexes=indexes,
                                                       designators=labels),
-                                      rules=profile["rules"],
+                                      rules=profile["rules"], dimensions=profile["board"][2:],
                                       placements=[[p["ref"], *p["at"], p.get("side","Top"), p["rotation"]]
                                                   for p in layout["parts"]],
                                       nets=len({p["net"] for p in layout["pads"] if p["net"]}),
@@ -454,6 +484,7 @@ class Conversation:
                 panel.board_journal = Journal(None,self.saved,profile,panel.board["board_sha256"],snapshot)
         self.revision = secrets.token_hex(16)
         self.board_request = self.board_checkpoint = None
+        self.view.pop("board_guide", None)
         self.view.pop("board", None)
         try:
             result = execute(folder, profile, approval, native=native)

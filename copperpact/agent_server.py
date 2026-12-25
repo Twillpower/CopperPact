@@ -90,7 +90,7 @@ class Engine:
                 raise ValueError("任务执行中或确认已过期，请刷新")
             action = body.get("action")
             if not isinstance(action, str) or (action not in (
-                    "send", "lookup", "create", "configure", "reset", "board", "export", "process")
+                    "send", "lookup", "create", "configure", "reset", "board", "board_guide", "export", "process")
                     and action not in getattr(self.chat, "actions", {})):
                 raise ValueError("未知操作")
             workspace = self.snapshot.get("workspace")
@@ -137,7 +137,7 @@ class Engine:
         with self.changed:
             # Coalesce duplicate polls while EDA is working. Completing a job
             # wakes every reader immediately. Only the read path can wait.
-            if wait and not self.drawing and self.busy in ("send", "lookup", "board", "export", "process"):
+            if wait and not self.drawing and self.busy in ("send", "lookup", "board", "board_guide", "export", "process"):
                 last = self.progress
                 self.changed.wait_for(lambda: self.busy is None or last is not self.progress, timeout=wait)
             if self.progress:

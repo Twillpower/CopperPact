@@ -179,6 +179,17 @@ def source(folder, profile):
     fields(profile, required | ({"pth"} if isinstance(profile, dict) and "pth" in profile else set()))
     ensure(profile["schema"] == "copperpact.board.v1" and type(profile["placement"]) is dict,
            "需要 board.v1 板级约束")
+    identity, parts = _read(folder, profile)
+    spec = {k: deepcopy(profile[k]) for k in ("unit", "board", "rules", "keepouts")}
+    return identity, dict(spec, parts=parts)
+
+
+def geometry(folder):
+    """Read verified envelopes before a board outline exists."""
+    return _read(folder, {"placement": {}})
+
+
+def _read(folder, profile):
     try:
         job, obs, _, sha = snapshot(folder)
         ensure(obs.get("reopened") is True and obs.get("input_sha256") == digest(job)
@@ -191,8 +202,7 @@ def source(folder, profile):
             revised, rows, _ = derive(raw, obs["parts"], profile["pth"], sha, profile["rules"])
             parts = _parts(job, dict(obs, parts=rows), revised, profile["placement"])
         ensure(fingerprint(folder) == sha, "读取封装期间原工程变化")
-        spec = {k: deepcopy(profile[k]) for k in ("unit", "board", "rules", "keepouts")}
         return dict(project_id=job["project_id"], project_sha256=sha, drawing_sha256=digest(job),
-                    observed_sha256=digest(obs)), dict(spec, parts=parts)
+                    observed_sha256=digest(obs)), parts
     except (KeyError, TypeError, IndexError, AttributeError, StopIteration) as exc:
         raise ValueError("缺少可核对的图纸、制造商、封装或焊盘数据") from exc

@@ -53,6 +53,20 @@ class BoardResumeTests(unittest.TestCase):
     def write(self, record, value):
         (self.run_dir / (record + ".json")).write_text(json.dumps(value), encoding="utf8")
 
+    def test_guided_board_only_and_project_history(self):
+        self.resume()
+        self.act("board_guide", text="36 × 25 mm", native=False)
+        state = self.app.state()
+        self.assertEqual(state["board"]["dimensions"], [36000, 25000])
+        project = state["workspace"]["current"]
+        self.assertIn("36 × 25 mm", project["documents"][-1]["content"])
+        with self.assertRaises(ValueError):
+            self.act("board_guide", text="无效约束", native=False)
+        self.assertFalse(any("无效约束" in x["text"] for x in self.app.project["knowledge"]))
+        self.copy.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            self.act("board_guide", text="自动推荐", native=False)
+
     def test_restart_and_replan_without_grant_or_selection(self):
         self.app = ProjectDialog(Conversation(allow_eda=True), Path("projects"))
         self.act("project_open", id=self.folder.name)

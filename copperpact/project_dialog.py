@@ -143,7 +143,7 @@ class ProjectDialog:
             self._record("resume")
             return
 
-        if self.chat.view.get("board_only") and action in ("board", "export", "process"):
+        if self.chat.view.get("board_only") and action in ("board", "board_guide", "export", "process"):
             project_files.check_board_resume(self.store.directory(identifier), self.chat)
         revision = self.chat.revision
         panel = current.get()

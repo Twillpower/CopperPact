@@ -22,6 +22,11 @@ nav .done{color:var(--accent);border-color:var(--accent)}
 .card{padding:14px;border:1px solid var(--line);border-radius:15px;margin-top:13px}.result{background:var(--card);border:0}
 .pcb-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(122px,1fr));gap:8px 12px;margin-top:10px}
 .pcb-grid label{color:var(--muted);font-size:12px}
+.board-choices{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}
+.card .board-choices button{margin:0;padding:7px 10px;font-size:13px}
+.board-choices select{min-width:0;max-width:42%;background:var(--soft)}
+#topic{max-width:50%;font-size:13px;color:var(--accent);background:var(--card)}
+.board-reply{margin:8px 0;line-height:1.65}
 .pcb-grid select{display:block;width:100%;margin:5px 0}
 .process-failed{color:var(--warn);font-weight:600;margin:10px 0 5px}
 .measurements{font-variant-numeric:tabular-nums}
@@ -236,6 +241,7 @@ footer{padding:5px 12px 10px}.card{padding:12px}header button{padding:6px}#liveB
 <textarea id="text" rows="2" aria-label="设计需求" maxlength="2000" placeholder="描述需求或补充条件…"></textarea>
 <div class="row">
 <input id="file" type="file" accept=".json" hidden><button id="profile" title="选择工程约束 JSON">＋ 工程约束</button>
+<select id="topic" aria-label="对话对象" hidden><option value="board">PCB 规划</option><option value="sheet">修改原理图</option></select>
 <div class="spacer"></div>
 <select aria-label="推理方式" id="mode"><option value="local">本地规则</option><option value="codex">Codex</option></select>
 <button id="send" aria-label="发送" class="strong">↑</button>
@@ -607,11 +613,71 @@ function fabricationReview(panel, report) {
   }
   if (report.pending.length) el(section, "p", "待核 · " + report.pending.map(label).join("、"), "hint");
 }
+function guideRequest(s,text) {
+  return {action:"board_guide",text,native:!!(plugin && s.eda && s.integrated)};
+}
+function boardPrompt(panel,s) {
+  const guide = s.board_guide, rules = s.board_defaults;
+  const native = guideRequest(s,"").native;
+  const ref = s.preview?.parts?.[0]?.ref;
+  el(panel,"h2",guide ? "要调整这版布局吗？" : "这块双层 PCB 想做多大？");
+  el(panel,"p",guide ? "改一项就好，我会保留其余要求。选推荐尺寸会替换当前宽高。" :
+    "我可以按封装大小推荐板框，再按网络自动布局布线。也可以告诉我尺寸和器件位置。");
+  const row = el(panel,"div",null,"board-choices");
+  for (const [label,value] of [["推荐并预览","自动推荐"],["宽松推荐","宽松"]]) {
+    el(row,"button",label,value==="自动推荐"?"strong":"outline").onclick = () => {
+      if ($("text").value.trim()) {
+        $("notice").textContent = "输入框里还有内容，请先发送或清空。";
+        return $("text").focus();
+      }
+      return run(guideRequest(s,value));
+    };
+  }
+  el(row,"button","自己描述","outline").onclick = () => {
+    $("topic").value = "board";
+    composeTopic();
+    $("text").focus();
+  };
+  el(panel,"p",(native ? "原生副本预览" : "离线预览")+" · 仅计算，不写板。精确定位或禁区请用高级导入。","hint");
+  if (ref) {
+    const pick = details(panel,"指定器件位置");
+    el(pick,"p","选好后填入对话，可再添加其他器件或尺寸。发送后重新预览。","hint");
+    const fields = el(pick,"div",null,"board-choices");
+    const part = el(fields,"select"), side = el(fields,"select");
+    part.setAttribute("aria-label","选择本图器件");
+    side.setAttribute("aria-label","选择板上区域");
+    for (const p of s.preview.parts) el(part,"option",p.ref).value = p.ref;
+    for (const direction of ["左","右","上","下"]) el(side,"option",direction+"半区").value = direction;
+    el(fields,"button","填入对话","outline").onclick = () => {
+      if (!planning() && $("text").value.trim()) {
+        $("notice").textContent = "请先处理原理图草稿，再指定器件位置。";
+        return;
+      }
+      $("topic").value = "board";
+      composeTopic();
+      draft([part.value+" 放"+side.value+"侧"]);
+    };
+  }
+  const help = details(panel,"怎么输入？查看推荐条件");
+  el(help,"p","用毫米写「宽 × 高 mm」"+(ref ? "，也可追加「"+ref+" 放左侧」" : "")+
+    "。可选左、右、上、下半区。多项用逗号分开。「自动布局」清除指定位置。","hint");
+  const v = rules.bridge;
+  el(help,"p","可分别指定线宽、铜间距、板边净距和器件间距，不能低于下列基线。推荐仅用于初排，需另核工厂能力与电气要求。","hint");
+  facts(help,[["初排基线", "单位 mm，顶面放置，无禁区"],
+    ["线宽 / 铜间距",[rules.width/1000,rules.clearance/1000].join(" / ")],
+    ["板边 / 器件间距",[rules.edge/1000,rules.gap/1000].join(" / ")],
+    ["栅格 / 寻路步长",[rules.grid/1000,rules.step/1000].join(" / ")],
+    ["连接长度上限",rules.limit/1000],["阻焊外扩",rules.mask/1000],
+    ["过孔外径 / 钻孔",[v.diameter/1000,v.drill/1000].join(" / ")],
+    ["孔环 / 过孔净距",[v.ring/1000,v.clearance/1000].join(" / ")]]);
+}
 function boardReview(parent, s) {
   const panel = el(parent, "div", null, "card");
-  el(panel, "h2", "双层 PCB 与制造文件");
-  el(panel, "p", "读取这张图的封装和网络。提供板框、工艺与机械约束，自动布局布线。", "hint");
-  const manual = details(panel, "直接填写矩形空板参数");
+  if (s.board_defaults) boardPrompt(panel,s);
+  else el(panel, "h2", "双层 PCB 与制造文件");
+  const advanced = details(panel,"高级 · 手填参数或导入板级约束");
+  el(advanced,"p","用完整参数替换当前方案，不合并对话条件。导入接受板级约束 JSON。","hint");
+  const manual = details(advanced, "直接填写矩形空板参数");
   el(manual, "p", "全部使用毫米，支持三位小数。此处没有固定位置或禁区。有机械限制请改用约束文件。", "hint");
   const grid = el(manual,"div",null,"pcb-grid");
   const entry = {};
@@ -702,13 +768,13 @@ function boardReview(parent, s) {
   const actions = el(manual,"div");
   el(actions,"button","离线预览","outline").onclick = () => prepare(false);
   if (s.eda) el(actions,"button","原生副本预览","outline").onclick = () => prepare(true);
-  const picker = el(panel, "input");
+  const picker = el(advanced, "input");
   picker.type = "file";
   picker.accept = ".json";
   picker.hidden = true;
   let native = false;
   function choose(text, useEDA) {
-    el(panel, "button", text, "outline").onclick = () => {
+    el(advanced, "button", text, "outline").onclick = () => {
       native = useEDA;
       picker.click();
     };
@@ -726,11 +792,21 @@ function boardReview(parent, s) {
     } catch (err) { $("notice").textContent = "请检查板级约束文件。" + err.message; }
   };
   const b = s.board;
+  if (s.board_guide) {
+    const reply = el(panel,"div",null,"board-reply");
+    el(reply,"h2",b ? "已生成预览 · 待审核" : "当前草案 · 尚无可用预览");
+    el(reply,"p",s.board_guide.summary);
+  }
   if (!b) return;
   const stats = b.cam_check;
-  el(panel, "h3", b.native ? "原生 PCB 副本" : "离线候选");
+  const header = el(panel, "h3", b.native ? "原生 PCB 副本" : "离线候选");
+  if (b.image && b.dimensions) header.textContent += " · "+b.dimensions.map(v=>v/1000).join(" × ")+" mm";
   facts(panel, [["物料 / 机贴", stats.parts + " / " + stats.placements], ["镀通孔总数", stats.holes]]);
   if (b.image) {
+    manual.oninput = manual.onchange = () => {
+      panel.dataset.edited = "true";
+      $("notice").textContent = "手填参数已编辑，请重新预览后确认。";
+    };
     const img = el(panel, "img");
     img.alt = "顶视布局和双面布线预览";
     img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(b.image);
@@ -1128,7 +1204,8 @@ function pane(library) {
   $("docs").textContent = library ? "返回对话" : "项目文档";
   $("library").hidden = !library;
   $("chat").hidden = $("progress").hidden = library;
-  $("editor").hidden = library || ["failed","complete","checkpoint"].includes(state.stage);
+  $("editor").hidden = library || ["failed","complete","checkpoint"].includes(state.stage) ||
+    !!(state.board_only && !state.board_defaults);
 }
 function editNote(entry) {
   if (entry && $("note").value.trim()) {
@@ -1330,7 +1407,23 @@ function questions(prompts) {
     }
   };
 }
+function planning() {
+  return !$("topic").hidden && $("topic").value === "board";
+}
+function composeTopic() {
+  const board = planning(), s = state;
+  $("mode").hidden = board;
+  $("text").placeholder = board ? "输入宽 × 高 mm，或位号和位置，如「"+(s.preview?.parts?.[0]?.ref || "位号")+" 放左侧」" :
+    s.spec?.modular && (s.output || s.edit) ? "增删欠压保护、外部使能或状态指示灯…" :
+    s.kind === "power" && (s.output || s.edit) ? "输入新的输出电压，保留其他条件…" :
+    s.stage === "verified" || s.edit ? "继续修改，如「把 J1 向右移动 100 mil」" : "描述需求或补充条件…";
+  privacy();
+}
 function privacy() {
+  if (planning()) {
+    $("privacy").textContent = "本地规划 · 发送只更新预览，不写入 PCB";
+    return;
+  }
   $("privacy").textContent = $("mode").value === "codex"
     ? (state.output || state.edit ? "仅发送本次改图指令" : "发送本次对话全部原话")+"，可能消耗额度 · 剩余 "+state.model_calls+" 次"
     : "本地规则 · 不调用模型 · Shift + Enter 换行";
@@ -1390,7 +1483,7 @@ function render(s,{action,returning=false}={}) {
     }
   }
   pane(keepDocs);
-  if (action === "send" && !s.error) $("text").value = "";
+  if (["send","board_guide"].includes(action) && !s.error) $("text").value = "";
   resizeDraft();
   const start = s.stage === "start" && !s.history.length;
   $("welcome").hidden = !start;
@@ -1399,14 +1492,14 @@ function render(s,{action,returning=false}={}) {
     "写图前请先核对器件与接线。";
   carry(project,start);
   $("profile").hidden = s.stage === "verified" || !!s.edit || s.kind === "power";
-  $("text").placeholder = s.spec?.modular && (s.output || s.edit) ? "增删欠压保护、外部使能或状态指示灯…" :
-    s.kind === "power" && (s.output || s.edit) ? "输入新的输出电压，保留其他条件…" :
-    s.stage === "verified" || s.edit ? "继续修改，如「把 J1 向右移动 100 mil」" : "描述需求或补充条件…";
+  if (changed || $("topic").hidden || action === "board_guide" || s.board_only) $("topic").value = "board";
+  $("topic").hidden = !s.board_defaults;
+  $("topic").disabled = !!s.board_only;
   $("profile").textContent = s.profile ? "✓ "+s.profile.name+"  ›" : "＋ 工程约束";
   $("profile").title = s.profile ? "更换工程约束并重新核对" : "选择工程约束 JSON";
   $("mode").lastElementChild.disabled = !s.model_calls;
   if (!s.model_calls) $("mode").value = "local";
-  privacy();
+  composeTopic();
   const steps = {start:1,input:1,blocked:1,plan:2,conflict:3,preview:3,checkpoint:3,failed:3,complete:4,verified:4};
   [...$("progress").children].forEach((node,i) => node.classList.toggle("done",i<(s.manual ? 3 : steps[s.stage])));
   const prompts = w?.questions || [];
@@ -1418,6 +1511,10 @@ function render(s,{action,returning=false}={}) {
   if (keepDocs || refresh) feed.scrollTop = position;
   else if (start || s.stage === "checkpoint") feed.scrollTop = 0;
   else if (prompts.length) feed.scrollTop = $("questions").offsetTop - feed.offsetTop;
+  else if (s.board?.image) {
+    const preview = $("cards").querySelector(".board-reply") || $("cards").querySelector(".card img[alt='顶视布局和双面布线预览']");
+    if (preview) feed.scrollTop = preview.offsetTop - feed.offsetTop;
+  }
   else if (s.stage === "verified" && s.output && !s.board) {
     const report = $("cards").querySelector(".result");
     if (report) feed.scrollTop = report.offsetTop - feed.offsetTop;
@@ -1450,6 +1547,11 @@ function openDrawing(result) {
 }
 async function run(action) {
   if (locked) return;
+  if (["export","board"].includes(action?.action) && $("text").value.trim() ||
+      ["export","board_guide"].includes(action?.action) && $("cards").querySelector('[data-edited="true"]')) {
+    $("notice").textContent = "仍有未应用的修改，请重新预览或清空草稿。";
+    return;
+  }
   if (!plugin && ["create","project_checkpoint","project_recover"].includes(action?.action)) {
     $("notice").textContent = "请在专业版铜契插件中控制绘制。";
     return;
@@ -1472,7 +1574,7 @@ async function run(action) {
     project_checkpoint:"正在只读核对绘制断点和图页",
     project_recover:"请选择未完成的 Circuit.eprj3，正在等候只读核对"
   });
-  messages.board = "正在核对焊盘、自动布局布线并检查连通";
+  messages.board_guide = messages.board = "正在核对焊盘、自动布局布线并检查连通";
   messages.export = "正在核对板级确认和制造文件，请勿重复操作";
   messages.process = "正在只读核对本次评审包、原生光绘和装配数据";
   if (state?.spec?.topology || state?.spec?.modular) messages.lookup = "正在查库、核对手册并运行 ngspice 筛查";
@@ -1529,6 +1631,7 @@ async function run(action) {
     $("feed").scrollTop = 0;
   } finally {
     controls.forEach(b => b.disabled = false);
+    $("topic").disabled = !!state?.board_only;
     stopWatching();
     $("busy").hidden = true;
     locked = false;
@@ -1562,6 +1665,7 @@ $("saveNote").onclick = () => {
   return run(action);
 };
 $("text").oninput = resizeDraft;
+$("topic").onchange = composeTopic;
 $("mode").onchange = privacy;
 $("profile").onclick = () => $("file").click();
 $("file").onchange = async () => {
@@ -1583,7 +1687,7 @@ $("connect").onclick = () => {
 $("key").onkeydown = e => {if (!e.isComposing && e.key==="Enter") $("connect").click();};
 $("send").onclick = () => {
   const text = $("text").value.trim();
-  if (text) run({action:"send",text,model:$("mode").value});
+  if (text) return run(planning() ? guideRequest(state,text) : {action:"send",text,model:$("mode").value});
 };
 $("text").onkeydown = e => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {e.preventDefault(); $("send").click();}

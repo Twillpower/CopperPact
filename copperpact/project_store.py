@@ -25,7 +25,7 @@ _TOPICS = {
     "verification": ("05-verification", "绘制与工程核验"),
 }
 _ACTION = {"send": "设计对话", "lookup": "查库", "configure": "工程约束", "create": "原理图",
-           "board": "板级规划", "export": "导出", "process": "工艺复核", "resume": "接续工程"}
+           "board": "板级规划", "board_guide": "PCB 规划对话", "export": "导出", "process": "工艺复核", "resume": "接续工程"}
 _SECRET = re.compile(r"配对码\s*[:：=]?\s*\S+|(?:pairing[_ -]?(?:code|key)|bearer|api[_ -]?key|approval|token)"
                      r"""["']?\s*[:：= ]\s*\S+|(?:本次确认|确认摘要|授权摘要)\s*[:：]?\s*[0-9a-f]{12,96}""", re.I)
 _CREDENTIAL = re.compile(r"(?<![\w-])(?:[\w-]{32}|[0-9a-fA-F]{64}|[0-9a-fA-F]{96})(?![\w-])", re.ASCII)
@@ -469,7 +469,8 @@ class ProjectStore:
             known = {row["text"] for row in data["entries"]}
             rows = [row for row in state.get("history", []) if row.get("role") in ("user", "assistant")]
             for (role, text), row in zip(messages, rows[len(previous):], strict=True):
-                if role == "用户" and (not row.get("live") or any(_PREFIX.match(s) for s in text.splitlines())):
+                if role == "用户" and not (action == "board_guide" and error) and (
+                        not row.get("live") or any(_PREFIX.match(s) for s in text.splitlines())):
                     for kind, quote in _classify(text):
                         if quote and quote not in known:
                             data["entries"].append(dict(id=_id(), kind=kind, text=quote, at=now,

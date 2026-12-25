@@ -114,6 +114,9 @@ from copperpact.regulator import feedback
 from copperpact.topologies import compare
 from copperpact.converter_research import discover
 from copperpact.spice import measurements
+from copperpact.board_guide import defaults, _parse
+assert _parse("48 × 22 mm，X43 靠右", ["X43"], None)["size"] == [48000,22000]
+assert defaults()["width"] > 0
 assert callable(discover) and callable(measurements)
 assert compare(dict(in_mv=2800,out_mv=4500,load_ma=120,available_ma=350,
                     tolerance_pct=4,ripple_mv=13,efficiency_pct=83))["Boost"]["possible"]
