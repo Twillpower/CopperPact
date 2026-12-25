@@ -125,7 +125,35 @@ def _point(row, limits, stages, transitions, hardware_ok, levels, step, set_erro
                    request_failed=request, design_failed=design, failed=request + design, at_limit=at_limit)
 
 
-def assess(spec):
+def _alternatives(point, limits, step, evaluate):
+    """Search one dimension at a time, keeping the other requirement unchanged."""
+    peak, mv, ma = point["max_mv"], point["mv"], point["ma"]
+    options = {}
+    # Above the first nonzero DAC code, current and peak voltage can only
+    # tighten these checks. Voltage trips strictly decrease in current.
+    first_code = -(-step.numerator // step.denominator)
+    for axis, low, high in (("ma", max(limits["min_ma"], first_code), ma),
+                            ("max_mv", limits["min_mv"] + peak - mv, peak)):
+        def trial(value):
+            if axis == "ma":
+                return evaluate(dict(mv=mv, max_mv=peak, ma=value))
+            return evaluate(dict(mv=value - (peak - mv), max_mv=value, ma=ma))
+
+        if low >= high or trial(low)["failed"]:
+            continue
+        # high is the original failed request. Keep the adjacent failure
+        # as an independently replayable witness of the integer boundary.
+        while high - low > 1:
+            mid = (low + high) // 2
+            if trial(mid)["failed"]:
+                high = mid
+            else:
+                low = mid
+        options[axis] = dict(candidate=trial(low), next_failed=trial(high))
+    return options
+
+
+def assess(spec, *, alternatives=False):
     """Evaluate explicit constraints only. A clean calculation still needs engineering review."""
     fields(spec, ("schema", "name", "limits", "dac", "errors", "stages", "points"))
     if spec["schema"] != INPUT:
@@ -144,8 +172,14 @@ def assess(spec):
     stages = _stages(_rows(spec, "stages", 256), limits, voltage, current)
     hardware_ok = not any(row["failed"] for row in stages)
     transitions = [row["early_mv"] for row in stages]
-    points = [_point(row, limits, stages, transitions, hardware_ok, levels, step, set_error)
-              for row in _rows(spec, "points", 4096)]
+    def evaluate(row):
+        return _point(row, limits, stages, transitions, hardware_ok, levels, step, set_error)
+
+    points = [evaluate(row) for row in _rows(spec, "points", 4096)]
+    if alternatives:
+        for point in points:
+            point["alternatives"] = (_alternatives(point, limits, step, evaluate)
+                                     if hardware_ok and point["status"] == "design_conflict" else {})
     states = {point["status"] for point in points}
     status = next(key for key in ("rejected", "design_conflict", "review_required") if key in states)
     return _record(schema="copperpact.envelope-report.v1", name=spec["name"], input_sha256=digest(spec),

@@ -66,7 +66,9 @@ def parser():
     edit.add_argument("--changes", action=Once)
     edit.add_argument("--strict", action="store_true", help="锁定状态未知时也禁止修改")
     edit.add_argument("--approve", action=Once)
-    command("envelope", "核对分段保护、误差和工作点的静态余量").add_argument("file")
+    envelope = command("envelope", "核对分段保护、误差和工作点的静态余量")
+    envelope.add_argument("file")
+    envelope.add_argument("--alternatives", action="store_true", help="试算降额边界，保留原始判定")
     preserve = command("pcb-preserve", "只读核对人工保存版与只增不改的板级变更")
     for name in ("base", "saved", "candidate", "scope"):
         preserve.add_argument(name)
@@ -330,7 +332,7 @@ def main(argv=None):
             result = execute(args.base, args.current, changes, args.approve, args.strict)
         elif args.command == "envelope":
             from .envelope import assess
-            result = dict(assess(read_request(args.file)[0]), mode="offline")
+            result = dict(assess(read_request(args.file)[0], alternatives=args.alternatives), mode="offline")
         elif args.command == "pcb-preserve":
             from .pcb_preserve import compare
             result = compare(*(read_request(p)[0] for p in (args.base, args.saved, args.candidate, args.scope)))

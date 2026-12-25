@@ -24,6 +24,39 @@ def fixture():
 
 
 class Envelope(unittest.TestCase):
+    def test_derating_strict_transition_and_dac_floor(self):
+        spec = fixture()
+        spec["points"] = [dict(mv=7100, max_mv=7200, ma=608),
+                          dict(mv=7100, max_mv=7200, ma=400),
+                          dict(mv=610, ma=3), dict(mv=600, ma=841)]
+        original = deepcopy(spec)
+        report = assess(spec, alternatives=True)
+        a, b, c, d = [p["alternatives"] for p in report["points"]]
+        self.assertEqual(set(a), {"ma"})
+        self.assertEqual(a["ma"]["candidate"]["ma"], 273)
+        self.assertEqual(a["ma"]["next_failed"]["ma"], 274)
+        self.assertIn("early_ma", a["ma"]["next_failed"]["failed"])
+        self.assertEqual(b["max_mv"]["candidate"]["mv"], 7099)
+        self.assertEqual(b["max_mv"]["candidate"]["max_mv"], 7199)
+        self.assertEqual(b["max_mv"]["next_failed"]["max_mv"], 7200)
+        self.assertEqual((c, d), ({}, {}))
+        self.assertEqual(spec, original)
+        self.assertEqual(report["status"], "rejected")
+        spec["limits"]["max_ma"] -= 1
+        self.assertFalse(any(p["alternatives"] for p in assess(spec, alternatives=True)["points"]))
+
+    def test_derating_matches_exhaustive_search(self):
+        spec = fixture()
+        spec["name"] = "independent"
+        spec["points"] = [dict(mv=7000, ma=i) for i in range(1, 841)]
+        plain = assess(spec)
+        best = max(p["ma"] for p in plain["points"] if p["code"])
+        self.assertEqual(best, 607)
+        spec["points"] = [dict(mv=7000, ma=840)]
+        point = assess(spec, alternatives=True)["points"][0]
+        self.assertIsNone(point["code"])
+        self.assertEqual(point["alternatives"]["ma"]["candidate"], plain["points"][best-1])
+
     def test_hand_calculated_corners_and_quantization(self):
         spec = fixture()
         original = deepcopy(spec)
