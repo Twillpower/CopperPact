@@ -41,6 +41,7 @@ class Editor:
 
 class StageTest(unittest.TestCase):
     def setUp(self):
+        self.probe = self.enterContext(patch.object(native.Project, "probe_pcb"))
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(chdir(directory))
         self.folder = Path.cwd()/"runs"/"drawing-source"
@@ -185,6 +186,13 @@ class StageTest(unittest.TestCase):
         with self.assertRaisesRegex(EdaError, "回执"):
             self.run_steps("step")
         self.assertEqual(self.ops, before)
+
+    def test_unavailable_channel_stops_before_creating_a_copy(self):
+        self.probe.side_effect = EdaError("no channel")
+        with self.assertRaisesRegex(EdaError, "no channel"):
+            native.apply(self.folder, self.sha, self.board)
+        self.assertEqual(list(self.folder.parent.iterdir()), [self.folder])
+        self.assertEqual(self.ops, [])
 
     def test_invalid_command_never_writes(self):
         for command in ("finish", "undo", "skip"):

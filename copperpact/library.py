@@ -5,6 +5,7 @@ import argparse
 from datetime import datetime, timezone
 import json
 import logging
+import os
 import re
 import sys
 from pathlib import Path
@@ -52,23 +53,35 @@ def _temporary(cause):
     return None
 
 
-class Project:
-    sid = None
-    visible = False
-    handoff = False
-    verify_visible = False
-    catalog_retries = 0
-    _stdio = None
+def check_log_access(path):
+    """Open an existing log without creating, truncating or appending data."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise EdaError("当前进程无法写入专业版日志，请检查运行环境和文件占用，未启动 CLI") from exc
+    os.close(fd)
 
-    def __init__(self, *, drawing=False):
+
+def _check_windows_log():
+    if sys.platform != "win32":
+        return
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as folders:
+            documents, _ = winreg.QueryValueEx(folders, "Personal")
+    except OSError:
+        return
+    check_log_access(Path(os.path.expandvars(documents)) / "LCEDA-Pro" / "logs" / "logs")
+
+
+class _Bridge:
+    def __init__(self):
         self.exe = shutil.which("lceda-pro.exe")
         require(self.exe, "找不到 lceda-pro.exe")
-        root = Path.cwd().resolve(strict=True) / "runs"
-        root.mkdir(exist_ok=True)
-        require(root.resolve(strict=True) == root, "runs 不可为外部链接")
-        self.folder = Path(tempfile.mkdtemp(dir=root, prefix="drawing-" if drawing else "lookup-"))
-        name = "Circuit" if drawing else "LibraryProbe"
-        self.path = self.folder / name / (name + ".eprj3")
+        self.folder = Path.cwd()
 
     def call(self, *args):
         action = args[0]
@@ -83,10 +96,37 @@ class Project:
         return data["value"]
 
     def check_host(self):
+        _check_windows_log()
         info = self.call("doctor")
-        require(all(info.get(k) for k in ("connected", "versionMatch", "resultChannel")), "CLI 未就绪")
+        require(info.get("connected") and info.get("versionMatch"), "CLI 未连接或版本不一致")
+        require(info.get("resultChannel"), "EDA 结果通道未就绪，请先打开专业版主程序并等待加载完成")
         require(self.call("mode", "query")["mode"] == "HALF_OFFLINE", "需本机半离线模式")
         return info["bridgeVersion"]
+
+    @staticmethod
+    def probe_pcb():
+        """A host-only probe must not allocate a drawing or open any project."""
+        version = _Bridge().check_host()
+        require(version.split(".")[:3] == ["4", "1", "128"], "尚未核验此 PCB 桥接版本")
+        return version
+
+
+class Project(_Bridge):
+    sid = None
+    visible = False
+    handoff = False
+    verify_visible = False
+    catalog_retries = 0
+    _stdio = None
+
+    def __init__(self, *, drawing=False):
+        super().__init__()
+        root = self.folder.resolve(strict=True) / "runs"
+        root.mkdir(exist_ok=True)
+        require(root.resolve(strict=True) == root, "runs 不可为外部链接")
+        self.folder = Path(tempfile.mkdtemp(dir=root, prefix="drawing-" if drawing else "lookup-"))
+        name = "Circuit" if drawing else "LibraryProbe"
+        self.path = self.folder / name / (name + ".eprj3")
 
     def initialize(self, *, display_name=None):
         version = self.check_host()

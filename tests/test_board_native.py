@@ -14,7 +14,37 @@ from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 from copperpact import board_native as native
-from copperpact.library import EdaError
+from copperpact.library import EdaError, Project, check_log_access
+
+
+class HostProbeTests(unittest.TestCase):
+    def test_log_probe_does_not_create_or_change_contents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "existing"
+            check_log_access(path)
+            self.assertFalse(path.exists())
+            path.write_bytes(b"untouched")
+            check_log_access(path)
+            self.assertEqual(path.read_bytes(), b"untouched")
+
+    @patch("copperpact.library.shutil.which", return_value="editor")
+    def test_permission_error_never_starts_cli(self, _):
+        with patch("copperpact.library._check_windows_log",
+                   side_effect=lambda: check_log_access("test")), \
+                patch("copperpact.library.os.open", side_effect=PermissionError), \
+                patch("copperpact.library._Bridge.call") as call:
+            with self.assertRaisesRegex(EdaError, "日志"):
+                Project.probe_pcb()
+            call.assert_not_called()
+
+    @patch("copperpact.library.shutil.which", return_value="editor")
+    @patch("copperpact.library._check_windows_log")
+    def test_connected_background_service_is_insufficient(self, *_):
+        info = dict(connected=True, versionMatch=True, resultChannel=None)
+        with patch("copperpact.library._Bridge.call", return_value=info) as call:
+            with self.assertRaisesRegex(EdaError, "结果通道"):
+                Project.probe_pcb()
+            call.assert_called_once_with("doctor")
 
 
 def record(kind, ident, body):
@@ -177,7 +207,8 @@ class BoardNative(unittest.TestCase):
              patch.object(native, "_invoke", side_effect=invoke), patch.object(native, "_unchanged",
              return_value=raw), patch.object(native, "fingerprint", return_value="a"*64), \
              patch.object(native, "recovery", return_value=resume), patch.object(native, "_write") as write:
-            result = native.apply("test", "a"*64, board, resume=resume)
+            with patch.object(native.Project, "probe_pcb"):
+                result = native.apply("test", "a"*64, board, resume=resume)
             self.assertEqual(result["resumed_sha256"], "a"*64)
             write.assert_not_called()
         self.assertEqual(ops, ["read", "gerber"])
@@ -238,6 +269,7 @@ class BoardNative(unittest.TestCase):
             with self.subTest(dim=dim), self.assertRaises(EdaError):
                 native._gerber(result, bad)
 
+    @patch.object(native.Project, "probe_pcb", new=lambda: None)
     def test_failed_native_rules_do_not_export_or_retry(self):
         board, source, raw, observed = sample()
         project = Mock(folder=Path(self.enterContext(tempfile.TemporaryDirectory())))

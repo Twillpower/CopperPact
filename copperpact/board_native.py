@@ -13,7 +13,7 @@ from zipfile import BadZipFile, ZipFile
 from .contract import decode, digest
 from .board_marks import plan_marks, strokes, verify_objects
 from .drawing import store
-from .library import EdaError, require
+from .library import EdaError, Project, require
 from .pcb_check import compare_pads
 from .revision import snapshot as sheet_snapshot
 from .workspace import clone, files_of, fingerprint, restore, run_folder
@@ -920,6 +920,7 @@ def apply(folder, source_sha256, board, *, resume=None, ink=None):
     if ink:
         snapshot, ink = _derived(snapshot, board, source, ink["settings"], ink, revision=revision)
         expected = ink["project_sha256"]
+    Project.probe_pcb()
     if journal is not None:
         from .board_visual import Plan
         require(resume is None, "只读导出恢复不能用于前台绘制")
