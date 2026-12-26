@@ -15,6 +15,9 @@ header,.row,nav{display:flex;align-items:center;gap:8px}.spacer{flex:1}header{pa
 header b{font-size:15px;letter-spacing:-.4px}small,nav,.hint{font-size:12px;color:var(--muted)}h1,h2,p{margin:0}h1{font-size:22px;line-height:1.4;margin-bottom:10px}h2{font-size:15px;margin-bottom:6px}
 main{overflow:auto;flex:1;padding:16px 20px 22px;scrollbar-width:thin;overflow-wrap:anywhere}
 #pairing,#welcome{max-width:440px;margin:clamp(20px,10vh,130px) auto 28px}
+#engineInfo{padding:14px;background:var(--card);border-radius:12px;margin:16px 0}
+#engineInfo small{display:block;margin-top:6px}#engineOptions{margin:16px 0}
+#engineOptions summary{cursor:pointer;color:var(--muted)}
 #key{border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:8px 12px;min-width:0;flex:1}#pairing .row{margin:21px 0 12px}
 .messages>div{margin:14px 0 22px;white-space:pre-wrap}.messages .user{padding:10px 15px;border-radius:17px;background:var(--soft);max-width:90%;width:fit-content;margin-left:auto}
 .messages small{display:block;margin-bottom:4px}nav{padding:10px 19px 0;justify-content:space-between}nav span{border-bottom:2px solid var(--line);flex:1;padding-bottom:6px;text-align:center}
@@ -155,8 +158,17 @@ footer{padding:5px 12px 10px}.card{padding:12px}header button{padding:6px}#liveB
 <main id="feed">
 <section id="pairing">
 <h1>连接本地设计助手</h1>
-<p>启动铜契引擎，输入本次运行的配对码。对话与工程留在本机，选择 Codex 后会发送本次对话的原话。</p>
+<p>对话与工程留在本机。选择 Codex 后会发送本次对话的原话。</p>
+<div id="engineInfo" hidden>
+<b id="engineStatus" role="status">正在查找本机引擎…</b>
+<small id="engineHint"></small>
+<div class="row"><button id="installer" class="strong" hidden>保存安装程序</button>
+<button id="detect" class="outline">重新检测</button></div>
+</div>
+<details id="engineOptions" open><summary>手动配对</summary>
+<small>从引擎管理窗口或启动脚本获取本次配对码。</small>
 <div class="row"><input id="key" type="password" aria-label="本机配对码" autocomplete="off" placeholder="本机配对码"><button id="connect" class="strong">连接</button></div>
+</details>
 <small>本机端口 47631 · 在 EDA 中请启用扩展的外部交互权限。</small>
 </section>
 <section id="continue" hidden>
@@ -253,6 +265,119 @@ const $ = id => document.getElementById(id);
 let key = "", state, locked = false;
 const local = "http://127.0.0.1:47631";
 const plugin = typeof eda !== "undefined" && !!eda.sys_ClientUrl;
+const release = /*WINDOWS_RELEASE*/ null;
+const desktop = plugin && release;
+const hexBytes = bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2,"0")).join("");
+const binary = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
+const encode = text => new TextEncoder().encode(text);
+
+async function discover() {
+  const nonce = hexBytes(crypto.getRandomValues(new Uint8Array(32)));
+  const response = await eda.sys_ClientUrl.request(local+"/desktop/"+nonce, "GET", undefined,
+    {headers:{"X-CopperPact-Client":"eda"}});
+  if (!response?.status) throw Error("尚未连接本机引擎。");
+  if (!response.ok) throw Error("端口已有服务，请检查旧版引擎或使用手动配对。");
+  const info = await response.json();
+  if (info.version !== release.version) throw Error("版本不匹配。完成旧任务并退出旧引擎后，再安装配套版本。");
+  // A response on a local port is untrusted. Never follow a UNC, device,
+  // traversal or arbitrary file path, even with external interaction enabled.
+  if (typeof info.file !== "string" || !/^[A-Za-z]:\/(?:[^\\/:*?"<>|\x00-\x1f]+\/)+AppData\/Local\/CopperPact\/session\.json$/i.test(info.file)
+      || info.file.split("/").some(part => /[. ]$/.test(part))) throw Error("无法确认本机会话路径，请使用手动配对。");
+  const file = await eda.sys_FileSystem.readFileFromFileSystem(info.file);
+  if (!file || file.size > 512) throw Error("无法读取会话文件，请检查外部交互权限。");
+  const token = JSON.parse(await file.text());
+  if (token.version !== release.version || typeof token.key !== "string" || !/^[A-Za-z0-9_-]{32}$/.test(token.key))
+    throw Error("会话已失效，请重新检测。");
+  const secret = await crypto.subtle.importKey("raw", encode(token.key), {name:"HMAC",hash:"SHA-256"}, false, ["sign"]);
+  const proof = await crypto.subtle.sign("HMAC", secret, encode("CopperPact/"+release.version+"/"+nonce));
+  if (hexBytes(proof) !== info.proof) throw Error("引擎身份验证失败，请检查端口占用。");
+  return token.key;
+}
+
+async function prepareInstaller() {
+  const name = "CopperPact-Setup-"+release.version+"-win-x64.exe";
+  let source;
+  if (release.offline) {
+    source = await eda.sys_FileSystem.getExtensionFile("engine/"+name);
+  } else {
+    const url = "https://github.com/Twillpower/CopperPact/releases/download/v"+release.version+"/"+name;
+    source = await eda.sys_ClientUrl.request(url,"GET");
+    if (!source?.ok) throw Error("无法下载此版本，请使用配套离线包。");
+  }
+  if (!source) throw Error("未找到安装程序，请使用配套本地文件。");
+  const bytes = await source.arrayBuffer();
+  if (bytes.byteLength !== release.size || hexBytes(await crypto.subtle.digest("SHA-256", bytes)) !== release.sha256)
+    throw Error("安装程序损坏，已阻止保存。");
+  const alg = {name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"};
+  const publicKey = await crypto.subtle.importKey("spki", binary(release.spki), alg, false, ["verify"]);
+  if (!await crypto.subtle.verify(alg, publicKey, binary(release.signature), bytes))
+    throw Error("签名不匹配，已阻止保存。");
+  return {name, blob:new Blob([bytes], {type:"application/octet-stream"})};
+}
+
+let scanId = 0, prepared, preparing;
+function engineMessage(title, detail) {
+  $("engineStatus").textContent = title;
+  $("engineHint").textContent = detail;
+}
+async function offerInstaller() {
+  if (preparing || prepared) return;
+  preparing = true;
+  $("installer").hidden = false;
+  $("installer").disabled = true;
+  $("installer").textContent = release.offline ? "正在校验…" : "下载并校验中…";
+  try {
+    if (!globalThis.crypto?.subtle) throw Error("当前窗口不支持安全校验，请使用本地安装程序。");
+    const result = await prepareInstaller();
+    if ($("pairing").hidden) return;
+    prepared = result;
+    $("installer").textContent = "保存引擎 "+release.version;
+  } catch (err) {
+    $("installer").textContent = "重试获取引擎";
+    $("engineHint").textContent = err.message+" 请检查外部交互权限，也可直接使用配套安装程序。";
+  } finally {
+    preparing = false;
+    $("installer").disabled = false;
+  }
+}
+async function detectEngine(tries=60, installing=false) {
+  if (locked || watching || !desktop) return;
+  const id = ++scanId;
+  if (!installing) engineMessage("正在查找本机引擎…","请确保已允许铜契扩展进行外部交互。");
+  let detail = "";
+  for (let i=0; i<tries; ++i) {
+    if (scanId !== id || locked || watching || $("pairing").hidden) return;
+    let found;
+    try {
+      let timeout;
+      try {
+        found = await Promise.race([discover(),new Promise((_,reject) => {
+          timeout = setTimeout(() => reject(Error("检测超时")), 3500);
+        })]);
+      } finally { clearTimeout(timeout); }
+    } catch (err) {
+      detail = err.message || "";
+    }
+    if (scanId !== id || locked || watching || $("pairing").hidden) return;
+    if (found) {
+      key = found;
+      prepared = undefined;
+      $("installer").hidden = true;
+      engineMessage("正在读取项目…","已核验本机引擎。");
+      return run();
+    }
+    if (i===0 && !installing) {
+      engineMessage("等待本机引擎","首次使用请保存并双击安装程序。已安装时请检查引擎和扩展权限。");
+      void offerInstaller();
+    }
+    if (/^(端口|版本|无法|会话|引擎)|外部交互|permission denied/i.test(detail)) break;
+    if (i+1<tries) await new Promise(resolve => setTimeout(resolve, 2000));
+  }
+  if (scanId === id && !locked && !$("pairing").hidden) {
+    $("engineStatus").textContent = "尚未连接引擎";
+    if (/^(端口|版本|无法|会话|引擎)/.test(detail)) $("engineHint").textContent = detail;
+  }
+}
 async function api(path, body = {}) {
   const url = local + "/" + path;
   const headers = {"Content-Type":"application/json", Authorization:"Bearer " + key};
@@ -1626,6 +1751,12 @@ async function run(action) {
   } catch (err) {
     $("notice").textContent = err.message;
     $("status").textContent = "请重新连接";
+    if (desktop) {
+      engineMessage("连接已中断","请重新检测以读取当前状态。已发送的任务不会自动重试。");
+      // A stale credential after restart can be renewed once. Never replay
+      // a mutation or start another polling loop after a failed state read.
+      if (action && !watching) setTimeout(() => detectEngine(3,true), 800);
+    }
     $("brand").hidden = $("status").hidden = $("pairing").hidden = false;
     for (const id of ["legacy","projects","continue","editor","chat","library","progress","docs","leave","reset"]) $(id).hidden = true;
     $("feed").scrollTop = 0;
@@ -1680,6 +1811,8 @@ $("file").onchange = async () => {
 };
 $("connect").onclick = () => {
   if (locked || watching) return;
+  if (!$("key").value.trim()) return;
+  ++scanId;
   key = $("key").value.trim();
   $("key").value = "";
   if (key) run();
@@ -1695,5 +1828,23 @@ $("text").onkeydown = e => {
 $("refresh").onclick = () => run();
 $("reset").onclick = () => changeContext({action:"reset"});
 $("close").onclick = () => $("zoom").close();
+if (desktop) {
+  $("engineOptions").open = false;
+  $("engineInfo").hidden = false;
+  $("detect").onclick = () => detectEngine();
+  $("installer").onclick = async () => {
+    if (!prepared) return offerInstaller();
+    ++scanId;
+    $("installer").disabled = true;
+    try {
+      await eda.sys_FileSystem.saveFile(prepared.blob, prepared.name);
+      engineMessage("请双击保存的安装程序","确认安装后将自动连接。若取消保存，可再次点击保存。");
+      void detectEngine(60,true);
+    } catch {
+      engineMessage("未完成保存","可重试保存，或直接使用配套的本地安装程序。");
+    } finally { $("installer").disabled = false; }
+  };
+  void detectEngine();
+}
 </script>
 </html>

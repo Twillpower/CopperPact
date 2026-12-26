@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import hmac
 from copy import deepcopy
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -228,6 +229,18 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._check():
             return
+        # Only installed engines opt in. A fresh challenge authenticates the
+        # listener before the extension sends a bearer to the fixed local port.
+        desktop = getattr(self.server, "desktop", None)
+        match = re.fullmatch(r"/desktop/([a-f0-9]{64})", self.path)
+        if desktop and match:
+            if (self.headers.get_all("X-CopperPact-Client") != ["eda"] or
+                    self.headers.get("Origin") not in (None, f"http://{HOST}:{self.server.server_port}") or
+                    any(h.lower().startswith("sec-fetch-") for h in self.headers)):
+                return self._respond(403, dict(error="仅供桌面插件连接"))
+            message = f"CopperPact/{desktop['version']}/{match[1]}".encode("ascii")
+            proof = hmac.digest(self.server.key.encode("ascii"), message, "sha256").hex()
+            return self._respond(200, dict(**desktop, proof=proof))
         if self.path == "/":
             self._respond(200, files("copperpact").joinpath("assistant.html").read_bytes(), "text/html")
         else:
@@ -290,11 +303,20 @@ class Handler(BaseHTTPRequestHandler):
             self._respond(400, dict(error=str(exc)[:250]))
 
 
+class LocalServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # Windows SO_REUSEADDR could let a second process steal a live port.
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.allow_reuse_address = False
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 def server(chat, port=PORT, *, project_root=Path(".local/projects")):
     # A host-supplied baseline or constraint file belongs to its dedicated session.
     if chat.stage == "start" and not chat.profile and not chat.reports:
         chat = ProjectDialog(chat, project_root)
-    http = ThreadingHTTPServer((HOST, port), Handler)
+    http = LocalServer((HOST, port), Handler)
     http.key = secrets.token_urlsafe(24)
     http.engine = Engine(chat)
     return http

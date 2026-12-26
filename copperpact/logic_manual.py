@@ -114,7 +114,14 @@ with pymupdf.open(stream=sys.stdin.buffer.read(),filetype='pdf') as doc:
 
 def read_pdf(raw, *, ordered=True):
     try:
-        p = subprocess.run([sys.executable, "-B", "-P", "-X", "utf8", "-c", _READER,
+        # A frozen Windows executable is the installer, not a Python interpreter.
+        interpreter = sys.executable
+        if getattr(sys, "frozen", False):
+            from shutil import which
+            interpreter = which("python.exe")
+            if not interpreter:
+                raise ValueError("需要带 PyMuPDF 的 Python")
+        p = subprocess.run([interpreter, "-B", "-P", "-X", "utf8", "-c", _READER,
                             "sorted" if ordered else "stream"],
                            input=raw, capture_output=True, timeout=20, check=True)
         return json.loads(p.stdout)
